@@ -23,7 +23,7 @@ type ListRowOpt struct {
 // ListRow 创建整行列表项：28 高（带说明时 44），整行是一个按钮，调用方用 Clicked 响应选择，用 FillWidth、Key、Label 调整。
 // 图标在 16 宽的图标位里居中，标题和行尾文字按基线对齐，状态底色由 controlBackground 给出。
 func ListRow(c *ui.Context, opt ListRowOpt) ui.Element {
-	// 1. 行高、缩进和内边距：文字起点在 12 加每级 16，有操作按钮时右侧只留 4，让按钮与标题栏的图标按钮同在一条右对齐线。
+	// 1. 行高、缩进和内边距：文字起点在 12 加每级 16；有图标按钮时右侧留 8（按钮自带 7 内留白且避开 3~7 的悬浮滚动条），无按钮留 12。
 	t := GetTheme(c)
 	height, top := t.Metrics.ControlHeight, float32(0)
 	if opt.Description != "" {
@@ -32,7 +32,7 @@ func ListRow(c *ui.Context, opt ListRowOpt) ui.Element {
 	}
 	right := t.Space(3)
 	if opt.Actions != nil {
-		right = t.Space(1)
+		right = t.Space(2)
 	}
 	row := ui.ButtonBase(c).Height(height).Padding(top, right, top, t.Space(3)+float32(opt.Depth)*t.Space(4)).Gap(t.Space(2)).Justify(ui.Start).AlignItems(ui.Center).Radius(0).Label(opt.Title).TextColor(t.Colors.Text)
 	// 底色在绘制时读状态，调用方随后链式设置的 Disabled 也会生效。

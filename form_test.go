@@ -130,12 +130,12 @@ func TestSettingPage(t *testing.T) {
 	}{
 		{"left-padding-and-max-width", func(t *testing.T) {
 			title, _ := tt.Find("Section 0")
-			if title.X != 24 {
-				t.Fatalf("section title x=%v want 24", title.X)
+			if title.X != 16 {
+				t.Fatalf("section title x=%v want 16", title.X)
 			}
 			header, _ := tt.Find("Settings")
-			if header.X != 24 {
-				t.Fatalf("page title x=%v want 24", header.X)
+			if header.X != 16 {
+				t.Fatalf("page title x=%v want 16", header.X)
 			}
 			if got := sectionBounds.X + sectionBounds.W; got > 720 {
 				t.Fatalf("section right edge %v exceeds the 720 max width", got)

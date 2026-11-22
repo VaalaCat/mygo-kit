@@ -94,26 +94,26 @@ func InlineHintWith(c *ui.Context, message string, loading bool, opt InlineHintO
 }
 
 // SettingPage 创建设置页：页头是 36 高的标题栏，右侧是 actions，内容区在页头下方滚动，页头始终可见；
-// 内容左右上下边距 24、最大宽度 720、靠左，小节之间间距 24。
+// 内容左右上下边距 16、最大宽度 720、靠左，小节之间间距 16。
 func SettingPage(c *ui.Context, title string, actions, content func()) ui.Element {
-	// 1. 标题栏不随内容滚动，标题文字起点与内容左边距同在 24。
+	// 1. 标题栏不随内容滚动，标题文字起点与内容左边距同在 16。
 	t := GetTheme(c)
 	return ui.Column(c).Grow(1).Gap(0).Background(t.Colors.Editor).Children(func() {
-		HeaderWith(c, title, HeaderOpt{Inset: t.Space(6)}, actions)
+		HeaderWith(c, title, HeaderOpt{Inset: t.Space(4)}, actions)
 		// 2. 内容区限制宽度并向左对齐。
 		ui.Scroll(c).Grow(1).Children(func() {
-			ui.Column(c).MaxWidth(settingPageMaxWidth).Padding(t.Space(6)).Gap(t.Space(6)).Children(content)
+			ui.Column(c).MaxWidth(settingPageMaxWidth).Padding(t.Space(4)).Gap(t.Space(4)).Children(content)
 		})
 	})
 }
 
 // SettingSection 创建设置小节：上方是小节标题，下方是圆角框，框内是 rows 绘制的若干 SettingRow，行之间 1 像素分隔线。
 func SettingSection(c *ui.Context, title string, rows func()) ui.Element {
-	// 1. 标题与圆角框相距 8，框裁切子行并画行间分隔线。
+	// 1. 标题与圆角框相距 8，框裁切子行并使用轻边线。
 	t := GetTheme(c)
 	return ui.Column(c).Gap(t.Space(2)).Children(func() {
 		t.TextRole(ui.Text(c, title).SingleLine(), TextTitle)
-		ui.Column(c).Gap(0).Radius(t.Metrics.RadiusLarge).Clip().Background(t.Colors.Panel).Border(1, t.Colors.Border).Dividers(1, t.Colors.BorderSubtle).Children(rows)
+		ui.Column(c).Gap(0).Radius(t.Metrics.RadiusLarge).Clip().Background(t.Colors.Panel).Border(1, t.Colors.BorderSubtle).Dividers(1, t.Colors.BorderSubtle).Children(rows)
 	})
 }
 

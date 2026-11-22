@@ -106,10 +106,10 @@ func frameHeader(c *ui.Context, title, copyLabel string, copyDisabled bool, copy
 	})
 }
 
-// contentFrame 设置嵌入阅读组件的圆角细边框外观。
+// contentFrame 设置嵌入阅读组件的圆角轻边框外观。
 func contentFrame(c *ui.Context, e ui.Element) ui.Element {
 	t := GetTheme(c)
-	return e.Radius(t.Metrics.Radius).Clip().Background(t.Colors.Editor).Border(1, t.Colors.Border)
+	return e.Radius(t.Metrics.Radius).Clip().Background(t.Colors.Editor).Border(1, t.Colors.BorderSubtle)
 }
 
 // Separator 创建单条水平分隔线。

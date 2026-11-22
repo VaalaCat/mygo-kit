@@ -26,7 +26,7 @@ func MessageScroller(c *ui.Context, state *ui.ListState, count int, opt MessageS
 	}
 	root := ui.Column(c).Grow(1).MinHeight(0)
 	root.Children(func() {
-		ui.List(c, state, count, row).Grow(1).Gap(t.Space(4)).Padding(t.Space(4)).Radius(0)
+		ui.List(c, state, count, row).Grow(1).Gap(t.Space(3)).Padding(t.Space(4)).Radius(0)
 		first, last := state.Visible()
 		laidOut := last >= first
 		// 2. 从未到顶变为到顶时通知一次。

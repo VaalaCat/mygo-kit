@@ -176,6 +176,37 @@ func TestDialogWith(t *testing.T) {
 				t.Fatalf("confirmed=%d open=%v", f.confirmed, f.open)
 			}
 		}},
+		{"header-extra-and-footer-stay-pinned-while-body-scrolls", func(t *testing.T) {
+			open, tab := true, 0
+			tt := ui.NewTester(func(c *ui.Context) {
+				ApplyTheme(c, OneLight())
+				DialogWith(c, &open, DialogOpt{
+					Title: "Workspace",
+					HeaderExtra: func() {
+						Segmented(c, &tab, []string{"General", "MCP"})
+					},
+				}, func() {
+					for i := 0; i < 30; i++ {
+						ui.Text(c, "row-item").Height(28)
+					}
+				})
+			}, 700, 420)
+			tt.Frame()
+			segBefore, ok := tt.Find("General")
+			if !ok {
+				t.Fatal("HeaderExtra missing")
+			}
+			confirmBefore, ok := tt.Find("Confirm")
+			if !ok {
+				t.Fatal("Confirm missing")
+			}
+			tt.Scroll(350, 220, 0, 300)
+			segAfter, _ := tt.Find("General")
+			confirmAfter, _ := tt.Find("Confirm")
+			if segAfter != segBefore || confirmAfter != confirmBefore {
+				t.Fatalf("pinned controls moved: seg %v->%v confirm %v->%v", segBefore, segAfter, confirmBefore, confirmAfter)
+			}
+		}},
 	}
 	for _, test := range tests {
 		t.Run(test.name, test.run)

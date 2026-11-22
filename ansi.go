@@ -148,6 +148,25 @@ func ansiColor(index int, t Theme) ui.Color {
 // clampByte 限定颜色分量范围。
 func clampByte(v int) int { return min(255, max(0, v)) }
 
+// ansiLineMetrics 估算等宽代码行的视觉列宽和字节数，用来挑出最宽候选行再做真实排版测量。
+func ansiLineMetrics(line []ui.Span) (cols, bytes int) {
+	for _, span := range line {
+		bytes += len(span.Text)
+		for i := 0; i < len(span.Text); i++ {
+			b := span.Text[i]
+			switch {
+			case b == '\t':
+				cols += 8
+			case b < 0x80:
+				cols++
+			case b >= 0xc0:
+				cols += 2
+			}
+		}
+	}
+	return cols, bytes
+}
+
 type ansiKey struct{}
 type ansiCache struct {
 	source     string
@@ -198,8 +217,24 @@ func ANSIOutput(c *ui.Context, source string, state *ui.ListState, opt ANSIOutpu
 				cache.lines[len(cache.lines)-1] = append(cache.lines[len(cache.lines)-1], v)
 			}
 		}
-		for _, line := range cache.lines {
-			width, _ := c.MeasureText(0, line...)
+		// 等宽代码输出只测量视觉列数最大和字节数最大的候选行，避免万行输出打开时同步测量上万次。
+		maxCols, maxColsIndex := -1, -1
+		maxBytes, maxBytesIndex := -1, -1
+		for index, line := range cache.lines {
+			cols, bytes := ansiLineMetrics(line)
+			if cols > maxCols {
+				maxCols, maxColsIndex = cols, index
+			}
+			if bytes > maxBytes {
+				maxBytes, maxBytesIndex = bytes, index
+			}
+		}
+		if maxColsIndex >= 0 {
+			width, _ := c.MeasureText(0, cache.lines[maxColsIndex]...)
+			cache.width = max(cache.width, width)
+		}
+		if maxBytesIndex >= 0 && maxBytesIndex != maxColsIndex {
+			width, _ := c.MeasureText(0, cache.lines[maxBytesIndex]...)
 			cache.width = max(cache.width, width)
 		}
 	}
