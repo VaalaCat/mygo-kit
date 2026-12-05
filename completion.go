@@ -89,11 +89,11 @@ func CompletionMenu(c *ui.Context, anchor, input ui.Element, opt CompletionOpt) 
 	state.isComposing = input.Composing()
 	input.HandleInput(func(ev ui.InputEvent) bool { return !state.isComposing && handleCompletionInput(state, count, ev) })
 	// 4. 浮层贴在锚点上方，宽度与锚点相同，点击候选不抢走输入框焦点；
-	// 行内容的起点与输入框里输入的文字对齐：输入框相对锚点的偏移加上它自己的文字内缩（本库输入框记录在元素上），再减去浮层的 1 边线。
+	// 行内容的起点与输入框里输入的文字对齐：输入框相对锚点的偏移加上它自己的文字内缩（本库输入框记录在元素上），再减去浮层的内边距及边线。
 	start := t.Space(3)
 	if box, field := anchor.Bounds(), input.Bounds(); box.W > 0 && field.W > 0 {
 		inset := *ui.Local(input, inputTextInsetKey{}, func() float32 { return 0 })
-		start = max(field.X+inset-box.X-1, 0)
+		start = max(field.X+inset-box.X-t.Space(1)-1, 0)
 	}
 	// 候选之后的加载行、错误行和没有候选时的提示各占一行，滚动区高度要把它们算进去。
 	rowCount := count
@@ -105,7 +105,7 @@ func CompletionMenu(c *ui.Context, anchor, input ui.Element, opt CompletionOpt) 
 	}
 	rowCount = min(max(rowCount, 1), completionMaxRows)
 	ui.Overlay(c, func() {
-		panel := ui.Column(c).Key("kit-completion").Role(ui.RoleList).AttachTo(anchor, ui.AnchorTopStart, ui.AnchorBottomStart).Margin(0, 0, t.Space(1), 0).KeepFocus().Gap(0).Padding(t.Space(1), 0).Radius(t.Metrics.RadiusLarge).Clip().Background(t.Colors.Elevated).Border(1, t.Colors.Border)
+		panel := ui.Column(c).Key("kit-completion").Role(ui.RoleList).AttachTo(anchor, ui.AnchorTopStart, ui.AnchorBottomStart).Margin(0, 0, t.Space(1), 0).KeepFocus().Gap(0).Padding(t.Space(1)).Radius(t.Metrics.RadiusLarge).Clip().Background(t.Colors.Elevated).Border(1, t.Colors.Border)
 		if width := anchor.Bounds().W; width > 0 {
 			panel.Width(width)
 		}
@@ -128,7 +128,7 @@ func completionRows(c *ui.Context, state *completionState, opt CompletionOpt, st
 	}
 	pointerOnItem := false
 	for i, item := range opt.Items {
-		row := ui.Row(c.Key(i)).KeepFocus().Height(t.Metrics.ControlHeight).Shrink(0).Padding(0, t.Space(3), 0, start).Gap(t.Space(2)).AlignItems(ui.Center).Radius(0).Role(ui.RoleListItem).Label(item.Title)
+		row := ui.Row(c.Key(i)).KeepFocus().Height(t.Metrics.ControlHeight).Shrink(0).Padding(0, t.Space(3), 0, start).Gap(t.Space(2)).AlignItems(ui.Center).Radius(t.Metrics.Radius).Role(ui.RoleListItem).Label(item.Title)
 		if row.Hovered() {
 			pointerOnItem = true
 			if state.hoveredItem != i {

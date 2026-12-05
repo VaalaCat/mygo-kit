@@ -7,7 +7,7 @@ description: The built-in IBM Plex Sans and Lilex fonts, RegisterFonts, all icon
 
 ## Fonts
 
-The library includes two font families, matching Zed’s default UI and code fonts:
+By default, the theme uses the platform’s `system-ui` and `monospace` families. Two bundled families are also available:
 
 - **IBM Plex Sans** (constant `kit.FontSans`): UI and body text. Regular, semibold, italic, and semibold italic.
 - **Lilex** (constant `kit.FontMono`): code, terminals, JSON, and patches. Regular, bold, and italic.
@@ -22,7 +22,7 @@ if err := kit.RegisterFonts(); err != nil {
 
 Repeated calls still register fonts only once and have no side effects.
 
-The theme uses these two constants as font names: `Theme.Typography.Font` is `FontSans`, and `Theme.Typography.MonoFont` is `FontMono`. To use your own font, register it with MyGo’s `ui.RegisterFont`, then update the theme:
+To use your own font, register it with MyGo’s `ui.RegisterFont`, then update the theme:
 
 ```go
 theme := kit.OneLight()

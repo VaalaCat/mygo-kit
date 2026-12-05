@@ -32,7 +32,7 @@ func TestToast(t *testing.T) {
 			tt.Frame()
 			tt.Frame()
 			closeButton, ok := tt.Find("Close")
-			if !ok || closeButton.W != 20 || closeButton.H != 20 {
+			if !ok || closeButton.W != 28 || closeButton.H != 28 {
 				t.Fatalf("close=%v ok=%v texts=%v", closeButton, ok, tt.Texts())
 			}
 			if err := tt.Click("Close"); err != nil {

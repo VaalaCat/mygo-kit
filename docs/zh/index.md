@@ -35,7 +35,7 @@ mygo-kit 是一套 Go 写的原生界面组件，跑在 [MyGo](https://github.co
 - **ghost 工具按钮**：平时没有边框，悬停才出现底色。
 - **小圆角**：控件圆角 4，浮层和卡片圆角 8；结构面板保持平直。
 - **4 网格**：间距按 4 的倍数取，控件高度只有 20、28、36 三档。
-- **One Light / One Dark**：内置两套 Zed One 配色，字体是 IBM Plex Sans 和 Lilex。
+- **One Light / One Dark**：内置两套 Zed One 配色，使用系统界面和等宽字体。
 
 ## 它不做什么
 

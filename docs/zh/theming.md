@@ -52,8 +52,9 @@ theme.Colors.Accent = ui.Hex("#e5836b")
 线和状态：
 
 - **Border**：控件和面板的边线。
-- **BorderSubtle**：更淡的分隔线，例如 Separator、行与行之间。
-- **Focus**：焦点环和获得焦点的输入边线。
+- **BorderVariant**：更淡的分隔线，例如 Separator、行与行之间。
+- **BorderFocused**：焦点环和获得焦点的输入边线。
+- **BorderSelected**：选中项目的描边。
 - **Hover**：悬停底色，也是进度条的轨道色。
 - **Active**：按下底色。
 - **Selected**：选中行的底色。

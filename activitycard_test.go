@@ -1,6 +1,7 @@
 package kit
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
@@ -149,6 +150,48 @@ func TestActivityCardIconSlot(t *testing.T) {
 	minX, maxX := inkColumns(0, 16)
 	if minX < 1 || maxX > 14 || abs(minX+maxX-15) > 1 {
 		t.Fatalf("icon ink spans x=%d..%d, want centered in the 16-wide slot", minX, maxX)
+	}
+}
+
+// TestActivityRunningRowAlignment 比较同一段文字在过程标题和运行行的字形、位置与字号。
+func TestActivityRunningRowAlignment(t *testing.T) {
+	for _, scale := range []float32{1, 2} {
+		t.Run(fmt.Sprint(scale), func(t *testing.T) {
+			const title = "运行中 Running"
+			open := false
+			tt := ui.NewTester(func(c *ui.Context) {
+				theme := OneLight()
+				theme.Motion.Reduced = true
+				ApplyTheme(c, theme)
+				ui.Column(c).Children(func() {
+					ActivityCard(c, &open, ActivityCardOpt{Icon: IconListTree, Title: title, Group: true}, nil, func() {})
+					ActivityRunningRow(c, title)
+				})
+			}, 240, 80)
+			tt.SetScale(scale)
+			im := tt.Image()
+			px := int(scale)
+			bg := im.RGBAAt(200*px, 0)
+			ink := 0
+			// 组头 32 高、运行行 28 高；各取居中的 20 高文字带，按同一基线逐像素比较。
+			for y := 0; y < 20*px; y++ {
+				for x := 20 * px; x < 230*px; x++ {
+					a, b := im.RGBAAt(x, 6*px+y), im.RGBAAt(x, 36*px+y)
+					if a != b {
+						t.Fatalf("text mismatch at %d,%d", x, y)
+					}
+					if a != bg {
+						if x < 24*px {
+							t.Fatalf("text left of column: x=%d", x)
+						}
+						ink++
+					}
+				}
+			}
+			if ink == 0 {
+				t.Fatal("missing text")
+			}
+		})
 	}
 }
 

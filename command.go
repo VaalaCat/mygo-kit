@@ -67,7 +67,7 @@ func CommandPalette(c *ui.Context, open *bool, commands []Command) string {
 		}
 		state.highlighted = min(state.highlighted, max(len(selectable)-1, 0))
 		// 3. 搜索框自动聚焦，方向键和 Enter 在按键间隙更新状态。
-		ui.Row(c).Height(t.Metrics.HeaderHeight).Shrink(0).Padding(0, t.Space(3)).Gap(t.Space(2)).AlignItems(ui.Center).BorderWidth(0, 0, 1, 0).BorderColor(t.Colors.BorderSubtle).Children(func() {
+		ui.Row(c).Height(t.Metrics.HeaderHeight).Shrink(0).Padding(0, t.Space(3)).Gap(t.Space(2)).AlignItems(ui.Center).Children(func() {
 			ui.Icon(c, IconSearch).Size(IconSizeDefault, IconSizeDefault).Shrink(0).TextColor(t.Colors.Muted)
 			input := t.TextRole(ui.TextInputBase(c.Key("command-search"), &state.query), TextUI).Grow(1).Height(t.Metrics.ControlHeight).Padding(0).TextColor(t.Colors.Text).Label(text(c, "commandSearch")).Placeholder(text(c, "commandSearch")).AutoFocus()
 			input.OnTextKey(func(key ui.TextKey) bool {
@@ -90,6 +90,7 @@ func CommandPalette(c *ui.Context, open *bool, commands []Command) string {
 			})
 		})
 		// 4. 命令按组显示，禁用项不可选，键盘移动的高亮行滚入视野。
+		ContentDivider(c, DividerHorizontal)
 		ui.Scroll(c).MaxHeight(commandPaletteListHeight).Shrink(1).Children(func() {
 			ui.Column(c).Padding(t.Space(1)).Gap(0).Children(func() {
 				if len(groups) == 0 {

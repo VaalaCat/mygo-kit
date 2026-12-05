@@ -48,7 +48,7 @@ kit.Terminal(c, state, kit.TerminalOpt{
 
 ## Display features
 
-- Monospaced 12/16 text (Lilex). The 16-color palette uses the theme's `Colors.ANSI`. 256 colors and true color are also supported.
+- Monospaced 12/16 text (system monospace). The 16-color palette uses the theme's `Colors.ANSI`. 256 colors and true color are also supported.
 - Bold, italic, underline, reverse video, dim text, strikethrough, a cursor, and scrollback.
 - Selection and clipboard: double-click to select a word, triple-click to select a line. Use Cmd+C / Cmd+V on macOS and Ctrl+Shift+C / Ctrl+Shift+V on other systems. Plain Ctrl+C is still sent to the program as an interrupt.
 

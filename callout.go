@@ -26,9 +26,9 @@ func Callout(c *ui.Context, kind CalloutKind, title, detail string, actions func
 	case CalloutWarning:
 		tone, icon = t.Colors.Warning, IconTriangleAlert
 	}
-	// 2. 淡色背景加混入色调的细边框。
+	// 2. 状态色浅底包住整条提示。
 	root := ui.Row(c).Padding(t.Space(3)).Gap(t.Space(2)).AlignItems(ui.Start).Radius(t.Metrics.RadiusLarge).
-		Background(tone.Alpha(.1)).Border(1, t.Colors.Border.Mix(tone, .5)).Label(title)
+		Background(tone.Alpha(.1)).Border(1, t.Colors.Border).Label(title)
 	if detail == "" {
 		root.AlignItems(ui.Center)
 	}

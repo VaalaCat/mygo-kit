@@ -19,6 +19,8 @@ type MenuItem struct {
 	Shortcut string
 	// Danger 让标题和图标用危险色。
 	Danger bool
+	// Secondary 用次要色显示附属操作，例如队列行的操作。
+	Secondary bool
 	// Disabled 让条目变淡且不可选，方向键、首字母跳转都会跳过它。
 	Disabled  bool
 	Separator bool
@@ -66,6 +68,11 @@ func MenuButton(c *ui.Context, trigger ui.Element, items []MenuItem) (closed boo
 	// 2. 菜单显示在触发元素下方。
 	trigger.Expanded(state.open)
 	return menuPanel(c, trigger, state, items)
+}
+
+// IsMenuButtonOpen 这个按钮的弹出菜单是否打开？在调用 MenuButton 后读取本帧结果。
+func IsMenuButtonOpen(trigger ui.Element) bool {
+	return ui.Local(trigger, menuButtonKey{}, newMenuState).open
 }
 
 // ContextMenu 给 target 附上右键菜单：右键时在指针处弹出，目标有焦点时 Shift+F10 或菜单键在目标下方弹出，键盘和选中行为与 MenuButton 相同。
@@ -144,15 +151,16 @@ func menuPanel(c *ui.Context, anchor ui.Element, state *menuState, items []MenuI
 	}
 	// 2. 面板：自己绘制外观，Esc 和点击外部由 PopoverBase 关闭。
 	panel := ui.PopoverBase(c, anchor, &state.open, func(panel ui.Element) {
-		panel.Column().Role(ui.RoleMenu).Focusable().FocusRing(false).Gap(0).Padding(t.Space(1)).Margin(t.Space(1), 0, 0, 0).MinWidth(menuMinWidth).Radius(t.Metrics.RadiusLarge).Background(t.Colors.Elevated).Border(1, t.Colors.Border)
+		StyleMenuPanel(c, panel).Role(ui.RoleMenu).Focusable().FocusRing(false).MinWidth(menuMinWidth)
 		pointerOnItem := false
 		for i, item := range items {
 			// 3. 分隔线上下各留 4，不参与导航。
 			if item.Separator {
-				ui.Box(c).Height(1).Shrink(0).Margin(t.Space(1), 0).Background(t.Colors.BorderSubtle)
+				MenuSeparator(c)
 				continue
 			}
-			row := ui.Row(c.Key(i)).Height(t.Metrics.ControlHeight).Shrink(0).Padding(0, t.Space(2)).Gap(t.Space(2)).AlignItems(ui.Center).Radius(t.Metrics.Radius).Role(ui.RoleMenuItem).Label(item.Title).Disabled(item.Disabled)
+			row := stylePopupRow(&t, ui.Row(c.Key(i)), false).Gap(t.Space(2)).Role(ui.RoleMenuItem).Label(item.Title).Disabled(item.Disabled)
+			styleButtonCursor(row)
 			// 4. 指针移到新条目时跟随高亮；一直停着不动则让键盘决定高亮。
 			if !item.Disabled && row.Hovered() {
 				pointerOnItem = true
@@ -161,7 +169,9 @@ func menuPanel(c *ui.Context, anchor ui.Element, state *menuState, items []MenuI
 				}
 			}
 			highlighted := state.highlighted == i
-			row.Background(controlBackground(&t, controlState{Disabled: item.Disabled, Pressed: row.Pressed(), Hovered: highlighted}))
+			row.Draw(func(p *ui.Painter, r ui.Rect) {
+				p.Fill(r, popupChoiceBackground(&t, row, state.highlighted == i), t.Metrics.Radius)
+			})
 			if highlighted {
 				panel.ActiveDescendant(row)
 			}
@@ -173,6 +183,8 @@ func menuPanel(c *ui.Context, anchor ui.Element, state *menuState, items []MenuI
 			color := t.Colors.Text
 			if item.Danger {
 				color = t.Colors.Danger
+			} else if item.Secondary {
+				color = t.Colors.Muted
 			}
 			row.TextColor(color)
 			row.Children(func() {

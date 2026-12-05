@@ -33,10 +33,10 @@ func TestTabs(t *testing.T) {
 			tt.Click("First")
 			tt.Key(0, ui.KeyRight)
 			bounds, ok := tt.Find("Second")
-			if !ok || bounds.H != 36 {
+			if !ok || bounds.H != theme.Metrics.TabBarHeight {
 				t.Fatalf("tab bounds=%v ok=%v", bounds, ok)
 			}
-			ring, image := color.RGBA{theme.Colors.Focus.R, theme.Colors.Focus.G, theme.Colors.Focus.B, theme.Colors.Focus.A}, tt.Image()
+			ring, image := color.RGBA{theme.Colors.BorderFocused.R, theme.Colors.BorderFocused.G, theme.Colors.BorderFocused.B, theme.Colors.BorderFocused.A}, tt.Image()
 			// 环的像素只出现在键盘聚焦的页签范围内，右缘一列没有被后画的下一个页签盖住。
 			inside, outside := 0, 0
 			for y := 0; y < image.Bounds().Dy(); y++ {
@@ -111,5 +111,150 @@ func TestTabsDisabled(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, test.run)
+	}
+}
+
+// TestTab 验证标题、关闭和跨元素拖动是独立的操作。
+func TestTab(t *testing.T) {
+	const title, closeLabel, target = "Terminal", "Close tab", "Drop target"
+	for _, tc := range []struct {
+		name, closeLabel, action string
+		wantClicked, wantClosed  int
+		wantDrop                 string
+	}{
+		{"title click", closeLabel, "title", 1, 0, ""},
+		{"close click", closeLabel, "close", 0, 1, ""},
+		{"no close focus target", "", "keyboard", 0, 0, ""},
+		{"drag title into another tab", closeLabel, "drag", 0, 0, title},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var clicks, closes int
+			var dropped string
+			tester := ui.NewTester(func(c *ui.Context) {
+				ApplyTheme(c, OneLight())
+				ui.Row(c).Children(func() {
+					source, clicked, closed := Tab(c.Key("source"), TabOpt{Title: title, Selected: true, CloseLabel: tc.closeLabel})
+					source.Drag(title)
+					if clicked {
+						clicks++
+					}
+					if closed {
+						closes++
+					}
+					destination, clicked, closed := Tab(c.Key("destination"), TabOpt{Title: target})
+					if clicked {
+						clicks++
+					}
+					if closed {
+						closes++
+					}
+					if value, ok := ui.Drop[string](destination); ok {
+						dropped = value
+					}
+				})
+			}, 400, 120)
+			switch tc.action {
+			case "title":
+				if err := tester.Click(title); err != nil {
+					t.Fatal(err)
+				}
+			case "close":
+				if err := tester.Click(tc.closeLabel); err != nil {
+					t.Fatal(err)
+				}
+			case "keyboard":
+				tester.Key(0, ui.KeyTab)
+				if !tester.Focused(title) {
+					t.Fatal("first Tab key did not focus the title")
+				}
+				tester.Key(0, ui.KeyTab)
+				if !tester.Focused(target) {
+					t.Fatal("keyboard focus stopped at a hidden close button")
+				}
+			case "drag":
+				from, fromOK := tester.Find(title)
+				to, toOK := tester.Find(target)
+				if !fromOK || !toOK {
+					t.Fatalf("tabs not found: %q", tester.Texts())
+				}
+				x, y := to.X+to.W/2, to.Y+to.H/2
+				tester.Press(from.X+from.W/2, from.Y+from.H/2)
+				tester.Move(x, y)
+				tester.Release(x, y)
+			}
+			if clicks != tc.wantClicked || closes != tc.wantClosed || dropped != tc.wantDrop {
+				t.Fatalf("clicked %d, closed %d, dropped %q; want %d, %d, %q", clicks, closes, dropped, tc.wantClicked, tc.wantClosed, tc.wantDrop)
+			}
+		})
+	}
+}
+
+// TestTabSurfaces 验证明暗主题下选中标签两侧有线、底部接正文，未选标签只保留底线。
+func TestTabSurfaces(t *testing.T) {
+	for _, tc := range []struct {
+		name                string
+		theme               Theme
+		bar, editor, border ui.Color
+	}{
+		{"light", OneLight(), ui.Hex("#ebebec"), ui.Hex("#fafafa"), ui.Hex("#c9c9ca")},
+		{"dark", OneDark(), ui.Hex("#2f343e"), ui.Hex("#282c33"), ui.Hex("#464b57")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tester := ui.NewTester(func(c *ui.Context) {
+				ApplyTheme(c, tc.theme)
+				ui.Column(c).Fill().Background(tc.theme.Colors.Editor).Children(func() {
+					TabStrip(c, func() ([]ui.Element, int) {
+						var tabs []ui.Element
+						for i, title := range []string{"Before", "Selected", "After"} {
+							tab, _, _ := Tab(c.Key(title), TabOpt{Title: title, Selected: i == 1})
+							tab.Width(90)
+							tabs = append(tabs, tab)
+						}
+						return tabs, 1
+					}, nil)
+				})
+			}, 300, 100)
+			image := tester.Image()
+			for _, point := range []struct {
+				x, y int
+				want ui.Color
+			}{
+				{2, 2, tc.bar}, {89, 2, tc.bar}, {2, 31, tc.border},
+				{90, 2, tc.border}, {92, 2, tc.editor}, {179, 2, tc.border}, {92, 31, tc.editor}, {92, 32, tc.editor},
+				{179, 31, tc.border}, {182, 2, tc.bar}, {182, 31, tc.border},
+			} {
+				want := color.RGBA{point.want.R, point.want.G, point.want.B, point.want.A}
+				if got := image.RGBAAt(point.x, point.y); got != want {
+					t.Errorf("pixel %d,%d = %v, want %v", point.x, point.y, got, want)
+				}
+			}
+		})
+	}
+}
+
+// TestTabPadding 检查省略关闭按钮后标题仍保留两侧留白。
+func TestTabPadding(t *testing.T) {
+	for _, tc := range []struct {
+		close string
+		right float32
+	}{{"", 23}, {"Close tab", 3}} {
+		var rect ui.Rect
+		tt := ui.NewTester(func(c *ui.Context) {
+			ApplyTheme(c, OneLight())
+			TabStrip(c, func() ([]ui.Element, int) {
+				tab, _, _ := Tab(c, TabOpt{Title: "Main Agent", Selected: true, CloseLabel: tc.close})
+				rect = tab.Bounds()
+				return []ui.Element{tab}, 0
+			}, nil)
+		}, 400, 100)
+		last := "Main Agent"
+		if tc.close != "" {
+			last = tc.close
+		}
+		tt.Frame()
+		bounds, ok := tt.Find(last)
+		if inset := rect.X + rect.W - bounds.X - bounds.W; !ok || inset != tc.right {
+			t.Errorf("末尾控件 %q 留白 %v，预期 %v", last, inset, tc.right)
+		}
 	}
 }

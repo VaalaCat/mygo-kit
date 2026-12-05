@@ -1,14 +1,15 @@
 package kit
 
 import (
-	"github.com/egoist/mygo/ui"
 	"strings"
+
+	"github.com/egoist/mygo/ui"
 )
 
 // SelectOption 保存独立的选项值、显示文字及禁用状态。
 type SelectOption struct {
 	Value, Label string
-	// Description 显示在选项行右侧，12/16 次要色单行；触发器不显示它，例如模型选择里的 Provider。
+	// Description 显示在选项行右侧，12/16 次要色单行；触发器不显示它，同名分组标题已经可见时不重复显示。
 	Description string
 	Disabled    bool
 	// Header 让这一项成为分组标题：只显示 Label，是 12/16 次要色的小标题，不可选，方向键跳过，Value 被忽略；
@@ -25,6 +26,8 @@ type SelectOpt struct {
 	SearchPlaceholder  string
 	// Bordered 让触发器与表单输入框外观一致；工具栏保持无边框。
 	Bordered bool
+	// ShowLabel 在同一触发器内左置字段名，右置选中值和箭头。
+	ShowLabel bool
 	// TriggerLabel 非空时决定触发器上显示的文字，参数是当前选中的选项；选项行仍显示各自的 Label。
 	// 例如选项是「自动 / 低 / 中 / 高」，触发器显示「推理：自动」。没有选中任何选项时仍显示 Placeholder 或原值。
 	TriggerLabel func(selected SelectOption) string
@@ -49,16 +52,7 @@ func Select(c *ui.Context, value *string, opt SelectOpt) ui.Element {
 	if opt.Label != "" {
 		trigger.Label(opt.Label)
 	}
-	if opt.Bordered {
-		border := t.Colors.Border
-		// 弹层打开时边线使用焦点色；键盘焦点环由框架绘制。
-		if parts.Open() {
-			border = t.Colors.Focus
-		}
-		trigger.Background(t.Colors.Input).Border(1, border)
-	} else {
-		trigger.Background(controlBackground(&t, controlState{Disabled: opt.Disabled, Pressed: trigger.Pressed(), Selected: parts.Open(), Hovered: trigger.Hovered()}))
-	}
+	StyleSelectTrigger(c, trigger, parts.Open(), opt.Bordered)
 	label := opt.Placeholder
 	matched := false
 	for _, option := range opt.Options {
@@ -75,8 +69,11 @@ func Select(c *ui.Context, value *string, opt SelectOpt) ui.Element {
 		label = *value
 	}
 	trigger.Children(func() {
+		if opt.ShowLabel {
+			t.TextRole(ui.Text(c, opt.Label).SingleLine().Grow(1).Shrink(1).MinWidth(0), TextUI).TextColor(t.Colors.Text).MarginEnd(t.Space(1))
+		}
 		text := t.TextRole(ui.Text(c, label).SingleLine().Shrink(1), TextUI)
-		if !matched && *value == "" {
+		if opt.Bordered && !matched && *value == "" {
 			text.TextColor(t.Colors.Placeholder)
 		}
 		ui.Icon(c, IconChevronDown).Size(IconSizeSmall, IconSizeSmall).Shrink(0).TextColor(t.Colors.Muted)
@@ -90,10 +87,14 @@ func Select(c *ui.Context, value *string, opt SelectOpt) ui.Element {
 	firstMatch, highlighted := "", ""
 	hasMatch, submitted := false, false
 	var enabled []string
-	// 2. 弹层与触发器隔 Space(1)，翻到上方时间距不变；禁用行不注册为可选值，方向键自动跳过。
-	// 搜索框是弹层里的输入，不向 DialogWith 报告，所以不用 TextInput。
+	// 2. 按触发器两侧的可用空间限高，固定搜索框并滚动选项区。
 	parts.Popup(func(panel ui.Element) {
-		panel.Disabled(opt.Disabled).Margin(t.Space(1), 0, 0, 0).Radius(t.Metrics.RadiusLarge).Padding(t.Space(1)).Background(t.Colors.Elevated).Border(1, t.Colors.Border).MinWidth(selectMinWidth).MaxHeight(selectMaxHeight)
+		_, windowHeight := c.Size()
+		anchor := trigger.Bounds()
+		gap := t.Space(1)
+		maxHeight := min(selectMaxHeight, max(anchor.Y, windowHeight-anchor.Y-anchor.H)-2*gap)
+		StyleMenuPanel(c, panel).Disabled(opt.Disabled).MinWidth(selectMinWidth).MaxHeight(max(0, maxHeight)).Clip()
+		// 搜索框不向外层 DialogWith 报告提交。
 		if opt.Searchable {
 			placeholder := opt.SearchPlaceholder
 			if placeholder == "" {
@@ -101,41 +102,42 @@ func Select(c *ui.Context, value *string, opt SelectOpt) ui.Element {
 			}
 			search := ui.TextInputBase(c.Key("select-search"), query).Height(t.Metrics.ControlHeight)
 			inputStyle(&t, search, InputOpt{Placeholder: placeholder}, 0)
-			search.Label(placeholder).AutoFocus()
+			search.Label(placeholder).AutoFocus().Shrink(0)
 			submitted = search.Submitted()
 		}
-		visible := selectVisibleOptions(opt.Options, query, opt.Searchable)
-		for i, option := range visible {
-			if option.Header {
-				header := ui.Row(c).Height(t.Metrics.CompactHeight).Padding(0, t.Space(2)).AlignItems(ui.Center).Role(ui.RoleListItem).Label(option.Label)
-				if i > 0 {
-					header.Margin(t.Space(1), 0, 0, 0)
+		ui.Scroll(c.Key("select-options")).Gap(0).Shrink(1).MinHeight(0).Children(func() {
+			visible := selectVisibleOptions(opt.Options, query, opt.Searchable)
+			groupLabel := ""
+			for i, option := range visible {
+				if option.Header {
+					groupLabel = option.Label
+					header := ui.Row(c).Height(t.Metrics.CompactHeight).Padding(0, t.Space(2)).AlignItems(ui.Center).Role(ui.RoleListItem).Label(option.Label)
+					if i > 0 {
+						header.Margin(t.Space(1), 0, 0, 0)
+					}
+					header.Children(func() { t.TextRole(ui.Text(c, option.Label).SingleLine(), TextCaption).TextColor(t.Colors.Muted) })
+					continue
 				}
-				header.Children(func() { t.TextRole(ui.Text(c, option.Label).SingleLine(), TextCaption).TextColor(t.Colors.Muted) })
-				continue
+				if option.Disabled {
+					item := ui.Row(c).Disabled(true).Role(ui.RoleListItem).Label(option.Label)
+					StyleSelectOption(c, item, false, func() { selectOptionText(c, option, groupLabel) })
+					continue
+				}
+				if !hasMatch {
+					firstMatch = option.Value
+					hasMatch = true
+				}
+				enabled = append(enabled, option.Value)
+				item := parts.Item(option.Value).Label(option.Label)
+				if item.Highlighted() {
+					highlighted = option.Value
+				}
+				StyleSelectOption(c, item, option.Value == *value, func() { selectOptionText(c, option, groupLabel) })
 			}
-			if option.Disabled {
-				ui.Row(c).Height(t.Metrics.ControlHeight).Padding(0, t.Space(2)).Gap(t.Space(3)).Justify(ui.SpaceBetween).AlignItems(ui.Center).Disabled(true).Role(ui.RoleListItem).Label(option.Label).Children(func() { selectOptionText(c, &t, option) })
-				continue
+			if len(visible) == 0 {
+				t.TextRole(ui.Text(c, text(c, "noResults")), TextUI).Padding(t.Space(2)).TextColor(t.Colors.Muted)
 			}
-			if !hasMatch {
-				firstMatch = option.Value
-				hasMatch = true
-			}
-			enabled = append(enabled, option.Value)
-			item := parts.Item(option.Value).Radius(t.Metrics.Radius).Height(t.Metrics.ControlHeight).Padding(0, t.Space(2)).Gap(t.Space(3)).Justify(ui.SpaceBetween).AlignItems(ui.Center).Label(option.Label)
-			if item.Highlighted() {
-				highlighted = option.Value
-			}
-			item.Background(controlBackground(&t, controlState{Pressed: item.Pressed(), Hovered: item.Highlighted()}))
-			if option.Value == *value {
-				item.TextColor(t.Colors.Accent)
-			}
-			item.Children(func() { selectOptionText(c, &t, option) })
-		}
-		if len(visible) == 0 {
-			t.TextRole(ui.Text(c, text(c, "noResults")), TextUI).Padding(t.Space(2)).TextColor(t.Colors.Muted)
-		}
+		})
 		// 搜索框拿着焦点时 ↑↓ 到不了触发器，由弹层接管并移动高亮；其余焦点在触发器上时由框架处理。
 		if opt.Searchable {
 			switch {
@@ -220,10 +222,30 @@ func selectVisibleOptions(options []SelectOption, query *string, searchable bool
 }
 
 // selectOptionText 绘制选项行内容：标签在左，说明在右（12/16 次要色，放不下时截断）。
-func selectOptionText(c *ui.Context, t *Theme, option SelectOption) {
+func selectOptionText(c *ui.Context, option SelectOption, groupLabel string) {
 	// 1. 标签不收缩，说明占剩余宽度。
-	t.TextRole(ui.Text(c, option.Label).SingleLine().Shrink(0), TextUI)
-	if option.Description != "" {
-		t.TextRole(ui.Text(c, option.Description).SingleLine().Shrink(1).MinWidth(0), TextCaption).TextColor(t.Colors.Muted)
+	RowTitle(c, option.Label).SingleLine().Shrink(0)
+	if option.Description != "" && option.Description != groupLabel {
+		RowDescription(c, option.Description).SingleLine().Shrink(1).MinWidth(0)
 	}
+}
+
+// StyleSelectTrigger 给选择器和带品牌图标的选择器使用同一套触发器外观。
+func StyleSelectTrigger(c *ui.Context, trigger ui.Element, open, bordered bool) {
+	t := GetTheme(c)
+	trigger.FocusRing(false).TextColor(t.Colors.Muted)
+	if bordered {
+		trigger.TextColor(t.Colors.Text)
+		border := t.Colors.Border
+		if !trigger.IsDisabled() && (open || trigger.FocusVisible()) {
+			border = t.Colors.BorderFocused
+		}
+		bg := t.Colors.Input
+		if !trigger.IsDisabled() && trigger.Hovered() {
+			bg = t.Colors.HoverOverlay.Over(bg)
+		}
+		trigger.Background(bg).Border(1, border)
+		return
+	}
+	trigger.Background(controlBackground(&t, controlState{Disabled: trigger.IsDisabled(), Selected: open || trigger.Pressed(), Hovered: trigger.Hovered() || trigger.FocusVisible()}))
 }

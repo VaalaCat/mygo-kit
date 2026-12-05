@@ -38,14 +38,14 @@ func init() {
 					return kit.Switch(c.Key("inherit-switch"), &fieldInherit, "")
 				})
 			})
-			kit.Separator(c)
+			kit.Divider(c, kit.DividerHorizontal)
 			sectionTitle(c, t(c, "FieldMessage"))
 			ui.Column(c).Gap(theme.Space(1)).Children(func() {
 				kit.FieldMessage(c, kit.MessageDescription, t(c, "A description in muted text."))
 				kit.FieldMessage(c, kit.MessageWarning, t(c, "A warning in the warning color."))
 				kit.FieldMessage(c, kit.MessageError, t(c, "An error in the danger color."))
 			})
-			kit.Separator(c)
+			kit.Divider(c, kit.DividerHorizontal)
 			sectionTitle(c, t(c, "InlineHint"))
 			ui.Column(c).Width(280).Background(theme.Colors.Panel).Children(func() {
 				kit.InlineHint(c.Key("loading"), t(c, "Loading…"), true)

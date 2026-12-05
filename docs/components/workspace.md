@@ -63,8 +63,14 @@ kit.Panel{
 	ID:    "terminal",
 	Title: "Terminal",
 	Icon:  kit.IconTerminal,
-	Header: func() {
-		for _, s := range sessions { /* kit.Tab(...) */ }
+	Header: func() ([]ui.Element, int) {
+		var tabs []ui.Element
+		for i, s := range sessions {
+			tab, clicked, _ := kit.Tab(c.Key(s.ID), kit.TabOpt{Title: s.Title, Selected: i == current})
+			if clicked { current = i }
+			tabs = append(tabs, tab)
+		}
+		return tabs, current
 	},
 	Actions: func() { kit.IconButtonTip(c.Key("new"), kit.IconPlus, "New") },
 	Content: func() { /* kit.Terminal(...) */ },
@@ -97,7 +103,7 @@ When using the `TitleBar` area, `Workspace` leaves room for the window buttons. 
 - **Title** `string`: The title, also used as the status bar button's tooltip.
 - **Icon** `*ui.SVG`: The status bar button's icon.
 - **Content** `func()`: Panel content.
-- **Header** `func()`: Replaces the title text in the Dock's title bar. When absent, `Title` is shown.
+- **Header** `func() ([]ui.Element, int)`: Replaces the title text in the Dock's title bar. When absent, `Title` is shown.
 - **Actions** `func()`: Buttons at the right end of the title bar, before the close button.
 - **CloseIcon** `*ui.SVG`: Overrides the close button's icon. When absent, the icon follows the Dock's edge: `IconPanelBottomClose` for the bottom Dock and `IconPanelRightClose` for the right Dock.
 

@@ -46,7 +46,7 @@ kit.Image(c, kit.ImageResource{
 `ImagePreview` 是一个带工具栏的预览区：“适应窗口”“原始大小”“−”“+”，图片可以双向滚动。缩放状态由你持有。
 
 ```go
-var preview = kit.ImagePreviewState{Fit: true} // 由应用持有
+var preview = kit.ImagePreviewState{} // 由应用持有
 
 kit.ImagePreview(c, resource, &preview).Grow(1)
 ```
@@ -78,5 +78,5 @@ kit.ImagePreview(c, resource, &preview).Grow(1)
 
 ### ImagePreviewState
 
-- **Fit** `bool`：为真时按可用尺寸适应窗口。
-- **Zoom** `float32`：缩放比例，`Fit` 为假时有效。小于等于 0 时按 1 处理。
+- **Mode** `int`：`ImageFit`（默认）适应窗口，`ImageManual` 使用指定倍率。
+- **Zoom** `float32`：缩放比例，手动模式下有效。小于等于 0 时按 1 处理。

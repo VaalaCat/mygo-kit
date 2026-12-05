@@ -59,7 +59,7 @@ kit.SettingSection(c.Key("provider"), "Model provider", func() {
 
 `func SettingPage(c *ui.Context, title string, actions, content func()) ui.Element`
 
-The header is a title bar with a height of 36 that does not scroll with the content. Content scrolls below it, with padding of 24 on all sides, a maximum width of 720, left alignment, and a gap of 24 between sections.
+The header is a title bar using `Metrics.TabBarHeight` that does not scroll with the content. Content scrolls below it, with padding of 24 on all sides, a maximum width of 720, left alignment, and a gap of 24 between sections.
 
 - **title** `string`: The page title.
 - **actions** `func()`: Actions on the right side of the header. Can be `nil`.

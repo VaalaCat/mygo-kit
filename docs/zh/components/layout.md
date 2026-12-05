@@ -1,6 +1,6 @@
 ---
 title: Layout
-description: 排版小件：标题栏 Header、分隔线 Separator、可拖宽的 Split、空状态 EmptyState。
+description: 排版小件：标题栏 Header、分隔线 Divider、可拖宽的 Split、空状态 EmptyState。
 ---
 
 # Layout
@@ -15,7 +15,7 @@ import kit "github.com/VaalaCat/mygo-kit"
 
 ### Header
 
-36 高的面板标题栏，左边是标题，右边是 `actions` 画的工具按钮。底部有一条分隔线，会和下面的内容共用。
+36 高的面板标题栏，左边是标题，右边是 `actions` 画的工具按钮。分隔线由父布局在标题和内容之间放置。
 
 ```go
 kit.Header(c, "会话", func() {
@@ -31,12 +31,12 @@ kit.HeaderWith(c, "", kit.HeaderOpt{Inset: 16, Leading: func() {
 }}, nil)
 ```
 
-### Separator
+### Divider
 
 一条 1 像素的水平分隔线。
 
 ```go
-kit.Separator(c)
+kit.Divider(c, kit.DividerHorizontal)
 ```
 
 ### Split
@@ -84,13 +84,13 @@ kit.EmptyStateWith(c, "还没有会话", "", kit.EmptyStateOpt{
 ### HeaderOpt
 
 - **Inset** `float32`：标题文字距左缘的距离，用来对齐所在列的左线。侧栏和 Dock 用 12，对话区用 16。零值取 12。
-- **Leading** `func()`：替换标题文字，例如放一组分段控件。内容从 `Inset` 处开始，标题栏的高度和底线不变。为空时显示 `title`。
+- **Leading** `func()`：替换标题文字，例如放一组分段控件。内容从 `Inset` 处开始，标题栏高度不变。为空时显示 `title`。
 
-### Separator
+### Divider
 
-`func Separator(c *ui.Context) ui.Element`
+`func Divider(c *ui.Context, direction DividerDirection) ui.Element`
 
-1 高，颜色是 `Colors.BorderSubtle`，不会被压缩。
+传入 `DividerHorizontal` 或 `DividerVertical`。沿父内容区贯穿，厚度 1pt，使用 `Colors.Border`。
 
 ### Split
 
@@ -98,7 +98,7 @@ kit.EmptyStateWith(c, "还没有会话", "", kit.EmptyStateOpt{
 
 两块都铺满，不加外框，圆角 0。
 
-- **size** `*float32`：第一块的宽度，由调用方持有。拖动分隔线时被改写，用返回元素的 `.Changed()` 可以知道本帧是否被拖动。
+- **size** `*float32`：第一块的宽度，由调用方持有。拖动分隔线时被改写。
 - **first**、**second** `func()`：分别绘制两块的内容。
 
 ### EmptyState
@@ -118,3 +118,9 @@ kit.EmptyStateWith(c, "还没有会话", "", kit.EmptyStateOpt{
 
 - **ActionLabel** `string`：非空时在文字下方居中显示一个主按钮。
 - **OnAction** `func()`：点击主按钮时调用。
+
+## 线条归属
+
+一条接缝只画一次，由排列相邻元素的父布局负责。子组件不为自己补布局外框；容器外缘归再外一层。分屏线贯穿两块之间的接缝；标签栏统一绘制底线、选中标签的内部侧线和操作区分隔，选中项下方断开，工具栏下方不画线。结构线使用主题 `Border`，线宽 1pt，对齐设备像素。独立浮层的轮廓，以及焦点、错误与拖放反馈，不是布局分隔线。
+
+`func SplitPercent(c *ui.Context, direction SplitDirection, percent *float32, first, second func()) ui.Element` — `SplitRow` / `SplitColumn`, 0–100.

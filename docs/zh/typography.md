@@ -7,7 +7,7 @@ description: 内置的 IBM Plex Sans 和 Lilex、RegisterFonts、全部图标常
 
 ## 字体
 
-本库内置两个字体族，和 Zed 默认的界面字体、代码字体对应：
+主题默认使用系统的 `system-ui` 和 `monospace`。另外提供两个可选的内置字体族：
 
 - **IBM Plex Sans**（常量 `kit.FontSans`）：界面和正文。常规、半粗、斜体、半粗斜体。
 - **Lilex**（常量 `kit.FontMono`）：代码、终端、JSON、补丁。常规、粗体、斜体。
@@ -22,7 +22,7 @@ if err := kit.RegisterFonts(); err != nil {
 
 重复调用只注册一次，也没有副作用。
 
-主题里的字体名就是这两个常量，`Theme.Typography.Font` 是 `FontSans`，`Theme.Typography.MonoFont` 是 `FontMono`。想用自己的字体，先用 MyGo 的 `ui.RegisterFont` 注册，再改主题：
+想用自己的字体，先用 MyGo 的 `ui.RegisterFont` 注册，再改主题：
 
 ```go
 theme := kit.OneLight()

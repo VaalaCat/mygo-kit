@@ -15,9 +15,9 @@ const switchTrackWidth = 36
 func Switch(c *ui.Context, on *bool, label string) ui.Element {
 	// 1. 复用 SwitchBase 的点击、Space 和无障碍开关语义；带文字的整行 28 高，只有轨道时与轨道同高，焦点环贴着轨道。
 	t := GetTheme(c)
-	row := ui.SwitchBase(c, on).Gap(t.Space(2)).AlignItems(ui.Center).Radius(t.Metrics.Radius)
+	row := ui.SwitchBase(c, on).Gap(t.Space(2)).AlignItems(ui.Center).Radius(t.Metrics.Radius).FocusRing(false)
 	if label == "" {
-		// 没有文字时焦点环贴着轨道，圆角与轨道一致。
+		// 没有文字时整行与轨道同高。
 		row.Height(t.Metrics.CompactHeight).Radius(RadiusFull)
 	} else {
 		row.Height(t.Metrics.ControlHeight).Label(label)
@@ -50,6 +50,10 @@ func Switch(c *ui.Context, on *bool, label string) ui.Element {
 			diameter := r.H - 2*inset
 			knob := ui.Rect{X: r.X + inset + position*(r.W-r.H), Y: r.Y + inset, W: diameter, H: diameter}
 			p.Fill(knob, switchKnob, diameter/2)
+		}).DrawOver(func(p *ui.Painter, r ui.Rect) {
+			if row.FocusVisible() && !row.IsDisabled() {
+				paintFocusRing(p, r, &t, RadiusFull)
+			}
 		})
 		if label != "" {
 			t.TextRole(ui.Text(c, label).SingleLine().Shrink(1), TextUI)

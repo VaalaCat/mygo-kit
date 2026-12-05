@@ -29,7 +29,7 @@ func init() {
 					dialogOpen = false
 				}
 			})
-			kit.Separator(c)
+			kit.Divider(c, kit.DividerHorizontal)
 			sectionTitle(c, t(c, "DialogWith (cancel + confirm, Enter confirms, Esc cancels)"))
 			ui.Row(c).Gap(8).Children(func() {
 				if kit.Button(c.Key("open-confirm"), t(c, "Confirm")).Clicked() {
@@ -92,7 +92,7 @@ func init() {
 					return kit.TextInputWith(c.Key("provider-id"), &readOnlyValue, kit.InputOpt{ReadOnly: true})
 				})
 			})
-			kit.Separator(c)
+			kit.Divider(c, kit.DividerHorizontal)
 			sectionTitle(c, t(c, "Popover and tooltip"))
 			ui.Row(c).Gap(8).Children(func() {
 				anchor := kit.Button(c.Key("popover"), t(c, "Popover"))

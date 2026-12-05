@@ -9,10 +9,8 @@ func Disclosure(c *ui.Context, label string, open *bool, content func()) ui.Elem
 	// 1. 标题保留框架的展开语义及键盘处理。
 	t := GetTheme(c)
 	parts := ui.CollapsibleBase(c, open)
-	tr := parts.Trigger.Height(t.Metrics.ControlHeight).Padding(0, t.Space(1)).Gap(t.Space(1)).AlignItems(ui.Center).Radius(t.Metrics.Radius).Label(label).TextColor(t.Colors.Muted)
-	if tr.Hovered() {
-		tr.TextColor(t.Colors.Text)
-	}
+	tr := parts.Trigger.Height(t.Metrics.ControlHeight).Padding(0, t.Space(1)).Gap(t.Space(1)).AlignItems(ui.Center).Label(label).TextColor(t.Colors.Muted)
+	StyleControlFocus(c, tr)
 	// 底色在绘制时读状态，调用方随后链式设置的 Disabled 也会生效。
 	tr.Draw(func(p *ui.Painter, r ui.Rect) {
 		p.Fill(r, controlBackground(&t, controlState{Disabled: tr.IsDisabled(), Pressed: tr.Pressed(), Hovered: tr.Hovered()}), t.Metrics.Radius)
@@ -23,7 +21,7 @@ func Disclosure(c *ui.Context, label string, open *bool, content func()) ui.Elem
 			arrow = IconChevronDown
 		}
 		ui.Icon(c, arrow).Size(IconSizeDefault, IconSizeDefault).Shrink(0)
-		t.TextRole(ui.Text(c, label).SingleLine().Shrink(1), TextUI)
+		RowTitle(c, label).SingleLine().Shrink(1)
 	})
 	// 2. 展开内容交给共用的高度过渡。
 	disclosureBody(c, tr, open, [4]float32{t.Space(1), 0, t.Space(2), t.Space(6)}, content)

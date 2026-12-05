@@ -116,15 +116,15 @@ func TestMenuButton(t *testing.T) {
 				t.Fatalf("texts=%v focused=%v chosen=%v", tt.Texts(), tt.Focused("More"), *chosen)
 			}
 		}},
-		{"items-are-28-high-and-panel-is-8-radius-padded", func(t *testing.T, tt *ui.Tester, _ *[]string) {
+		{"items-are-24-high-and-panel-is-8-radius-padded", func(t *testing.T, tt *ui.Tester, _ *[]string) {
 			tt.Click("More")
 			rename, _ := tt.Find("Rename")
 			archive, _ := tt.Find("Archive")
-			if rename.H != 28 || archive.H != 28 {
+			if rename.H != 24 || archive.H != 24 {
 				t.Fatalf("item heights %v %v", rename.H, archive.H)
 			}
-			// 两项之间隔着禁用项（28）和分隔线（1 加上下各 4 的外边距）。
-			if got := archive.Y - rename.Y; got != 28+28+9 {
+			// 两项之间隔着禁用项（24）和分隔线（1 加上下各 4 的外边距）。
+			if got := archive.Y - rename.Y; got != 24+24+9 {
 				t.Fatalf("Rename to Archive distance %v", got)
 			}
 		}},
@@ -336,6 +336,67 @@ func TestMenuClosed(t *testing.T) {
 			test.run(t, tt)
 			if closedFrames != 1 || !tt.Focused("Other") {
 				t.Fatalf("closed reported in %d frames, other focused=%v", closedFrames, tt.Focused("Other"))
+			}
+		})
+	}
+}
+
+// TestPopupMenuDensity 检查三种下拉的点击区从上一行边缘开始，菜单分组仍有呼吸空间。
+func TestPopupMenuDensity(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		show      func(*ui.Context, *bool, *string)
+		separated bool
+	}{
+		{"menu", func(c *ui.Context, _ *bool, pick *string) {
+			MenuButton(c, Button(c, "Open"), []MenuItem{{Title: "First"}, {Title: "Second", OnSelect: func() { *pick = "second" }}, {Separator: true}, {Title: "Third"}})
+		}, true},
+		{"popover", func(c *ui.Context, open *bool, pick *string) {
+			anchor := Button(c, "Open")
+			if anchor.Clicked() {
+				*open = !*open
+			}
+			Popover(c, anchor, open, func() {
+				ListRow(c, ListRowOpt{Title: "First"})
+				if ListRow(c, ListRowOpt{Title: "Second"}).Clicked() {
+					*pick = "second"
+				}
+				MenuSeparator(c)
+				ListRow(c, ListRowOpt{Title: "Third", Description: "Destination address"})
+			})
+		}, true},
+		{"select", func(c *ui.Context, _ *bool, pick *string) {
+			Select(c, pick, SelectOpt{Label: "Open", Options: []SelectOption{{Value: "first", Label: "First"}, {Value: "second", Label: "Second"}, {Value: "third", Label: "Third"}}})
+		}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			open, picked := false, ""
+			tt := ui.NewTester(func(c *ui.Context) {
+				ApplyTheme(c, OneLight())
+				ui.Column(c).Fill().Padding(28).AlignItems(ui.Start).Children(func() { tc.show(c, &open, &picked) })
+			}, 400, 360)
+			if err := tt.Click("Open"); err != nil {
+				t.Fatal(err)
+			}
+			first, firstShown := tt.Find("First")
+			second, secondShown := tt.Find("Second")
+			third, thirdShown := tt.Find("Third")
+			if !firstShown || !secondShown || !thirdShown || first.H != 24 || second.H != 24 || second.Y != first.Y+first.H {
+				t.Fatalf("menu rows must be 24 high and contiguous: first=%+v second=%+v third=%+v", first, second, third)
+			}
+			if tc.separated && third.Y-(second.Y+second.H) != 9 {
+				t.Fatalf("menu separator should use a 1 pt line slot and 4 pt margins: second=%+v third=%+v", second, third)
+			}
+			if tc.name == "popover" {
+				description, shown := tt.Find("Destination address")
+				bottom := third.Y + third.H - description.Y - description.H
+				if third.H != 40 || !shown || bottom < 1 || bottom > 3 {
+					t.Fatalf("two-line popover row must be 40 high and leave room below the text: row=%+v description=%+v", third, description)
+				}
+			}
+			tt.ClickAt(second.X+2, second.Y+1)
+			if picked != "second" {
+				t.Fatalf("row edge click did not select the second item: %q", picked)
 			}
 		})
 	}

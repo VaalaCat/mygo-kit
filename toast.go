@@ -67,7 +67,8 @@ func ToastHost(c *ui.Context) ui.Element {
 						t.TextRole(ui.Text(c, toast.Description), TextCaption).TextColor(t.Colors.Muted)
 					}
 					if toast.Action != "" {
-						action := parts.ActionButton().AlignSelf(ui.Start).Padding(0).Margin(t.Space(1), 0, 0, 0).Radius(0).TextColor(t.Colors.Accent)
+						action := parts.ActionButton().AlignSelf(ui.Start).Padding(0).Margin(t.Space(1), 0, 0, 0).TextColor(t.Colors.Accent)
+						StyleControlFocus(c, action)
 						action.Children(func() {
 							text := t.TextRole(ui.Text(c, toast.Action).SingleLine(), TextUI)
 							if action.Hovered() {
@@ -76,9 +77,8 @@ func ToastHost(c *ui.Context) ui.Element {
 						})
 					}
 				})
-				closeButton := parts.CloseButton().Label(text(c, "close")).Size(t.Metrics.CompactHeight, t.Metrics.CompactHeight).Shrink(0).Justify(ui.Center).AlignItems(ui.Center).Radius(t.Metrics.Radius).TextColor(t.Colors.Muted)
-				closeButton.Background(controlBackground(&t, controlState{Pressed: closeButton.Pressed(), Hovered: closeButton.Hovered()}))
-				closeButton.Children(func() { ui.Icon(c, IconX).Size(IconSizeSmall, IconSizeSmall) })
+				closeLabel := text(c, "close")
+				styleIconButton(c, parts.CloseButton().Label(closeLabel), IconX, IconButtonOpt{Tooltip: closeLabel})
 			})
 		}
 	})

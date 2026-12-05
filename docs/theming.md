@@ -52,8 +52,9 @@ Text:
 Lines and states:
 
 - **Border**: borders for controls and panels.
-- **BorderSubtle**: lighter dividers, such as Separator and lines between rows.
-- **Focus**: focus rings and focused input borders.
+- **BorderVariant**: lighter dividers, such as Separator and lines between rows.
+- **BorderFocused**: focus rings and focused input borders.
+- **BorderSelected**: outline of selected items.
 - **Hover**: hover backgrounds and progress bar tracks.
 - **Active**: pressed backgrounds.
 - **Selected**: selected row backgrounds.

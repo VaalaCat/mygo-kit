@@ -9,25 +9,23 @@ import (
 func Diff(c *ui.Context, state *editor.DiffState) ui.Element {
 	// 1. 保留框架的差异算法与编辑状态，只设置工作台外观。
 	t := GetTheme(c)
-	colors := codeTheme(c)
-	colors.Background = t.Colors.Editor
-	colors.Text = t.Colors.Text
-	colors.LineNumber = t.Colors.Placeholder
+	colors := CodeTheme(c)
 	colors.Added = t.Colors.Success
 	colors.Deleted = t.Colors.Danger
 	colors.Modified = t.Colors.Warning
 	state.Theme = colors
 	state.Font = ui.Font{Family: t.Typography.MonoFont, Size: t.Typography.CodeSize}
 	state.LineHeight = 1.5
-	return editor.DiffView(c, state).Radius(0).Background(t.Colors.Editor)
+	return editor.DiffView(c, state).Radius(t.Metrics.RadiusLarge).Clip().Background(colors.Background)
 }
 
-// codeTheme 将语义代码颜色映射到 MyGo 编辑器。
-func codeTheme(c *ui.Context) *editor.Theme {
+// CodeTheme 将语义代码颜色映射到 MyGo 编辑器。
+func CodeTheme(c *ui.Context) *editor.Theme {
 	// 1. 只替换已有语法颜色，不维护另一份文本或高亮状态。
 	t := GetTheme(c)
 	colors := editor.DefaultTheme(c.Theme())
 	colors.Background = t.Colors.Editor
+	colors.LineNumber = t.Colors.Placeholder
 	colors.Text = t.Colors.Text
 	for _, entry := range []struct {
 		kind  editor.TokenKind

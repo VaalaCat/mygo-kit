@@ -1,8 +1,10 @@
 package kit
 
 import (
-	"github.com/egoist/mygo/ui"
+	"fmt"
 	"testing"
+
+	"github.com/egoist/mygo/ui"
 )
 
 // TestSelect 验证选择器的公开交互。
@@ -26,6 +28,49 @@ func TestSelect(t *testing.T) {
 			tt.Key(0, ui.KeyEnter)
 			if value != "Two" {
 				t.Fatalf("choice=%q", value)
+			}
+		}},
+		{"one-highlight-and-a-checkmark-for-the-current-value", func(t *testing.T) {
+			theme := OneLight()
+			value := "a"
+			options := SelectOpt{Label: "Model", TriggerLabel: func(option SelectOption) string { return "Current: " + option.Label }, Options: []SelectOption{{Value: "a", Label: "Alpha"}, {Value: "b", Label: "Beta"}, {Value: "c", Label: "Gamma"}}}
+			tt := ui.NewTester(func(c *ui.Context) { ApplyTheme(c, theme); Select(c, &value, options) }, 400, 280)
+			tt.Click("Model")
+			tt.Key(0, ui.KeyDown)
+			check := func(highlight string) {
+				t.Helper()
+				for _, label := range []string{"Alpha", "Beta", "Gamma"} {
+					row, ok := tt.Find(label)
+					if !ok {
+						t.Fatalf("missing %s option", label)
+					}
+					want := theme.Colors.Elevated
+					if label == highlight {
+						want = theme.Colors.Selected
+					}
+					if !pixelNear(tt, row.X+5, row.Y+row.H/2, want, 2) {
+						t.Fatalf("%s should only have a selection fill if it is highlighted (%s)", label, highlight)
+					}
+					ink := false
+					frame := tt.Image()
+					for x := int(row.X + row.W - 24); x < int(row.X+row.W-4); x++ {
+						for y := int(row.Y + 5); y < int(row.Y+row.H-5); y++ {
+							if pixel := frame.RGBAAt(x, y); pixel.R == theme.Colors.Muted.R && pixel.G == theme.Colors.Muted.G && pixel.B == theme.Colors.Muted.B {
+								ink = true
+							}
+						}
+					}
+					if ink != (label == "Alpha") {
+						t.Fatalf("%s checkmark visible: %v", label, ink)
+					}
+				}
+			}
+			check("Beta")
+			gamma, _ := tt.Find("Gamma")
+			tt.Move(gamma.X+gamma.W/2, gamma.Y+gamma.H/2)
+			check("Gamma")
+			if value != "a" {
+				t.Fatalf("navigation changed current value to %q", value)
 			}
 		}},
 		{"select-label-placeholder-disabled", func(t *testing.T) {
@@ -80,6 +125,45 @@ func TestSelect(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, test.run)
+	}
+}
+
+// TestSelectProviderDescription 检查选项只在没有同名组头时显示提供方，搜索仍能匹配提供方。
+func TestSelectProviderDescription(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		grouped bool
+	}{
+		{"分组", true},
+		{"平铺", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			value := "a"
+			options := SelectOpt{Label: "Model", Searchable: true, SearchPlaceholder: "Find model"}
+			if tc.grouped {
+				options.Options = append(options.Options, SelectOption{Label: "Anthropic", Header: true})
+			}
+			options.Options = append(options.Options, SelectOption{Value: "a", Label: "Sonnet", Description: "Anthropic"})
+			tt := ui.NewTester(func(c *ui.Context) { ApplyTheme(c, OneLight()); Select(c, &value, options) }, 400, 280)
+			if err := tt.Click("Model"); err != nil {
+				t.Fatal(err)
+			}
+			tt.Type("anthropic")
+			count := 0
+			for _, label := range tt.Texts() {
+				if label == "Anthropic" {
+					count++
+				}
+			}
+			want := 1
+			if tc.grouped {
+				// Tester 同时列出组头容器的可访问标签和组头文字。
+				want = 2
+			}
+			if count != want || !tt.HasText("Sonnet") {
+				t.Fatalf("组头和行尾不能重复显示 Anthropic，且仍应搜到模型：%q", tt.Texts())
+			}
+		})
 	}
 }
 
@@ -168,6 +252,76 @@ func TestSelectSearch(t *testing.T) {
 	}
 }
 
+// TestSelectPopupScroll 验证长列表裁剪、滚动和选中，搜索框固定在列表上方。
+func TestSelectPopupScroll(t *testing.T) {
+	for _, test := range []struct {
+		name       string
+		height     int
+		searchable bool
+		atBottom   bool
+	}{
+		{"search-above-trigger", 240, true, true},
+		{"options-below-trigger", 240, false, false},
+		{"search-at-max-height", 480, true, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			// 1. 打开长列表，检查首项与末项在滚动前的可见范围。
+			opt := SelectOpt{Label: "Choice", Searchable: test.searchable, SearchPlaceholder: "Find option"}
+			for i := range 20 {
+				name := fmt.Sprintf("Option %02d", i)
+				opt.Options = append(opt.Options, SelectOption{Value: name, Label: name})
+			}
+			value := opt.Options[0].Value
+			lastLabel := opt.Options[len(opt.Options)-1].Label
+			tt := ui.NewTester(func(c *ui.Context) {
+				ApplyTheme(c, OneLight())
+				column := ui.Column(c).Fill().Padding(8)
+				if test.atBottom {
+					column.Justify(ui.End)
+				}
+				column.Children(func() {
+					Select(c, &value, opt).Width(160)
+				})
+			}, 400, test.height)
+			if err := tt.Click(opt.Label); err != nil {
+				t.Fatal(err)
+			}
+			trigger, _ := tt.Find(opt.Label)
+			search, hasSearch := tt.Find(opt.SearchPlaceholder)
+			first, ok := tt.Find("Option 01")
+			if !ok || first.H != 24 || hasSearch != test.searchable || test.atBottom && first.Y+first.H >= trigger.Y || !test.atBottom && first.Y <= trigger.Y+trigger.H {
+				t.Fatalf("popup overlaps trigger or first options are missing: first=%+v trigger=%+v search=%+v", first, trigger, search)
+			}
+			if last, _ := tt.Find(lastLabel); last.H != 0 {
+				t.Fatalf("last option visible before scrolling: %+v", last)
+			}
+
+			// 2. 滚到末尾：末项必须可见，搜索框留在原位，并且还能选中。
+			x, y := first.X+first.W/2, first.Y+first.H/2
+			tt.Move(x, y)
+			for range 10 {
+				tt.Scroll(x, y, 0, 120)
+			}
+			last, ok := tt.Find(lastLabel)
+			if !ok || last.H != 24 || last.Y < 0 || last.Y+last.H >= float32(test.height) || test.atBottom && last.Y+last.H >= trigger.Y || !test.atBottom && last.Y <= trigger.Y+trigger.H {
+				t.Fatalf("last option not completely visible within popup: last=%+v trigger=%+v", last, trigger)
+			}
+			if test.searchable {
+				if after, ok := tt.Find(opt.SearchPlaceholder); !ok || after != search {
+					t.Fatalf("search field moved when scrolling: before=%+v after=%+v", search, after)
+				}
+				tt.Type(lastLabel)
+				tt.Key(0, ui.KeyEnter)
+			} else if err := tt.Click(lastLabel); err != nil {
+				t.Fatal(err)
+			}
+			if value != lastLabel {
+				t.Fatalf("value=%q, want %q", value, lastLabel)
+			}
+		})
+	}
+}
+
 // TestSelectVisibleOptions 验证搜索后分组标题只在组内有匹配项时保留，说明也参与匹配。
 func TestSelectVisibleOptions(t *testing.T) {
 	options := []SelectOption{
@@ -203,5 +357,46 @@ func TestSelectVisibleOptions(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestSelectTriggerInk 检查触发器的选中值不随悬停换色，表单和工具栏使用不同的前景色。
+func TestSelectTriggerInk(t *testing.T) {
+	for _, theme := range []Theme{OneLight(), OneDark()} {
+		for _, tc := range []struct {
+			bordered bool
+			want     ui.Color
+		}{{false, theme.Colors.Muted}, {true, theme.Colors.Text}} {
+			v := "bold"
+			tt := ui.NewTester(func(c *ui.Context) {
+				ApplyTheme(c, theme)
+				Select(c, &v, SelectOpt{Label: "choice", Bordered: tc.bordered, Options: []SelectOption{{Value: v, Label: "MMMM"}}})
+			}, 260, 100)
+			tt.Frame()
+			r, ok := tt.Find("MMMM")
+			if !ok {
+				t.Fatal("missing value")
+			}
+			for _, hover := range []bool{false, true} {
+				if hover {
+					tt.Move(r.X+2, r.Y+2)
+				}
+				found := false
+				for y := int(r.Y); y < int(r.Y+r.H); y++ {
+					for x := int(r.X); x < int(r.X+r.W); x++ {
+						if pixelNear(tt, float32(x), float32(y), tc.want, 2) {
+							found = true
+							break
+						}
+					}
+					if found {
+						break
+					}
+				}
+				if !found {
+					t.Fatalf("bordered=%v hover=%v: missing value ink %v", tc.bordered, hover, tc.want)
+				}
+			}
+		}
 	}
 }

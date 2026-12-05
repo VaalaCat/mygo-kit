@@ -240,7 +240,7 @@ func ANSIOutput(c *ui.Context, source string, state *ui.ListState, opt ANSIOutpu
 	}
 	// 2. 只构建可见行，复制入口返回去除控制码的全文。
 	root.Children(func() {
-		frameHeader(c, opt.Title, opt.CopyLabel, false, func() {
+		frameHeader(c, root, opt.Title, opt.CopyLabel, false, func() {
 			if opt.Plain {
 				c.WriteClipboard(source)
 				return

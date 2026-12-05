@@ -38,7 +38,7 @@ func init() {
 			ui.Text(c, t(c, "Last chosen: ")+completionPickLabel+t(c, "   (type / to open; Up/Down, Enter or Tab, Esc)")).TextColor(theme.Colors.Muted)
 			ui.Spacer(c)
 			// 1. 输入框在页面底部，补全浮层浮在它上方，输入区高度不变。
-			box := ui.Column(c.Key("composer")).Padding(theme.Space(2)).Radius(theme.Metrics.RadiusLarge).Border(1, theme.Colors.Border).Background(theme.Colors.Editor)
+			box := ui.Column(c.Key("composer")).Padding(theme.Space(2)).Radius(theme.Metrics.RadiusLarge).Background(theme.Colors.Editor)
 			var input ui.Element
 			box.Children(func() {
 				input = kit.TextAreaWith(c.Key("composer-input"), &completionText, kit.InputOpt{Borderless: true, Placeholder: t(c, "Message, / for skills")}).Label(t(c, "Message")).MinHeight(theme.Space(12))

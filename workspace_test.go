@@ -261,10 +261,13 @@ func TestWorkspaceTabStrip(t *testing.T) {
 				ApplyTheme(c, OneLight())
 				Workspace(c, &state, WorkspaceOpt{
 					Center: func() { ui.Text(c, "Center body") },
-					BottomPanels: []Panel{{ID: "terminal", Title: "Terminal", Icon: IconTerminal, Content: func() { ui.Text(c, "Terminal body") }, Header: func() {
+					BottomPanels: []Panel{{ID: "terminal", Title: "Terminal", Icon: IconTerminal, Content: func() { ui.Text(c, "Terminal body") }, Header: func() ([]ui.Element, int) {
+						var tabs []ui.Element
 						for i := range 20 {
-							Tab(c.Key(fmt.Sprint("tab-", i)), TabOpt{Title: fmt.Sprint("Tab ", i), Selected: i == selected, CloseLabel: "Close tab"})
+							tab, _, _ := Tab(c.Key(fmt.Sprint("tab-", i)), TabOpt{Title: fmt.Sprint("Tab ", i), Selected: i == selected, CloseLabel: "Close tab"})
+							tabs = append(tabs, tab)
 						}
+						return tabs, selected
 					}}},
 				})
 			}, width, 760)
@@ -309,7 +312,7 @@ func TestWorkspaceDockCloseIcon(t *testing.T) {
 				ref := ui.NewTester(func(c *ui.Context) {
 					ApplyTheme(c, OneLight())
 					// 参照按钮放在与实际按钮相同的小数偏移处，抗锯齿结果才可逐像素比较。
-					ui.Column(c).Fill().Padding(button.Y-float32(int(button.Y)), 0, 0, button.X-float32(int(button.X))).Background(OneLight().Colors.Panel).Children(func() { IconButton(c, icon, "Close") })
+					ui.Column(c).Fill().Padding(button.Y-float32(int(button.Y)), 0, 0, button.X-float32(int(button.X))).Background(OneLight().Colors.Panel).Children(func() { IconButtonWith(c, icon, "Close", IconButtonOpt{Size: IconButtonTabAction}) })
 				}, 200, 100)
 				ref.Frame()
 				refButton, _ := ref.Find("Close")
@@ -340,4 +343,39 @@ func imageDiff(a, b *image.RGBA) int {
 		}
 	}
 	return total
+}
+
+// TestWorkspaceDividerJunctions 检查分隔线在 1× 和 2× 都只占 1pt，并接到另一条线。
+func TestWorkspaceDividerJunctions(t *testing.T) {
+	for _, scale := range []float32{1, 1.25, 2} {
+		t.Run(fmt.Sprintf("%gx", scale), func(t *testing.T) {
+			opt := WorkspaceState{SidebarOpen: true, SidebarWidth: 240, Right: DockState{Open: true, Size: 360}, Bottom: DockState{Open: true, Size: 240}}
+			tt := ui.NewTester(workspaceFixture(&opt), 1200, 760)
+			tt.SetScale(scale)
+			tt.Frame()
+			tt.Frame()
+			img := tt.Image()
+			border := img.RGBAAt(0, int(36*scale))
+			if border == img.RGBAAt(0, int(36*scale)-1) {
+				t.Fatal("标题栏分隔线向上越界")
+			}
+			for _, line := range []struct {
+				name     string
+				x, y     int
+				vertical bool
+			}{
+				{"左分隔线接标题栏", int(240 * scale), int(37 * scale), true},
+				{"右分隔线接底部 Dock", int(840 * scale), int((760-28-241)*scale) - 1, true},
+				{"底部 Dock 接侧栏", int(241 * scale), int((760-28-240)*scale) - 1, false},
+				{"侧栏接状态栏", int(240 * scale), int((760-29)*scale) - 1, true},
+			} {
+				if img.RGBAAt(line.x, line.y) != border {
+					t.Errorf("%s：连接点没有线", line.name)
+				}
+				if line.vertical && img.RGBAAt(line.x+int(scale), line.y) == border || !line.vertical && img.RGBAAt(line.x, line.y-int(scale)) == border {
+					t.Errorf("%s：线超过 1pt", line.name)
+				}
+			}
+		})
+	}
 }

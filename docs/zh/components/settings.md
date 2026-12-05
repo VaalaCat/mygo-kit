@@ -59,7 +59,7 @@ kit.SettingSection(c.Key("provider"), "模型服务", func() {
 
 `func SettingPage(c *ui.Context, title string, actions, content func()) ui.Element`
 
-页头是 36 高的标题栏，不随内容滚动。内容区在页头下方滚动，左右上下边距 24，最宽 720，靠左，小节之间间距 24。
+页头是 使用 `Metrics.TabBarHeight` 的顶栏，不随内容滚动。内容区在页头下方滚动，左右上下边距 24，最宽 720，靠左，小节之间间距 24。
 
 - **title** `string`：页面标题。
 - **actions** `func()`：页头右侧的操作，可以为 `nil`。

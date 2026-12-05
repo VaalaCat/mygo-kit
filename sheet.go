@@ -23,16 +23,14 @@ func sheetBelow(c *ui.Context, open *bool, side SheetSide, width, top float32, c
 	t := GetTheme(c)
 	return ui.DialogBase(c, open, func(back, panel ui.Element) {
 		edge := ui.Start
-		var borderRight, borderLeft float32
+		divider := dividerRight
 		if side == SheetRight {
 			edge = ui.End
-			borderLeft = 1
-		} else {
-			borderRight = 1
+			divider = dividerLeft
 		}
 		back.Top(top).Background(ui.RGBA(0, 0, 0, 0.35)).Row().Justify(edge).AlignItems(ui.Stretch)
 		// 2. 抽屉使用面板底色，只在靠近内容的一侧画分隔线。
-		panel.Column().Gap(0).Width(width).MaxWidthPercent(90).Clip().Background(t.Colors.Panel).BorderWidth(0, borderRight, 0, borderLeft).BorderColor(t.Colors.Border)
+		panel.Column().Gap(0).Width(width).MaxWidthPercent(90).Clip().Background(t.Colors.Panel).DrawOver(func(p *ui.Painter, r ui.Rect) { paintDivider(p, r, divider, t.Colors.Border) })
 		panel.Children(content)
 	})
 }

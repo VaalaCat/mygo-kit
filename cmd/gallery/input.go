@@ -22,7 +22,7 @@ func init() {
 			kit.TextInput(c.Key("gallery-input"), &inputValue).Label(t(c, "Name")).Placeholder(t(c, "A project name"))
 			sectionTitle(c, t(c, "TextArea"))
 			kit.TextArea(c.Key("gallery-area"), &inputValue).Label(t(c, "Description")).Placeholder(t(c, "Multi-line text and IME")).Height(100)
-			kit.Separator(c)
+			kit.Divider(c, kit.DividerHorizontal)
 			sectionTitle(c, t(c, "Invalid"))
 			kit.TextInputWith(c.Key("gallery-invalid"), &invalidValue, kit.InputOpt{Invalid: true}).Label(t(c, "Invalid name"))
 			// 只读值没有边线和底色，看起来就是一段可选中复制的文字；文字起点、28 高与普通输入一致，放进 Field 时与可编辑字段对齐。
@@ -38,7 +38,7 @@ func init() {
 			sectionTitle(c, t(c, "Leading icon with long text (the text is clipped beside the icon)"))
 			kit.TextInputWith(c.Key("gallery-long"), &longLeading, kit.InputOpt{Leading: kit.IconFolder}).Label(t(c, "Directory"))
 			sectionTitle(c, t(c, "Borderless (the surrounding box decides the look)"))
-			box := ui.Column(c).Gap(0).Padding(kit.GetTheme(c).Space(3)).Radius(kit.GetTheme(c).Metrics.RadiusLarge).Border(1, kit.GetTheme(c).Colors.Border)
+			box := ui.Column(c).Gap(0).Padding(kit.GetTheme(c).Space(3)).Radius(kit.GetTheme(c).Metrics.RadiusLarge)
 			box.Children(func() {
 				kit.TextAreaWith(c.Key("gallery-borderless-area"), &areaBorderless, kit.InputOpt{Borderless: true, Placeholder: t(c, "Message")}).Label(t(c, "Message")).MinHeight(kit.GetTheme(c).Space(12))
 				kit.TextInputWith(c.Key("gallery-borderless"), &borderless, kit.InputOpt{Borderless: true, Leading: kit.IconSearch, Placeholder: t(c, "Filter")}).Label(t(c, "Filter"))

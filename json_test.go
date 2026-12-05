@@ -1,214 +1,210 @@
 package kit
 
 import (
-	"bytes"
-	"encoding/json"
-	"fmt"
-	"github.com/egoist/mygo/ui"
+	"strings"
 	"testing"
+
+	"github.com/egoist/mygo/ui"
 )
 
-// TestJSONTree 验证所有合法顶级类型及复制。
-func TestJSONTree(t *testing.T) {
-	// 1. null、标量、数组和对象统一进入可访问树。
-	for _, source := range []string{"null", "true", "1234567890123456789", `"中文"`, `[1,null]`, `{"a":1,"nested":{"b":false}}`} {
-		t.Run(source, func(t *testing.T) {
-			state, err := NewJSONState([]byte(source))
-			if err != nil {
-				t.Fatal(err)
+// TestJSONViewPreservesSource 检查源码顺序、标量表示及原文复制。
+func TestJSONViewPreservesSource(t *testing.T) {
+	for _, tc := range []struct {
+		name, source string
+		rows         []string
+		streaming    bool
+	}{
+		{"ordered", ` { "z":9007199254740993,"a":1e-7,"n":-0 } `, []string{`{`, `"z": 9007199254740993,`, `"a": 1e-7,`, `"n": -0`, `}`}, false},
+		{"empty", `{"obj":{},"arr":[],"value":null}`, []string{`{`, `"obj": {},`, `"arr": [],`, `"value": null`, `}`}, false},
+		{"escapes", `"line\n\"\u4e2d\u6587 \ud83d\ude00\"\\ <tag>"`, []string{`"line\n\"中文 😀\"\\ <tag>"`}, false},
+		{"partial", `{"x":`, []string{`{"x":`}, true},
+		{"invalid", `{"x":`, []string{`{"x":`}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tt := ui.NewTester(func(c *ui.Context) {
+				ApplyTheme(c, OneLight())
+				JSONView(c, tc.source, JSONOpt{Streaming: tc.streaming, HeightMode: JSONFill})
+			}, 500, 320)
+			var last float32 = -1
+			for _, s := range tc.rows {
+				r, ok := tt.Find(s)
+				if !ok || r.Y <= last {
+					t.Fatalf("out of order or missing %q in %v", s, tt.Texts())
+				}
+				last = r.Y
 			}
-			tt := ui.NewTester(func(c *ui.Context) { ApplyTheme(c, OneDark()); JSONTree(c, state, JSONOpt{}).Fill() }, 500, 350)
 			if err := tt.Click("Copy JSON"); err != nil {
 				t.Fatal(err)
 			}
-			if tt.Clipboard() == "" {
-				t.Fatal("empty clipboard")
+			if got := tt.Clipboard(); got != tc.source {
+				t.Fatalf("copy %q, want %q", got, tc.source)
 			}
 		})
 	}
-	// 2. 错误输入不替换已有树。
-	state, _ := NewJSONState([]byte("null"))
-	for _, invalid := range []string{"{", "null false", ""} {
-		if err := state.Set([]byte(invalid)); err == nil {
-			t.Fatalf("accepted %q", invalid)
-		}
-	}
 }
 
-// TestJSONSetKeepsCollapsedRoot 验证刷新内容不会重新展开用户收起的根节点。
-func TestJSONSetKeepsCollapsedRoot(t *testing.T) {
-	// 1. 根节点首次展开，点击收起后再次 Set，成员行仍然隐藏。
-	state, err := NewJSONState([]byte(`{"member":1}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	tt := ui.NewTester(func(c *ui.Context) { ApplyTheme(c, OneLight()); JSONTree(c, state, JSONOpt{}).Fill() }, 500, 300)
-	tt.Frame()
-	if _, ok := tt.Find("member"); !ok {
-		t.Fatalf("root not expanded at first: %v", tt.Texts())
-	}
-	if err := tt.Click("$"); err != nil {
-		t.Fatal(err)
-	}
-	if _, ok := tt.Find("member"); ok {
-		t.Fatal("root did not collapse")
-	}
-	if err := state.Set([]byte(`{"member":2}`)); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
-	if _, ok := tt.Find("member"); ok {
-		t.Fatalf("Set expanded the collapsed root again: %v", tt.Texts())
-	}
-}
-
-// TestJSONKeyboard 验证选中节点的展开、收起、跳转父子、切换和精确复制。
-func TestJSONKeyboard(t *testing.T) {
-	// 1. 每个用例从点击一行开始（点击会选中并切换分支），按键后复制选中节点并检查可见行。
-	type press struct {
-		mods ui.Modifiers
-		key  ui.Key
-	}
-	tests := []struct {
-		name        string
-		click       string
-		keys        []press
-		want        string
-		shown       []string
-		hidden      []string
-		expandFirst bool
+// TestJSONViewActions 用真实点击和选区检查折叠、复制和原文转结构。
+func TestJSONViewActions(t *testing.T) {
+	for _, tc := range []struct {
+		name, source string
+		test         func(*testing.T, *ui.Tester)
 	}{
-		{"click expands branch", "a", nil, "{\n  \"b\": 1234567890123456789,\n  \"c\": [\n    true\n  ]\n}", []string{"b", "c"}, nil, false},
-		{"right goes to first child", "a", []press{{0, ui.KeyRight}}, "1234567890123456789", []string{"b"}, nil, false},
-		{"down then left goes to parent", "a", []press{{0, ui.KeyDown}, {0, ui.KeyLeft}}, "{\n  \"b\": 1234567890123456789,\n  \"c\": [\n    true\n  ]\n}", []string{"b"}, nil, false},
-		{"left collapses open branch", "a", []press{{0, ui.KeyLeft}}, "{\n  \"b\": 1234567890123456789,\n  \"c\": [\n    true\n  ]\n}", []string{"a", "d"}, []string{"b", "c"}, false},
-		{"right expands collapsed branch", "a", []press{{0, ui.KeyLeft}, {0, ui.KeyRight}}, "{\n  \"b\": 1234567890123456789,\n  \"c\": [\n    true\n  ]\n}", []string{"b", "c"}, nil, false},
-		{"enter toggles", "a", []press{{0, ui.KeyEnter}}, "{\n  \"b\": 1234567890123456789,\n  \"c\": [\n    true\n  ]\n}", nil, []string{"b"}, false},
-		{"space collapses", "a", []press{{0, ui.KeySpace}}, "{\n  \"b\": 1234567890123456789,\n  \"c\": [\n    true\n  ]\n}", nil, []string{"b"}, false},
-		{"space twice expands again", "a", []press{{0, ui.KeySpace}, {0, ui.KeySpace}}, "{\n  \"b\": 1234567890123456789,\n  \"c\": [\n    true\n  ]\n}", []string{"b"}, nil, false},
-		{"leaf left goes to parent", "b", []press{{0, ui.KeyLeft}}, "{\n  \"b\": 1234567890123456789,\n  \"c\": [\n    true\n  ]\n}", nil, nil, true},
-		{"leaf right and enter do nothing", "d", []press{{0, ui.KeyRight}, {0, ui.KeyEnter}}, "2", []string{"d"}, nil, false},
-		{"up moves selection", "d", []press{{0, ui.KeyUp}}, "{\n  \"b\": 1234567890123456789,\n  \"c\": [\n    true\n  ]\n}", nil, nil, false},
-	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			state, err := NewJSONState([]byte(`{"a":{"b":1234567890123456789,"c":[true]},"d":2}`))
-			if err != nil {
+		{"nested", `{"data":"{\"z\":-0,\"a\":true}"}`, func(t *testing.T, tt *ui.Tester) {
+			if err := tt.Click("Show as JSON"); err != nil {
 				t.Fatal(err)
 			}
-			tt := ui.NewTester(func(c *ui.Context) { ApplyTheme(c, OneLight()); JSONTree(c, state, JSONOpt{}).Fill() }, 500, 300)
-			if test.expandFirst {
-				// 先展开 a，再点击其中的叶子。
-				tt.Click("a")
+			if !tt.HasText(`"z": -0,`) || !tt.HasText("Show as string") {
+				t.Fatal(tt.Texts())
 			}
-			if err := tt.Click(test.click); err != nil {
+			if err := tt.Click("Show as string"); err != nil {
 				t.Fatal(err)
 			}
-			for _, k := range test.keys {
-				tt.Key(k.mods, k.key)
+			if tt.HasText(`"z": -0,`) {
+				t.Fatal(tt.Texts())
 			}
+		}},
+		{"node-copy", `{"data":{"z":-0,"a":1e-7}}`, func(t *testing.T, tt *ui.Tester) {
+			r, ok := tt.Find(`"data": {`)
+			if !ok {
+				t.Fatal(tt.Texts())
+			}
+			tt.Move(r.X+r.W/2, r.Y+r.H/2)
+			tt.ClickAt(482, r.Y+r.H/2)
+			if got := tt.Clipboard(); got != `{"z":-0,"a":1e-7}` {
+				t.Fatal(got)
+			}
+		}},
+		{"string-node-copy", `{"text":"\u4e2d\n\"quote\""}`, func(t *testing.T, tt *ui.Tester) {
+			r, ok := tt.Find(`"text": "中\n\"quote\""`)
+			if !ok {
+				t.Fatal(tt.Texts())
+			}
+			tt.Move(r.X+r.W/2, r.Y+r.H/2)
+			tt.ClickAt(482, r.Y+r.H/2)
+			if got := tt.Clipboard(); got != "中\n\"quote\"" {
+				t.Fatalf("copy = %q", got)
+			}
+		}},
+		{"partial-selection", `["alpha","beta","gamma"]`, func(t *testing.T, tt *ui.Tester) {
+			a, _ := tt.Find(`"alpha",`)
+			b, _ := tt.Find(`"gamma"`)
+			tt.Press(a.X+7, a.Y+a.H/2)
+			tt.Move(b.X+34, b.Y+b.H/2)
+			tt.Release(b.X+34, b.Y+b.H/2)
 			tt.Key(ui.Cmd, ui.KeyC)
-			if got := tt.Clipboard(); got != test.want {
-				t.Fatalf("copy=%q want %q", got, test.want)
+			if got := tt.Clipboard(); got != "alpha\",\n\"beta\",\n\"gamm" {
+				t.Fatalf("selection=%q, bounds %v %v", got, a, b)
 			}
-			for _, name := range test.shown {
-				if _, ok := tt.Find(name); !ok {
-					t.Fatalf("missing %q in %v", name, tt.Texts())
+		}},
+		{"wrapped-selection", `{"prefix":"` + strings.Repeat("a", 95) + `"}`, func(t *testing.T, tt *ui.Tester) {
+			a, _ := tt.Find(`"prefix": `)
+			var b ui.Rect
+			for _, text := range tt.Texts() {
+				if strings.HasPrefix(text, `"aaaa`) {
+					b, _ = tt.Find(text)
+					break
 				}
 			}
-			for _, name := range test.hidden {
-				if _, ok := tt.Find(name); ok {
-					t.Fatalf("unexpected %q in %v", name, tt.Texts())
-				}
+			if b.W == 0 {
+				t.Fatal(tt.Texts())
 			}
-		})
-	}
-}
-
-// TestJSONVirtualization 验证大数组只构建可见行，展开、滚动和键盘操作都不随数组长度变慢。
-func TestJSONVirtualization(t *testing.T) {
-	// 1. 5000 项数组展开后，文字数量只与窗口高度有关。
-	const items = 5000
-	var source bytes.Buffer
-	source.WriteString(`{"items":[`)
-	for i := range items {
-		if i > 0 {
-			source.WriteByte(',')
-		}
-		fmt.Fprintf(&source, `{"id":%d}`, i)
-	}
-	source.WriteString(`]}`)
-	state, err := NewJSONState(source.Bytes())
-	if err != nil {
-		t.Fatal(err)
-	}
-	tt := ui.NewTester(func(c *ui.Context) { ApplyTheme(c, OneLight()); JSONTree(c, state, JSONOpt{}).Fill() }, 500, 300)
-	if err := tt.Click("items"); err != nil {
-		t.Fatal(err)
-	}
-	if len(state.rows) != items+2 {
-		t.Fatalf("flattened rows=%d want %d", len(state.rows), items+2)
-	}
-	// 2. 300 高的窗口最多 15 行，加标题栏和预建行，文字远少于行数。
-	const visibleTextLimit = 80
-	if got := len(tt.Texts()); got > visibleTextLimit {
-		t.Fatalf("built %d texts for %d rows, want virtualized (<= %d)", got, items+2, visibleTextLimit)
-	}
-	// 3. 展开中间的子节点并移动选中项，仍只构建可见行，且选中项跟随节点。
-	const target = 20
-	for range target + 1 {
-		tt.Key(0, ui.KeyDown)
-	}
-	tt.Key(0, ui.KeyRight)
-	tt.Key(ui.Cmd, ui.KeyC)
-	if want := fmt.Sprintf("{\n  \"id\": %d\n}", target); tt.Clipboard() != want || len(state.rows) != items+3 {
-		t.Fatalf("copy=%q rows=%d want %q with one more row", tt.Clipboard(), len(state.rows), want)
-	}
-	if got := len(tt.Texts()); got > visibleTextLimit {
-		t.Fatalf("built %d texts after expanding, want <= %d", got, visibleTextLimit)
-	}
-}
-
-// TestJSONText 验证显示和复制的 JSON 文本不转义 HTML 字符且不带结尾换行。
-func TestJSONText(t *testing.T) {
-	// 1. 逐个值序列化，& < > 保持原样，缩进为两个空格。
-	for _, tt := range []struct {
-		name  string
-		value any
-		want  string
-	}{
-		{"ampersand", "a&b", `"a&b"`},
-		{"angle brackets", "<b>x</b>", `"<b>x</b>"`},
-		{"escaped quote", `say "hi" & go`, `"say \"hi\" & go"`},
-		{"object", map[string]any{"q": "a<b&c>d"}, "{\n  \"q\": \"a<b&c>d\"\n}"},
-		{"number", json.Number("1234567890123456789"), "1234567890123456789"},
-		{"null", nil, "null"},
+			tt.Press(a.X, a.Y+9)
+			tt.Move(b.X+29, b.Y+9)
+			tt.Release(b.X+29, b.Y+9)
+			tt.Key(ui.Cmd, ui.KeyC)
+			if got := tt.Clipboard(); got != `"prefix": "aaa` {
+				t.Fatalf("selection=%q; rects %v %v", got, a, b)
+			}
+		}},
 	} {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := jsonText(tt.value); got != tt.want {
-				t.Fatalf("jsonText=%q want %q", got, tt.want)
-			}
+		t.Run(tc.name, func(t *testing.T) {
+			tt := ui.NewTester(func(c *ui.Context) { ApplyTheme(c, OneLight()); JSONView(c, tc.source, JSONOpt{HeightMode: JSONFill}) }, 500, 300)
+			tc.test(t, tt)
 		})
 	}
 }
 
-// TestJSONRowPitch 验证 JSON 树行距是 20：与代码文字行高相同，没有额外内边距。
-func TestJSONRowPitch(t *testing.T) {
-	// 1. 相邻两行的文字纵向相距 Metrics.CompactHeight。
-	state, _ := NewJSONState([]byte(`{"a":1,"b":{"c":2},"d":null}`))
-	tt := ui.NewTester(func(c *ui.Context) { ApplyTheme(c, OneLight()); JSONTree(c, state, JSONOpt{}).Fill() }, 500, 300)
-	want := OneLight().Metrics.CompactHeight
-	var ys []float32
-	for _, name := range []string{"a", "b", "d"} {
-		r, ok := tt.Find(name)
-		if !ok {
-			t.Fatalf("missing %q", name)
-		}
-		ys = append(ys, r.Y)
+// TestJSONViewHeightAndScroll 检查收起即时缩短视图、固定上限可解除，及不换行时能横滚。
+func TestJSONViewHeightAndScroll(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		source string
+		opt    JSONOpt
+		test   func(*testing.T, *ui.Tester, func() ui.Rect)
+	}{
+		{"height", `[0,1,2,3,4,5,6,7,8,9,10,11]`, JSONOpt{MaxHeight: 140}, func(t *testing.T, tt *ui.Tester, rect func() ui.Rect) {
+			if got := rect().H; got != 140 {
+				t.Fatal(got)
+			}
+			if err := tt.Click("Expand height"); err != nil {
+				t.Fatal(err)
+			}
+			if got := rect().H; got <= 140 {
+				t.Fatal(got)
+			}
+			if err := tt.Click("Collapse all"); err != nil {
+				t.Fatal(err)
+			}
+			if got := rect().H; got >= 100 {
+				t.Fatal(got, tt.Texts())
+			}
+		}},
+		{"horizontal", `{"small":1,"long":"` + strings.Repeat("a", 1000) + `","end":true}`, JSONOpt{NoWrap: true, StringPreviewLimit: 2000, HeightMode: JSONFill}, func(t *testing.T, tt *ui.Tester, rect func() ui.Rect) {
+			before, ok := tt.Find(`"small": 1,`)
+			if !ok {
+				t.Fatal(tt.Texts())
+			}
+			tt.Scroll(before.X+12, before.Y+8, 125, 0)
+			after, _ := tt.Find(`"small": 1,`)
+			if after.X >= before.X {
+				t.Fatalf("horizontal scroll did not move: %v, %v", before, after)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var bounds ui.Rect
+			tt := ui.NewTester(func(c *ui.Context) {
+				ApplyTheme(c, OneLight())
+				v := JSONView(c, tc.source, tc.opt)
+				bounds = v.Bounds()
+			}, 500, 460)
+			tt.Frame()
+			tc.test(t, tt, func() ui.Rect { return bounds })
+		})
 	}
-	for i := 1; i < len(ys); i++ {
-		if got := ys[i] - ys[i-1]; got != want {
-			t.Fatalf("row pitch %d = %v, want %v", i, got, want)
-		}
+}
+
+// TestJSONViewGutter 检查两种高度模式的行首内边距、折叠位和逐级缩进。
+func TestJSONViewGutter(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		mode    JSONHeightMode
+		gutterX float32
+	}{
+		{"Fit", JSONFit, 9},
+		{"Fill", JSONFill, 9},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tt := ui.NewTester(func(c *ui.Context) {
+				ApplyTheme(c, OneLight())
+				JSONView(c, `{"leaf":1,"branch":{"nested":2}}`, JSONOpt{Title: "Payload", HeightMode: tc.mode})
+			}, 500, 300)
+			for _, check := range []struct {
+				label    string
+				x, width float32
+			}{
+				{"Payload", tc.gutterX, 0},
+				{"Collapse node", tc.gutterX, 16},
+				{"{", tc.gutterX + 16, 0},
+				{`"leaf": 1,`, tc.gutterX + 32, 0},
+				{`"branch": {`, tc.gutterX + 32, 0},
+				{`"nested": 2`, tc.gutterX + 48, 0},
+			} {
+				r, ok := tt.Find(check.label)
+				if !ok || r.X != check.x || check.width != 0 && r.W != check.width {
+					t.Errorf("%q: bounds=%v, want x=%v, width=%v (0=any)", check.label, r, check.x, check.width)
+				}
+			}
+		})
 	}
 }

@@ -26,12 +26,12 @@ type FieldOpt struct {
 // 标签和说明接到 control 返回元素的可访问名称与描述上，错误还会把它标为无效；点击标签聚焦控件。
 // 说明和错误同时存在时只显示错误。输入类控件的危险色边线由调用方用 InputOpt.Invalid 设置。
 func Field(c *ui.Context, opt FieldOpt, control func() ui.Element) {
-	// 1. 字段是一列：标签用界面文字次要色，控件由调用方绘制。
+	// 1. 字段是一列：标签用正文色，控件由调用方绘制。
 	t := GetTheme(c)
 	ui.Column(c).Gap(t.Space(1)).Children(func() {
 		var label ui.Element
 		if opt.Label != "" {
-			label = t.TextRole(ui.Text(c, opt.Label), TextUI).TextColor(t.Colors.Muted)
+			label = RowTitle(c, opt.Label)
 		}
 		element := control()
 		// 2. 把标签、说明、错误接到控件上，让读屏和测试都能按名称找到它。
@@ -93,18 +93,30 @@ func InlineHintWith(c *ui.Context, message string, loading bool, opt InlineHintO
 	})
 }
 
-// SettingPage 创建设置页：页头是 36 高的标题栏，右侧是 actions，内容区在页头下方滚动，页头始终可见；
+// SettingPage 创建设置页：页头与标签栏同高，右侧是 actions，内容区在页头下方滚动，页头始终可见；
 // 内容左右上下边距 16、最大宽度 720、靠左，小节之间间距 16。
 func SettingPage(c *ui.Context, title string, actions, content func()) ui.Element {
 	// 1. 标题栏不随内容滚动，标题文字起点与内容左边距同在 16。
 	t := GetTheme(c)
 	return ui.Column(c).Grow(1).Gap(0).Background(t.Colors.Editor).Children(func() {
-		HeaderWith(c, title, HeaderOpt{Inset: t.Space(4)}, actions)
+		PageTopBar(c, func() {
+			t.TextRole(ui.Text(c, title).SingleLine().MinWidth(0).Shrink(1), TextUI)
+			ui.Spacer(c)
+			if actions != nil {
+				actions()
+			}
+		})
 		// 2. 内容区限制宽度并向左对齐。
 		ui.Scroll(c).Grow(1).Children(func() {
 			ui.Column(c).MaxWidth(settingPageMaxWidth).Padding(t.Space(4)).Gap(t.Space(4)).Children(content)
 		})
 	})
+}
+
+type settingSectionRowsKey struct{}
+
+func settingSectionRows(c *ui.Context) *bool {
+	return ui.Local(c.Root(), settingSectionRowsKey{}, func() bool { return false })
 }
 
 // SettingSection 创建设置小节：上方是小节标题，下方是圆角框，框内是 rows 绘制的若干 SettingRow，行之间 1 像素分隔线。
@@ -113,7 +125,13 @@ func SettingSection(c *ui.Context, title string, rows func()) ui.Element {
 	t := GetTheme(c)
 	return ui.Column(c).Gap(t.Space(2)).Children(func() {
 		t.TextRole(ui.Text(c, title).SingleLine(), TextTitle)
-		ui.Column(c).Gap(0).Radius(t.Metrics.RadiusLarge).Clip().Background(t.Colors.Panel).Border(1, t.Colors.BorderSubtle).Dividers(1, t.Colors.BorderSubtle).Children(rows)
+		WithListSeparators(c, ui.Column(c).Gap(0).Radius(t.Metrics.RadiusLarge).Clip().Background(t.Colors.Panel).Border(1, t.Colors.Border)).Children(func() {
+			section := settingSectionRows(c)
+			previous := *section
+			*section = true
+			defer func() { *section = previous }()
+			rows()
+		})
 	})
 }
 
@@ -123,9 +141,9 @@ func SettingRow(c *ui.Context, title, description string, control func()) ui.Ele
 	t := GetTheme(c)
 	return ui.Row(c).MinHeight(t.Metrics.HeaderHeight).Padding(t.Space(2), t.Space(3)).Gap(t.Space(4)).AlignItems(ui.Center).Children(func() {
 		ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Children(func() {
-			t.TextRole(ui.Text(c, title), TextUI)
+			RowTitle(c, title)
 			if description != "" {
-				t.TextRole(ui.Text(c, description), TextCaption).TextColor(t.Colors.Muted)
+				RowDescription(c, description)
 			}
 		})
 		ui.Row(c).Shrink(0).Gap(t.Space(2)).AlignItems(ui.Center).Children(control)

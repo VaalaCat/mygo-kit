@@ -10,7 +10,7 @@ import (
 
 var (
 	galleryImage = newGalleryImage()
-	imagePreview = kit.ImagePreviewState{Fit: true}
+	imagePreview = kit.ImagePreviewState{}
 )
 
 // newGalleryImage 生成画廊使用的网格示例图。

@@ -166,3 +166,34 @@ func TestSettingPage(t *testing.T) {
 		t.Run(test.name, test.run)
 	}
 }
+
+// TestSettingSectionHover 验证设置分组里的按钮高亮贴边，静态设置行保持底色。
+func TestSettingSectionHover(t *testing.T) {
+	for _, theme := range []Theme{OneLight(), OneDark()} {
+		tt := ui.NewTester(func(c *ui.Context) {
+			ApplyTheme(c, theme)
+			SettingSection(c, "group", func() {
+				ListRow(c, ListRowOpt{Title: "provider"})
+				SettingRow(c, "model", "", func() { Button(c, "choose") })
+			})
+		}, 320, 180)
+		tt.Frame()
+		for _, tc := range []struct {
+			name  string
+			hover bool
+		}{{"provider", true}, {"model", false}} {
+			r, _ := tt.Find(tc.name)
+			tt.Move(r.X+2, r.Y+r.H/2)
+			b, _ := tt.Find("provider")
+			want := theme.Colors.Panel
+			if tc.hover {
+				want = theme.Colors.HoverOverlay.Over(want)
+			}
+			for _, x := range []float32{b.X + 1, b.X + b.W - 2} {
+				if !pixelNear(tt, x, r.Y+r.H/2, want, 1) {
+					t.Fatalf("%s at %.0f: expected %v", tc.name, x, want)
+				}
+			}
+		}
+	}
+}

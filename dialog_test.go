@@ -41,6 +41,43 @@ func newDialogFixture(opt DialogOpt, withInput, withNotes bool) *dialogFixture {
 	return f
 }
 
+// TestDialogWithCompactLayout 验证纯确认只保留标题和按钮，有正文时保留标题分隔线。
+func TestDialogWithCompactLayout(t *testing.T) {
+	for _, tc := range []struct {
+		name, description string
+		body              bool
+	}{
+		{name: "title-only"},
+		{name: "description", description: "This cannot be undone."},
+		{name: "input", body: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			theme := OneLight()
+			open, value := true, ""
+			tt := ui.NewTester(func(c *ui.Context) {
+				ApplyTheme(c, theme)
+				var body func()
+				if tc.body {
+					body = func() { TextInput(c, &value).Label("Name") }
+				}
+				DialogWith(c, &open, DialogOpt{Title: "Confirmation", Description: tc.description}, body)
+			}, 700, 500)
+			panel, _ := tt.Find("Confirmation")
+			confirm, _ := tt.Find("Confirm")
+			headerBottom := panel.Y + 1 + theme.Metrics.HeaderHeight
+			if tc.body || tc.description != "" {
+				if !pixelNear(tt, panel.X+20, headerBottom+.5, theme.Colors.Border, 0) {
+					t.Fatal("missing title divider above the content")
+				}
+				return
+			}
+			if !pixelNear(tt, panel.X+20, headerBottom-1, theme.Colors.Elevated, 0) || confirm.Y-headerBottom != theme.Space(1) {
+				t.Fatalf("title-only dialog should have no divider or body gap: panel=%v, confirm=%v", panel, confirm)
+			}
+		})
+	}
+}
+
 // TestDialogWith 验证对话框页脚、Enter 确认、Esc 取消、初始焦点和文案。
 func TestDialogWith(t *testing.T) {
 	// 1. 每个场景用真实离屏输入驱动公开组件。
@@ -160,13 +197,14 @@ func TestDialogWith(t *testing.T) {
 			if !f.tt.Focused("Confirm") {
 				t.Fatal("initial focus is not on the confirm button")
 			}
-			if n := countColor(f.tt.Image(), OneLight().Colors.Focus); n != 0 {
+			if n := countColor(f.tt.Image(), OneLight().Colors.BorderFocused); n != 0 {
 				t.Fatalf("%d focus ring pixels on open", n)
 			}
-			// 焦点离开确认按钮后环照常显示。
+			// Tab 到取消按钮时用悬停底色，不画额外边线。
 			f.tt.Key(0, ui.KeyTab)
-			if n := countColor(f.tt.Image(), OneLight().Colors.Focus); n == 0 {
-				t.Fatal("focus ring missing after Tab")
+			cancel, _ := f.tt.Find("Cancel")
+			if !f.tt.Focused("Cancel") || !pixelNear(f.tt, cancel.X+4, cancel.Y+cancel.H/2, OneLight().Colors.Hover, 2) {
+				t.Fatal("focus fill missing after Tab")
 			}
 		}},
 		{"enter-confirms-without-editable-input", func(t *testing.T) {

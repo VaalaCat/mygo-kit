@@ -4,12 +4,13 @@ import "github.com/egoist/mygo/ui"
 
 // Panel 是 Dock 里的一个面板，应用每帧传入；同一 Dock 同时只显示一个。
 type Panel struct {
-	ID      string
-	Title   string
-	Icon    *ui.SVG
-	Content func()
+	ID          string
+	Title       string
+	TitleSuffix string // 只在标题栏显示，不改变状态栏按钮名。
+	Icon        *ui.SVG
+	Content     func()
 	// Header 替换 Dock 标题栏里的标题文字，例如放一排 Tab；Tab 从标题栏左缘开始、与标题栏同高。为空时显示 Title。
-	Header func()
+	Header func() ([]ui.Element, int)
 	// Actions 是标题栏右端、关闭按钮之前的按钮，例如新建。
 	Actions func()
 	// CloseIcon 覆盖关闭按钮图标；为空时跟随 Dock 所在边（下 Dock 用 IconPanelBottomClose，右 Dock 用 IconPanelRightClose）。
@@ -76,11 +77,11 @@ func Workspace(c *ui.Context, state *WorkspaceState, opt WorkspaceOpt) ui.Elemen
 	}
 	rightPanel := getActivePanel(&state.Right, opt.RightPanels)
 	bottomPanel := getActivePanel(&state.Bottom, opt.BottomPanels)
-	// 2. 分隔线占 1 像素；用窗口尺寸换算各 Split 第一块的尺寸。
+	// 2. 分隔线不占布局空间；用窗口尺寸换算各 Split 第一块的尺寸。
 	bodyWidth := width
 	showSidebar := opt.Sidebar != nil && state.SidebarOpen && !narrow
 	if showSidebar {
-		bodyWidth -= state.SidebarWidth + 1
+		bodyWidth -= state.SidebarWidth
 	}
 	bodyHeight := height - t.Metrics.StatusHeight
 	if opt.TitleBar != nil {
@@ -90,12 +91,17 @@ func Workspace(c *ui.Context, state *WorkspaceState, opt WorkspaceOpt) ui.Elemen
 	root.Children(func() {
 		if opt.TitleBar != nil {
 			TitleBar(c, opt.TitleBar)
+			Divider(c, DividerHorizontal)
 		}
 		// 3. 主体左侧是侧栏，右侧自上而下是「中间区 + 右 Dock」和下 Dock。
+		body := ui.Column(c).Grow(1).Shrink(1).Gap(0)
+		if h := body.LayoutBounds().H; h > 0 {
+			bodyHeight = h
+		}
 		main := func() {
 			workspaceMain(c, state, opt.Center, rightPanel, !narrow, bodyWidth, bodyHeight, bottomPanel)
 		}
-		ui.Column(c).Grow(1).Shrink(1).Gap(0).Children(func() {
+		body.Children(func() {
 			if !showSidebar {
 				main()
 				return
@@ -104,6 +110,7 @@ func Workspace(c *ui.Context, state *WorkspaceState, opt WorkspaceOpt) ui.Elemen
 				ui.Column(c).Fill().Background(t.Colors.Panel).Children(opt.Sidebar)
 			}, main).Grow(1)
 		})
+		Divider(c, DividerHorizontal)
 		workspaceStatusBar(c, state, opt)
 	})
 	// 4. 窄窗口里侧栏和右 Dock 是临时抽屉，开关不写回 state，变宽后恢复原布局；抽屉从顶栏下缘开始，没有顶栏时铺满窗口。
@@ -206,10 +213,11 @@ func workspaceMain(c *ui.Context, state *WorkspaceState, center func(), rightPan
 			centerView()
 			return
 		}
-		first := bodyWidth - 1 - state.Right.Size
-		split := Split(c.Key("workspace-right-split"), &first, centerView, func() { dockView(c, &state.Right.Open, *rightPanel, IconPanelRightClose) }).Grow(1)
-		if split.Changed() {
-			state.Right.Size = bodyWidth - 1 - first
+		first := bodyWidth - state.Right.Size
+		split, changed := splitPanels(c.Key("workspace-right-split"), &first, SplitRow, false, defaultSplitMinimum, centerView, func() { dockView(c, &state.Right.Open, *rightPanel, IconPanelRightClose) })
+		split.Grow(1)
+		if changed {
+			state.Right.Size = bodyWidth - first
 		}
 	}
 	if bottomPanel == nil {
@@ -217,10 +225,10 @@ func workspaceMain(c *ui.Context, state *WorkspaceState, center func(), rightPan
 		return
 	}
 	// 2. 下 Dock 横跨中间区和右 Dock，用竖向分隔线调整高度。
-	first := bodyHeight - 1 - state.Bottom.Size
-	split := ui.SplitVertical(c.Key("workspace-bottom-split"), &first, top, func() { dockView(c, &state.Bottom.Open, *bottomPanel, IconPanelBottomClose) }).Fill().Gap(0).Radius(0).Background(GetTheme(c).Colors.Editor)
-	if split.Changed() {
-		state.Bottom.Size = bodyHeight - 1 - first
+	first := bodyHeight - state.Bottom.Size
+	_, changed := splitPanels(c.Key("workspace-bottom-split"), &first, SplitColumn, false, defaultSplitMinimum, top, func() { dockView(c, &state.Bottom.Open, *bottomPanel, IconPanelBottomClose) })
+	if changed {
+		state.Bottom.Size = bodyHeight - first
 	}
 }
 
@@ -234,57 +242,35 @@ func dockView(c *ui.Context, open *bool, panel Panel, dockCloseIcon *ui.SVG) {
 			closeIcon = panel.CloseIcon
 		}
 		closeButton := func() {
-			if IconButton(c.Key("dock-close-"+panel.ID), closeIcon, text(c, "close")).Clicked() {
+			if IconButtonTip(c.Key("dock-close-"+panel.ID), closeIcon, text(c, "close")).Clicked() {
 				*open = false
 			}
 		}
 		if panel.Header == nil {
-			Header(c, panel.Title, func() {
+			PanelTopBar(c, func() ui.Element {
+				return HeaderWith(c, panel.Title, HeaderOpt{TitleSuffix: panel.TitleSuffix}, IconButtonGroup(c, IconButtonTabAction, func() {
+					if panel.Actions != nil {
+						panel.Actions()
+					}
+					closeButton()
+				}))
+			})
+		} else {
+			// 标签栏负责底线和操作区的接缝。
+			TabStrip(c, panel.Header, func() {
 				if panel.Actions != nil {
 					panel.Actions()
 				}
 				closeButton()
 			})
-		} else {
-			// 自定义标题栏不画整行底线：Tab 自己画底线，选中的 Tab 断开底线；其余空白和右端按钮区补上底线。
-			ui.Row(c).Height(t.Metrics.HeaderHeight).Shrink(0).Gap(0).AlignItems(ui.Center).Background(t.Colors.Panel).Children(func() {
-				dockTabStrip(c, panel.Header)
-				ui.Row(c).Grow(1).Height(t.Metrics.HeaderHeight).Padding(0, t.Space(1)).Gap(t.Space(1)).Justify(ui.End).AlignItems(ui.Center).BorderWidth(0, 0, 1, 0).BorderColor(t.Colors.Border).Children(func() {
-					if panel.Actions != nil {
-						panel.Actions()
-					}
-					closeButton()
-				})
-			})
 		}
 		// 2. 内容占满剩余空间并裁切。
-		ui.Column(c).Grow(1).Shrink(1).Gap(0).Clip().Children(panel.Content)
-	})
-}
-
-// dockTabStripKey 标识标签条保存的滚动位置。
-type dockTabStripKey struct{}
-
-// dockTabStrip 绘制 Dock 标题栏里的标签条：标签放不下时横向滚动，竖直滚轮换成横向滚动；滚动条只在悬停时浮出。
-func dockTabStrip(c *ui.Context, tabs func()) {
-	// 1. 滚动位置由元素保存，标签条高度固定为标题栏高度。
-	t := GetTheme(c)
-	strip := ui.ScrollHorizontal(c).Height(t.Metrics.HeaderHeight).Shrink(1).MinWidth(0).Gap(0)
-	scroll := ui.Local(strip, dockTabStripKey{}, func() ui.ScrollState { return ui.ScrollState{} })
-	strip.TrackScroll(scroll)
-	// 2. 鼠标滚轮只有竖直增量，换成横向移动；触控板的横向增量交给容器，到头后继续向外传递。
-	strip.HandleInput(func(ev ui.InputEvent) bool {
-		if ev.Kind != ui.InputScroll || ev.DY == 0 || ev.DX != 0 {
-			return false
+		body := ui.Column(c).Grow(1).Shrink(1).Gap(0).Clip()
+		if panel.Header != nil {
+			body.Background(t.Colors.TabActive)
 		}
-		next := min(max(scroll.X+ev.DY, 0), scroll.MaxX)
-		if next == scroll.X {
-			return false
-		}
-		scroll.X = next
-		return true
+		body.Children(panel.Content)
 	})
-	strip.Children(tabs)
 }
 
 // workspaceStatusBar 绘制底部状态栏：左侧侧栏开关，右侧右 Dock 与下 Dock 的面板按钮。
@@ -315,7 +301,7 @@ func workspaceStatusBar(c *ui.Context, state *WorkspaceState, opt WorkspaceOpt) 
 		ui.Row(c).Gap(t.Space(1)).AlignItems(ui.Center).Children(func() {
 			dockButtons(c, state, &state.Right, opt.RightPanels, "right")
 			if len(opt.RightPanels) > 0 && len(opt.BottomPanels) > 0 {
-				ui.Box(c).Width(1).Height(t.Space(4)).Margin(0, t.Space(1)).Shrink(0).Background(t.Colors.Border)
+				ContentDivider(c, DividerVertical).AlignSelf(ui.Center).Height(t.Space(4)).Margin(0, t.Space(1))
 			}
 			dockButtons(c, state, &state.Bottom, opt.BottomPanels, "bottom")
 		})

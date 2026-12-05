@@ -41,6 +41,23 @@ func TestSwitch(t *testing.T) {
 				t.Fatal("Space did not turn off")
 			}
 		}},
+		{"keyboard-focus-outlines-only-the-track", func(t *testing.T) {
+			theme := OneLight()
+			on := false
+			tt := ui.NewTester(func(c *ui.Context) {
+				ApplyTheme(c, theme)
+				ui.Row(c).Padding(theme.Space(4)).Children(func() { Switch(c, &on, "Notify") })
+			}, 240, 80)
+			tt.Key(0, ui.KeyTab)
+			row, _ := tt.Find("Notify")
+			top := row.Y + (row.H-theme.Metrics.CompactHeight)/2
+			if !tt.Focused("Notify") || !pixelNear(tt, row.X+switchTrackWidth/2, top, theme.Colors.BorderFocused, 2) {
+				t.Fatal("switch did not draw the keyboard focus on the track")
+			}
+			if pixelNear(tt, row.X+row.W/2, row.Y-2, theme.Colors.BorderFocused, 2) {
+				t.Fatal("switch focus spilled outside the row")
+			}
+		}},
 		{"disabled-ignores-input", func(t *testing.T) {
 			on := false
 			tt := ui.NewTester(func(c *ui.Context) { ApplyTheme(c, OneLight()); Switch(c, &on, "Locked").Disabled(true) }, 300, 80)

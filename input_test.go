@@ -74,7 +74,7 @@ func TestInputVariants(t *testing.T) {
 			if err := tt.Click("Field"); err != nil {
 				t.Fatal(err)
 			}
-			if got := tt.Image().RGBAAt(int(b.X), int(b.Y+b.H/2)); got != rgba(theme.Colors.Focus) {
+			if got := tt.Image().RGBAAt(int(b.X), int(b.Y+b.H/2)); got != rgba(theme.Colors.BorderFocused) {
 				t.Fatalf("border=%v", got)
 			}
 		}},

@@ -28,15 +28,15 @@ func init() {
 				})
 			})
 			ui.Text(c, t(c, "Last chosen: ")+t(c, menuLast)).TextColor(theme.Colors.Muted)
-			kit.Separator(c)
+			kit.Divider(c, kit.DividerHorizontal)
 			sectionTitle(c, t(c, "ContextMenu (right click, Shift+F10 or the Menu key while focused)"))
-			area := ui.Column(c.Key("context-area")).Height(120).Width(360).Center().Radius(theme.Metrics.RadiusLarge).Border(1, theme.Colors.Border).Focusable().Children(func() {
+			area := ui.Column(c.Key("context-area")).Height(120).Width(360).Center().Radius(theme.Metrics.RadiusLarge).Focusable().Children(func() {
 				ui.Text(c, t(c, "Right click here")).TextColor(theme.Colors.Muted)
 			})
 			kit.ContextMenu(c, area, items)
-			kit.Separator(c)
+			kit.Divider(c, kit.DividerHorizontal)
 			sectionTitle(c, t(c, "ContextMenu on Selectable text (drag to select, then right click: Copy is built in)"))
-			text := ui.Column(c.Key("context-text")).Width(360).Gap(4).Padding(12).Radius(theme.Metrics.RadiusLarge).Border(1, theme.Colors.Border).Selectable().Children(func() {
+			text := ui.Column(c.Key("context-text")).Width(360).Gap(4).Padding(12).Radius(theme.Metrics.RadiusLarge).Selectable().Children(func() {
 				ui.Text(c, t(c, "Select any part of this text, then right click."))
 				ui.Text(c, t(c, "The menu is kit's own, not the system's.")).TextColor(theme.Colors.Muted)
 			})

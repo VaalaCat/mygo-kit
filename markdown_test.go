@@ -18,6 +18,7 @@ func TestMarkdown(t *testing.T) {
 					t.Fatalf("missing %q in %q", want, tt.Texts())
 				}
 			}
+			hoverCodeBlock(t, tt)
 			if err := tt.Click("Copy code"); err != nil {
 				if err = tt.Click("Copy"); err != nil {
 					t.Fatal(err)
@@ -95,6 +96,7 @@ func TestNestedCodeFences(t *testing.T) {
 			fence := strings.Repeat("`", 8)
 			source := "- [x] Example\n\n  " + fence + "text\n  " + strings.ReplaceAll(strings.TrimSuffix(code, "\n"), "\n", "\n  ") + "\n  " + fence + "\n"
 			tt := ui.NewTester(func(c *ui.Context) { ApplyTheme(c, OneLight()); Markdown(c, source, MarkdownOpt{}) }, 600, 500)
+			hoverCodeBlock(t, tt)
 			if err := tt.Click("Copy code"); err != nil {
 				t.Fatal(err)
 			}
@@ -154,12 +156,58 @@ func TestMarkdownOpenCodeBlockCopyDisabled(t *testing.T) {
 				ApplyTheme(c, OneLight())
 				Markdown(c, test.source, MarkdownOpt{Streaming: test.streaming, CodeCopyLabel: "Copy code"})
 			}, 600, 300)
+			hoverCodeBlock(t, tt)
 			tt.Click("Copy code")
 			if tt.Clipboard() != test.want {
 				t.Fatalf("clipboard=%q want %q", tt.Clipboard(), test.want)
 			}
 			if copied := tt.HasText("Copied"); copied != (test.want != "") {
 				t.Fatalf("copied feedback=%v texts=%v", copied, tt.Texts())
+			}
+		})
+	}
+}
+
+// hoverCodeBlock 将光标移入代码块，显示复制按钮。
+func hoverCodeBlock(t *testing.T, tt *ui.Tester) {
+	t.Helper()
+	r, ok := tt.Find("Copy code")
+	if !ok {
+		t.Fatal("copy button missing")
+	}
+	tt.Move(r.X-4, r.Y+r.H/2)
+	tt.Frame()
+}
+
+// TestMarkdownLocalLinks 只把 Markdown 的文件链接交给应用，不扫描正文或代码。
+func TestMarkdownLocalLinks(t *testing.T) {
+	for _, tc := range []struct{ source, label, dest string }{
+		{"go to [a](src/a.go#L12)", "a", "src/a.go#L12"},
+		{"see <file:///abs/a.go>", "file:///abs/a.go", "file:///abs/a.go"},
+		{"use `src/a.go`", "", ""},
+		{"see file:///x now", "", ""},
+		{"```go\nsrc/main.go\n```", "", ""},
+	} {
+		t.Run(tc.source, func(t *testing.T) {
+			var received, clicked string
+			tt := ui.NewTester(func(c *ui.Context) {
+				ApplyTheme(c, OneLight())
+				Markdown(c, tc.source, MarkdownOpt{LocalLink: func(dest string) func() {
+					received = dest
+					return func() { clicked = dest }
+				}})
+			}, 520, 240)
+			tt.Frame()
+			if received != tc.dest {
+				t.Fatalf("received %q", received)
+			}
+			if tc.label != "" {
+				if err := tt.Click(tc.label); err != nil {
+					t.Fatal(err)
+				}
+				if clicked != tc.dest {
+					t.Fatalf("clicked %q", clicked)
+				}
 			}
 		})
 	}

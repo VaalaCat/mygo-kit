@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-// TestAttachmentChip 验证附件 chip 落在 28 高的控件档，移除按钮是 20 见方的紧凑按钮。
+// TestAttachmentChip 验证附件 chip 高 36，移除按钮是 28 见方。
 func TestAttachmentChip(t *testing.T) {
 	// 1. 有无移除回调各渲染一次，读取外框和移除按钮尺寸。
 	tests := []struct {
@@ -28,11 +28,11 @@ func TestAttachmentChip(t *testing.T) {
 				chip = AttachmentChip(c, "report.png", nil, onRemove).Bounds()
 			}, 300, 100)
 			tt.Frame()
-			if chip.H != 28 {
+			if chip.H != 36 {
 				t.Fatalf("chip=%v", chip)
 			}
 			button, ok := tt.Find("Remove attachment")
-			if ok != test.removable || ok && (button.W != 20 || button.H != 20) {
+			if ok != test.removable || ok && (button.W != 28 || button.H != 28) {
 				t.Fatalf("remove=%v ok=%v", button, ok)
 			}
 			if test.removable {

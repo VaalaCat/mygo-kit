@@ -13,7 +13,7 @@ func init() {
 		list := func(title string, rows func()) {
 			ui.Column(c.Key(title)).Gap(0).Width(300).Children(func() {
 				kit.GetTheme(c).TextRole(ui.Text(c, t(c, title)), kit.TextCaption).TextColor(theme.Colors.Muted).Padding(0, 0, 4, 0)
-				ui.Column(c).Gap(0).Background(theme.Colors.Panel).Border(1, theme.Colors.Border).Children(rows)
+				ui.Column(c).Gap(0).Background(theme.Colors.Panel).Children(rows)
 			})
 		}
 		row := func(opt kit.ListRowOpt) {

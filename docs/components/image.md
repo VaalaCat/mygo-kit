@@ -46,7 +46,7 @@ kit.Image(c, kit.ImageResource{
 `ImagePreview` is a preview area with a toolbar containing “Fit to window”, “Original size”, “−”, and “+”. The image can scroll in both directions. You own the zoom state.
 
 ```go
-var preview = kit.ImagePreviewState{Fit: true} // Owned by the application
+var preview = kit.ImagePreviewState{} // Owned by the application
 
 kit.ImagePreview(c, resource, &preview).Grow(1)
 ```
@@ -78,5 +78,5 @@ The toolbar title is `image.Alt`. “−” and “+” change the zoom by a fac
 
 ### ImagePreviewState
 
-- **Fit** `bool`: Fits the image to the available window size when true.
-- **Zoom** `float32`: Zoom factor, used when `Fit` is false. Values less than or equal to 0 are treated as 1.
+- **Mode** `int`: `ImageFit` (default) fits the window; `ImageManual` uses `Zoom`.
+- **Zoom** `float32`: Zoom factor, used in manual mode. Values less than or equal to 0 are treated as 1.

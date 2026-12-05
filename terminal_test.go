@@ -134,6 +134,16 @@ func TestEncodeTerminalKey(t *testing.T) {
 		{"alt shift b", "linux", false, ui.Alt | ui.Shift, ui.KeyB, "\x1bB", true},
 		{"alt ctrl b", "linux", false, ui.Alt | ui.Ctrl, ui.KeyB, "\x1b\x02", true},
 		{"alt backspace", "linux", false, ui.Alt, ui.KeyBackspace, "\x1b\x7f", true},
+		{"mac delete to start", "darwin", false, ui.Super, ui.KeyBackspace, "\x15", true},
+		{"mac line start", "darwin", false, ui.Super, ui.KeyLeft, "\x01", true},
+		{"mac line end", "darwin", false, ui.Super, ui.KeyRight, "\x05", true},
+		{"mac delete word", "darwin", false, ui.Alt, ui.KeyBackspace, "\x1b\x7f", true},
+		{"mac previous word", "darwin", false, ui.Alt, ui.KeyLeft, "\x1bb", true},
+		{"mac next word", "darwin", false, ui.Alt, ui.KeyRight, "\x1bf", true},
+		{"mac other command left to app", "darwin", false, ui.Super | ui.Shift, ui.KeyLeft, "", false},
+		{"linux super left to app", "linux", false, ui.Super, ui.KeyBackspace, "", false},
+		{"windows super left to app", "windows", false, ui.Super, ui.KeyRight, "", false},
+		{"linux alt left", "linux", false, ui.Alt, ui.KeyLeft, "\x1b[1;3D", true},
 		{"mac option types text", "darwin", false, ui.Alt, ui.KeyB, "", false},
 		{"windows altgr types text", "windows", false, ui.Ctrl | ui.Alt, ui.KeyQ, "", false},
 		{"plain letter waits for text", "linux", false, 0, ui.KeyA, "", false},
@@ -142,11 +152,25 @@ func TestEncodeTerminalKey(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			got, ok := encodeTerminalKey(tc.goos, tc.app, tc.mods, tc.key)
+			got, ok := encodeTerminalKey(tc.goos, tc.app, false, tc.mods, tc.key)
 			if got != tc.want || ok != tc.wantK {
 				t.Fatalf("got %q,%v want %q,%v", got, ok, tc.want, tc.wantK)
 			}
 		})
+	}
+}
+
+// TestAlternateScreenKeys 验证全屏应用仍能收到原本的方向键，不被 shell 快捷键替换。
+func TestAlternateScreenKeys(t *testing.T) {
+	for _, tc := range []struct {
+		mods ui.Modifiers
+		key  ui.Key
+		want string
+		ok   bool
+	}{{ui.Alt, ui.KeyRight, "\x1b[1;3C", true}, {ui.Super, ui.KeyBackspace, "", false}} {
+		if got, ok := encodeTerminalKey("darwin", true, true, tc.mods, tc.key); got != tc.want || ok != tc.ok {
+			t.Errorf("%v + %v = %q, %v", tc.mods, tc.key, got, ok)
+		}
 	}
 }
 

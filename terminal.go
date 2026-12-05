@@ -352,7 +352,7 @@ func (m terminalMetrics) cellRect(origin ui.Rect, row, col, cols int) ui.Rect {
 	return ui.Rect{X: left, Y: origin.Y + float32(row)*m.cellHeight, W: right - left, H: m.cellHeight}
 }
 
-// Terminal 绘制终端：等宽 12/16（Lilex），16 色用主题 ANSI，支持 256 色与真彩色、光标、滚动历史、选择复制（双击选词、三击选行）。
+// Terminal 绘制终端：等宽 12/16（系统等宽字体），16 色用主题 ANSI，支持 256 色与真彩色、光标、滚动历史、选择复制（双击选词、三击选行）。
 // 程序开启鼠标上报（DEC 模式 9、1000-1003，SGR 编码）后，点击、拖动、移动和滚轮交给程序，按住 Shift 仍可本地选择和回看。
 // 元素默认填满父容器剩余空间，背景为编辑器色；点击获得焦点，焦点只体现在光标上。
 func Terminal(c *ui.Context, state *TerminalState, opt TerminalOpt) ui.Element {
@@ -640,11 +640,7 @@ func (s *TerminalState) handleKeyDown(services ui.Services, ev ui.InputEvent, op
 	if action := terminalClipboardAction(runtime.GOOS, ev.Mods, ev.Key); action != "" {
 		return s.handleCommand(services, action, opt)
 	}
-	// 2. 其余带 Super 的按键留给应用快捷键。
-	if ev.Mods&ui.Super != 0 {
-		return false
-	}
-	// 3. Shift+PageUp/PageDown 翻看历史，不发给程序。
+	// 2. Shift+PageUp/PageDown 翻看历史，不发给程序。
 	if ev.Mods == ui.Shift && (ev.Key == ui.KeyPageUp || ev.Key == ui.KeyPageDown) {
 		s.mu.Lock()
 		page := max(1, s.rows-1)
@@ -655,16 +651,16 @@ func (s *TerminalState) handleKeyDown(services ui.Services, ev ui.InputEvent, op
 		s.mu.Unlock()
 		return true
 	}
-	// 4. 编码成转义序列；文字键没有序列，等待文字事件。
+	// 3. 编码成转义序列；文字键没有序列，等待文字事件。
 	s.mu.Lock()
-	applicationKeys := s.applicationKeys
+	applicationKeys, altScreen := s.applicationKeys, s.emu.IsAltScreen()
 	s.mu.Unlock()
-	if data, ok := encodeTerminalKey(runtime.GOOS, applicationKeys, ev.Mods, ev.Key); ok {
+	if data, ok := encodeTerminalKey(runtime.GOOS, applicationKeys, altScreen, ev.Mods, ev.Key); ok {
 		s.send(opt, data)
 		return true
 	}
 	_, typesText := terminalKeyChars[ev.Key]
-	return typesText
+	return typesText && ev.Mods&ui.Super == 0
 }
 
 // handleCommand 执行复制、粘贴和全选；复制与粘贴同时服务编辑菜单和快捷键。
@@ -944,7 +940,31 @@ func terminalControlChar(r rune) (string, bool) {
 
 // encodeTerminalKey 把一次按键编码成发给程序的转义序列。
 // 返回 ok 为假表示该键没有序列：文字键等输入事件送来文字，其他键忽略。
-func encodeTerminalKey(goos string, applicationKeys bool, mods ui.Modifiers, key ui.Key) (data string, ok bool) {
+func encodeTerminalKey(goos string, applicationKeys, altScreen bool, mods ui.Modifiers, key ui.Key) (data string, ok bool) {
+	// macOS 主屏使用 shell 行编辑键；备用屏保留程序的方向键。其他 Super 组合留给应用。
+	if goos == "darwin" && !altScreen {
+		switch mods {
+		case ui.Super:
+			switch key {
+			case ui.KeyBackspace:
+				return "\x15", true
+			case ui.KeyLeft:
+				return "\x01", true
+			case ui.KeyRight:
+				return "\x05", true
+			}
+		case ui.Alt:
+			switch key {
+			case ui.KeyLeft:
+				return "\x1bb", true
+			case ui.KeyRight:
+				return "\x1bf", true
+			}
+		}
+	}
+	if mods&ui.Super != 0 {
+		return "", false
+	}
 	// 1. Windows 的 AltGr 是 Ctrl+Alt，输出的是文字。
 	shift, alt, ctrl := mods&ui.Shift != 0, mods&ui.Alt != 0, mods&ui.Ctrl != 0
 	if goos == "windows" && alt && ctrl {

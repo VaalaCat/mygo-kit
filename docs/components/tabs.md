@@ -38,20 +38,25 @@ case 0:
 `Tab` draws a single Zed-style tab, typically used for panels that can have multiple instances, such as terminals and editors. It returns whether the tab or its close button was clicked this frame. The caller decides what happens after selection or closure.
 
 ```go
-for i, session := range sessions {
-	clicked, closed := kit.Tab(c.Key(session.ID), kit.TabOpt{
-		Icon:       kit.IconTerminal,
-		Title:      session.Title,
-		Selected:   i == current,
-		CloseLabel: "Close",
-	})
-	if clicked {
-		current = i
+kit.TabStrip(c, func() ([]ui.Element, int) {
+	var tabs []ui.Element
+	for i, session := range sessions {
+		element, clicked, closed := kit.Tab(c.Key(session.ID), kit.TabOpt{
+			Icon:       kit.IconTerminal,
+			Title:      session.Title,
+			Selected:   i == current,
+			CloseLabel: "Close",
+		})
+		tabs = append(tabs, element)
+		if clicked {
+			current = i
+		}
+		if closed {
+			// Remove session
+		}
 	}
-	if closed {
-		// Remove session
-	}
-}
+	return tabs, current
+}, nil)
 ```
 
 When placed in a [Workspace](/components/workspace) panel's `Panel.Header`, tabs match the Dock title bar height and scroll horizontally when they do not fit.
@@ -62,21 +67,26 @@ When placed in a [Workspace](/components/workspace) panel's `Panel.Header`, tabs
 
 `func Tabs(c *ui.Context, selected *int, labels []string) ui.Element`
 
-A tab strip with a height of 36, vertical separators between tabs, and a bottom border across the empty space on the right.
+A tab strip with a height of 32, a divider between adjacent tabs, and a bottom border across the empty space on the right.
 
 - **selected** `*int`: The index of the selected tab, held by the caller.
 - **labels** `[]string`: Each tab's text, also used as its accessible name.
 
+### TabStrip
+
+`func TabStrip(c *ui.Context, tabs func() ([]ui.Element, int), actions func()) (tail ui.Element)`
+
+`tabs` returns the ordered tabs and selected index for this frame. `actions` is optional. `tail` is the append drop target. The bar owns its baseline and interior seams.
+
 ### Tab
 
-`func Tab(c *ui.Context, opt TabOpt) (clicked, closed bool)`
+`func Tab(c *ui.Context, opt TabOpt) (element ui.Element, clicked, closed bool)`
 
-A closable tab with square corners and the same height as the title bar (36). A selected tab uses the main content background with vertical borders on both sides. An unselected tab uses the panel background with right and bottom borders. The close button appears on hover or when selected. A newly selected tab scrolls into view within its tab strip.
+Returns the tab hit target and separate click/close results. The tab draws its background, icon, title and close button.
 
 ### TabOpt
 
 - **Icon** `*ui.SVG`: An icon before the title, size 14. Can be `nil`.
 - **Title** `string`: The title, with a maximum width of 192. Longer text is truncated with an ellipsis.
 - **Selected** `bool`: Whether the tab is selected.
-- **Faded** `bool`: Uses a muted color for the title, for example for a terminal whose process has exited.
 - **CloseLabel** `string`: The close button's accessible name.

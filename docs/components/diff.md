@@ -45,6 +45,6 @@ Every frame, `Diff` overwrites `state.Theme`, `state.Font`, and `state.LineHeigh
 
 `func Diff(c *ui.Context, state *editor.DiffState) ui.Element`
 
-Added lines use the success color, removed lines the danger color, changes the warning color, and line numbers the placeholder color. The font is the theme's monospace font, and the background is the editor background.
+Added lines use the success color, removed lines the danger color, changes the warning color, and line numbers the placeholder color. The font is the theme's monospace font, and the background uses `Colors.Editor`.
 
 - **state** `*editor.DiffState`: MyGo diff state, owned by the caller.

@@ -20,6 +20,7 @@ func init() {
 			},
 			Sidebar: func() {
 				kit.Header(c, t(c, "CONVERSATIONS"), nil)
+				kit.Divider(c, kit.DividerHorizontal)
 				for _, name := range []string{"Refactor the parser", "Fix flaky test", "Explain this error"} {
 					kit.ListRow(c.Key(name), kit.ListRowOpt{Title: t(c, name), Selected: name == "Fix flaky test"})
 				}

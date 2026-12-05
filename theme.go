@@ -8,9 +8,15 @@ import (
 
 // Colors 按界面职责保存颜色，不携带应用状态；AccentSubtle 是带透明度的强调色浅底，用于选中的分段等强调态。
 type Colors struct {
+	GitCreated, GitModified, GitDeleted                  ui.Color
 	Background, Panel, Editor, Elevated                  ui.Color
+	CodeBackground, InsetControl                         ui.Color // 嵌入阅读块、附件和浮动按钮的底色
+	TabBar, TabInactive, TabActive                       ui.Color
 	Text, Muted, Placeholder, Disabled                   ui.Color
-	Border, BorderSubtle, Focus, Hover, Active, Selected ui.Color
+	TextSupporting, TextMetadata                         ui.Color
+	Border, BorderVariant, BorderFocused, BorderSelected ui.Color
+	Hover, Active, Selected                              ui.Color
+	HoverOverlay, ActiveOverlay                          ui.Color // 图标按钮叠在所在表面上的交互色
 	Accent, AccentText, AccentSubtle                     ui.Color
 	Danger, Warning, Success                             ui.Color
 	Input, Selection, Added, Deleted                     ui.Color
@@ -42,14 +48,17 @@ const (
 
 // Metrics 保存四像素网格、三档高度（20/28/36）及圆角尺寸。
 type Metrics struct {
-	Grid                                       float32
-	CompactHeight, ControlHeight, HeaderHeight float32 // 紧凑控件 20、普通控件和列表行 28、标题栏 36
-	StatusHeight                               float32
-	Radius, RadiusLarge                        float32 // 控件 4，浮层和卡片 8
+	Grid                                        float32
+	CompactHeight, ControlHeight, HeaderHeight  float32 // 紧凑控件 20、普通控件和列表行 28、标题栏 36
+	TabBarHeight, PaneToolbarHeight             float32 // 标签栏和正文工具栏
+	TabActionSize, TabCloseSize, TabActionInset float32 // 栏内图标按钮、关闭按钮及操作区外侧留白
+	StatusHeight                                float32
+	Radius, RadiusLarge                         float32 // 控件 4，浮层和卡片 8
+	PanelListRadius                             float32 // 面板列表 0
 }
 
-// 图标尺寸三档，照 Zed agent_ui：14 是 28 高按钮、行首图标、标签和状态栏的默认值；
-// 12 用于 20 高紧凑控件和行尾指示（下拉箭头）；16 用于空状态和 36 高标题栏的主操作。
+// 图标尺寸三档，照 Zed agent_ui：14 是行首图标、标签和文字工具按钮的默认值；
+// 12 用于 20 高紧凑控件和行尾指示（下拉箭头）；16 用于纯图标按钮与状态位。
 const (
 	IconSizeSmall   float32 = 12
 	IconSizeDefault float32 = 14
@@ -96,23 +105,35 @@ func OneDark() Theme {
 // makeTheme 组装明暗颜色、字体、尺寸和动效。
 func makeTheme(dark bool) Theme {
 	// 1. 统一文字与紧凑尺寸。
-	t := Theme{Dark: dark, Typography: Typography{Font: FontSans, MonoFont: FontMono, BodySize: 14, CaptionSize: 12, HeadingSize: 16, CodeSize: 12}, Metrics: Metrics{Grid: 4, CompactHeight: 20, ControlHeight: 28, HeaderHeight: 36, StatusHeight: 28, Radius: 4, RadiusLarge: 8}, Motion: Motion{Fade: 120 * time.Millisecond, DisclosureOpen: 200 * time.Millisecond, DisclosureClose: 150 * time.Millisecond}}
+	t := Theme{Dark: dark, Typography: Typography{Font: "system-ui", MonoFont: "monospace", BodySize: 14, CaptionSize: 12, HeadingSize: 16, CodeSize: 12}, Metrics: Metrics{Grid: 4, CompactHeight: 20, ControlHeight: 28, HeaderHeight: workspaceTitleBarHeight, TabBarHeight: 32, PaneToolbarHeight: 36, TabActionSize: 22, TabCloseSize: 18, TabActionInset: 6, StatusHeight: 28, Radius: 4, RadiusLarge: 8, PanelListRadius: 0}, Motion: Motion{Fade: 120 * time.Millisecond, DisclosureOpen: 200 * time.Millisecond, DisclosureClose: 150 * time.Millisecond}}
 	// 2. 按语义角色映射 Zed One 配色。
 	if dark {
-		t.Colors = Colors{Background: ui.Hex("#3b414d"), Panel: ui.Hex("#2f343e"), Editor: ui.Hex("#282c33"), Elevated: ui.Hex("#2f343e"), Text: ui.Hex("#dce0e5"), Muted: ui.Hex("#a9afbc"), Placeholder: ui.Hex("#878a98"), Disabled: ui.Hex("#878a98"), Border: ui.Hex("#464b57"), BorderSubtle: ui.Hex("#363c46"), Focus: ui.Hex("#47679e"), Hover: ui.Hex("#363c46"), Active: ui.Hex("#454a56"), Selected: ui.Hex("#454a56"), Accent: ui.Hex("#74ade8"), AccentText: ui.Hex("#282c33"), AccentSubtle: ui.Hex("#74ade833"), Danger: ui.Hex("#d07277"), Warning: ui.Hex("#dec184"), Success: ui.Hex("#a1c181"), Input: ui.Hex("#282c33"), Selection: ui.Hex("#74ade83d"), Added: ui.Hex("#a1c1811a"), Deleted: ui.Hex("#d072771a")}
+		t.Colors = Colors{Background: ui.Hex("#3b414d"), Panel: ui.Hex("#2f343e"), Editor: ui.Hex("#282c33"), CodeBackground: ui.Hex("#2c3039"), InsetControl: ui.Hex("#22262d"), Elevated: ui.Hex("#2f343e"), Text: ui.Hex("#dce0e5"), Muted: ui.Hex("#a9afbc"), Placeholder: ui.Hex("#878a98"), Disabled: ui.Hex("#878a98"), Border: ui.Hex("#464b57"), BorderVariant: ui.Hex("#363c46"), BorderFocused: ui.Hex("#47679e"), BorderSelected: ui.Hex("#293b5b"), Hover: ui.Hex("#363c46"), Active: ui.Hex("#454a56"), Selected: ui.Hex("#50596a"), Accent: ui.Hex("#74ade8"), AccentText: ui.Hex("#282c33"), AccentSubtle: ui.Hex("#74ade833"), Danger: ui.Hex("#d07277"), Warning: ui.Hex("#dec184"), Success: ui.Hex("#a1c181"), Input: ui.Hex("#282c33"), Selection: ui.Hex("#74ade83d"), Added: ui.Hex("#a1c1811a"), Deleted: ui.Hex("#d072771a")}
+		t.Colors.GitCreated, t.Colors.GitModified, t.Colors.GitDeleted = t.Colors.Success, t.Colors.Warning, t.Colors.Danger
 		t.Syntax = SyntaxColors{Keyword: ui.Hex("#b477cf"), String: ui.Hex("#a1c181"), Function: ui.Hex("#73ade9"), Type: ui.Hex("#6eb4bf"), Number: ui.Hex("#bf956a"), Comment: ui.Hex("#5d636f"), Property: ui.Hex("#d07277"), Operator: ui.Hex("#6eb4bf")}
 		values := []string{"#282c34", "#e06c75", "#98c379", "#e5c07b", "#61afef", "#c678dd", "#56b6c2", "#abb2bf", "#636d83", "#ea858b", "#aad581", "#ffd885", "#85c1ff", "#d398eb", "#6ed5de", "#fafafa"}
 		for i, v := range values {
 			t.Colors.ANSI[i] = ui.Hex(v)
 		}
 	} else {
-		t.Colors = Colors{Background: ui.Hex("#dcdcdd"), Panel: ui.Hex("#ebebec"), Editor: ui.Hex("#fafafa"), Elevated: ui.Hex("#ebebec"), Text: ui.Hex("#242529"), Muted: ui.Hex("#58585a"), Placeholder: ui.Hex("#7e8086"), Disabled: ui.Hex("#7e8086"), Border: ui.Hex("#c9c9ca"), BorderSubtle: ui.Hex("#dfdfe0"), Focus: ui.Hex("#7d82e8"), Hover: ui.Hex("#dfdfe0"), Active: ui.Hex("#cacaca"), Selected: ui.Hex("#cacaca"), Accent: ui.Hex("#5c78e2"), AccentText: ui.Hex("#fafafa"), AccentSubtle: ui.Hex("#5c78e226"), Danger: ui.Hex("#d1383d"), Warning: ui.Hex("#b48a00"), Success: ui.Hex("#3f953a"), Input: ui.Hex("#fafafa"), Selection: ui.Hex("#5c78e23d"), Added: ui.Hex("#3f953a1a"), Deleted: ui.Hex("#d1383d1a")}
+		t.Colors = Colors{Background: ui.Hex("#dcdcdd"), Panel: ui.Hex("#ebebec"), Editor: ui.Hex("#fafafa"), CodeBackground: ui.Hex("#f3f3f3"), InsetControl: ui.Hex("#dcdde0"), Elevated: ui.Hex("#ebebec"), Text: ui.Hex("#242529"), Muted: ui.Hex("#58585a"), Placeholder: ui.Hex("#7e8086"), Disabled: ui.Hex("#7e8086"), Border: ui.Hex("#c9c9ca"), BorderVariant: ui.Hex("#dfdfe0"), BorderFocused: ui.Hex("#7d82e8"), BorderSelected: ui.Hex("#cbcdf6"), Hover: ui.Hex("#dfdfe0"), Active: ui.Hex("#cacaca"), Selected: ui.Hex("#c2c8d3"), Accent: ui.Hex("#5c78e2"), AccentText: ui.Hex("#fafafa"), AccentSubtle: ui.Hex("#5c78e226"), Danger: ui.Hex("#d1383d"), Warning: ui.Hex("#b48a00"), Success: ui.Hex("#3f953a"), Input: ui.Hex("#fafafa"), Selection: ui.Hex("#5c78e23d"), Added: ui.Hex("#3f953a1a"), Deleted: ui.Hex("#d1383d1a")}
+		t.Colors.GitCreated, t.Colors.GitModified, t.Colors.GitDeleted = ui.Hex("#669f59"), ui.Hex("#a48819"), ui.Hex("#d36151")
 		t.Syntax = SyntaxColors{Keyword: ui.Hex("#a449ab"), String: ui.Hex("#649f57"), Function: ui.Hex("#5b79e3"), Type: ui.Hex("#3882b7"), Number: ui.Hex("#ad6e25"), Comment: ui.Hex("#a2a3a7"), Property: ui.Hex("#d3604f"), Operator: ui.Hex("#3882b7")}
 		values := []string{"#000000", "#de3e35", "#3f953a", "#d2b67b", "#2f5af3", "#950095", "#1d8991", "#bbbbbb", "#555555", "#de3e35", "#3f953a", "#d2b67b", "#2f5af3", "#950095", "#1d8991", "#ffffff"}
 		for i, v := range values {
 			t.Colors.ANSI[i] = ui.Hex(v)
 		}
 	}
+	t.Colors.TextSupporting = ui.Hex("#454444")
+	t.Colors.TextMetadata = ui.Hex("#676769")
+	if dark {
+		t.Colors.TextSupporting = ui.Hex("#c3c3c3")
+		t.Colors.TextMetadata = ui.Hex("#9da3b0")
+	}
+	// 标签栏与未选标签用同一底色；选中标签延续正文。
+	t.Colors.TabBar, t.Colors.TabInactive, t.Colors.TabActive = t.Colors.Panel, t.Colors.Panel, t.Colors.Editor
+	t.Colors.HoverOverlay = t.Colors.Text.Alpha(.07)
+	t.Colors.ActiveOverlay = t.Colors.Text.Alpha(.13)
 	return t
 }
 
@@ -131,7 +152,7 @@ func (t Theme) TextRole(e ui.Element, role TextRole) ui.Element {
 	case TextCaption:
 		return e.Font(ty.Font).FontSize(ty.CaptionSize).FixedLineHeight(t.Space(4)).FontWeight(400)
 	case TextToken:
-		return e.Font(ty.Font).FontSize(ty.CaptionSize).FixedLineHeight(t.Space(5)).FontWeight(400).FontFeatures("tnum")
+		return e.Font(ty.MonoFont).FontSize(ty.CaptionSize).FixedLineHeight(t.Space(5)).FontWeight(400).FontFeatures("tnum")
 	case TextCode:
 		return e.Font(ty.MonoFont).FontSize(ty.CodeSize).FixedLineHeight(t.Space(5)).FontWeight(400)
 	case TextCodeLabel:
@@ -169,7 +190,7 @@ func ApplyTheme(c *ui.Context, t Theme) {
 	n.Warning = t.Colors.Warning
 	n.Success = t.Colors.Success
 	n.Selection = t.Colors.Selection
-	n.Focus = t.Colors.Focus
+	n.Focus = t.Colors.BorderFocused
 	n.Radius = t.Metrics.Radius
 	n.Spacing = t.Metrics.Grid
 	// 2. 滚动条细一档且跟随主题次要色，所有面板共用。
@@ -187,16 +208,19 @@ func GetTheme(c *ui.Context) Theme {
 	return ui.Local(c.Root(), themeKey{}, func() frameTheme { return frameTheme{value: OneLight()} }).value
 }
 
-// focusRingWidth 是内嵌焦点环的线宽。
-const focusRingWidth float32 = 2
-
-// paintFocusRing 在控件自己的范围内画 2 宽的焦点色环，radius 跟随控件圆角；
-// 调用方先 FocusRing(false) 关掉框架的环，再在 DrawOver 里于 FocusVisible 为真时调用本函数。
+// paintFocusRing 在控件轮廓内绘制1pt 的焦点边线。
 func paintFocusRing(p *ui.Painter, r ui.Rect, t *Theme, radius float32) {
-	// 1. 框架自带的环画在元素外侧 3 像素，会被零间距的邻居盖住或被裁剪容器切掉；
-	// Tabs、Tab、Segmented、ListRow、命令行、StatusButton 这类控件改用本函数，Stroke 的线宽画在 r 以内，环不会越出控件；
-	// 独立的按钮和输入框沿用框架的环。
-	p.Stroke(r, t.Colors.Focus, radius, focusRingWidth)
+	p.Stroke(r, t.Colors.BorderFocused, radius, 1)
+}
+
+// StyleControlFocus 在控件自身的 4pt 轮廓内绘制键盘焦点边线。
+func StyleControlFocus(c *ui.Context, control ui.Element) {
+	t := GetTheme(c)
+	control.Radius(t.Metrics.Radius).FocusRing(false).DrawOver(func(p *ui.Painter, r ui.Rect) {
+		if control.FocusVisible() && !control.IsDisabled() {
+			paintFocusRing(p, r, &t, t.Metrics.Radius)
+		}
+	})
 }
 
 // controlState 是控件当前的交互状态，供 controlBackground 取底色。

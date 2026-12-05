@@ -61,6 +61,7 @@ func inputStyle(t *Theme, e ui.Element, opt InputOpt, vertical float32) ui.Eleme
 	if opt.Placeholder != "" {
 		e.Placeholder(opt.Placeholder)
 	}
+	e.FocusRing(false)
 	if opt.ReadOnly {
 		e.ReadOnly(true)
 	}
@@ -70,7 +71,7 @@ func inputStyle(t *Theme, e ui.Element, opt InputOpt, vertical float32) ui.Eleme
 	if opt.Borderless {
 		e.Padding(0).Background(bg).Border(0, border).FocusRing(false)
 	} else {
-		// 3. 边线优先级：只读（无边线无底色）> 危险 > 聚焦 > 悬停；键盘聚焦的外环由框架绘制。
+		// 3. 边线优先级：只读（无边线无底色）> 危险 > 聚焦。
 		// 只读值仍占着边线和内边距，文字起点与普通输入一致，字段对齐不变。
 		pad, edge = t.Space(2), 1
 		if !opt.ReadOnly {
@@ -78,12 +79,13 @@ func inputStyle(t *Theme, e ui.Element, opt InputOpt, vertical float32) ui.Eleme
 		}
 		switch {
 		case opt.ReadOnly:
+			if e.FocusVisible() {
+				border = t.Colors.BorderFocused
+			}
 		case opt.Invalid:
 			border = t.Colors.Danger
 		case e.Focused():
-			border = t.Colors.Focus
-		case e.Hovered():
-			border = t.Colors.Border.Mix(t.Colors.Text, .25)
+			border = t.Colors.BorderFocused
 		}
 		e.Radius(t.Metrics.Radius).Padding(vertical, pad).Background(bg).Border(edge, border)
 	}

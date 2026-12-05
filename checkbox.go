@@ -11,9 +11,13 @@ const checkBoxSize = 16
 func Checkbox(c *ui.Context, checked *bool, label string) ui.Element {
 	// 1. 复用 Space、点击和无障碍勾选行为。
 	t := GetTheme(c)
-	e := ui.CheckboxBase(c, checked).Height(t.Metrics.ControlHeight).Gap(t.Space(2)).AlignItems(ui.Center).Label(label)
+	e := ui.CheckboxBase(c, checked).Height(t.Metrics.ControlHeight).Gap(t.Space(2)).AlignItems(ui.Center).Label(label).FocusRing(false)
 	e.Children(func() {
-		box := ui.Box(c).Size(checkBoxSize, checkBoxSize).Radius(t.Metrics.Radius).Border(1, t.Colors.Border)
+		box := ui.Box(c).Size(checkBoxSize, checkBoxSize).Radius(t.Metrics.Radius).Border(1, t.Colors.Border).DrawOver(func(p *ui.Painter, r ui.Rect) {
+			if e.FocusVisible() && !e.IsDisabled() {
+				paintFocusRing(p, r, &t, t.Metrics.Radius)
+			}
+		})
 		if *checked {
 			box.Background(t.Colors.Accent).Draw(func(p *ui.Painter, r ui.Rect) { checkMark(p, r, t.Colors.AccentText) })
 		}

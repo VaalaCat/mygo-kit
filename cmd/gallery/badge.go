@@ -15,7 +15,7 @@ func init() {
 				kit.Badge(c, t(c, "Warning"), kit.BadgeWarning)
 				kit.Badge(c, t(c, "Danger"), kit.BadgeDanger)
 			})
-			kit.Separator(c)
+			kit.Divider(c, kit.DividerHorizontal)
 			theme := kit.GetTheme(c)
 			ui.Row(c).Gap(16).AlignItems(ui.Center).Children(func() {
 				for _, state := range []struct {

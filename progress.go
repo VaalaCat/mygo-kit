@@ -28,7 +28,17 @@ func ProgressRing(c *ui.Context, value float32, size float32) ui.Element {
 	} else if value >= progressWarning {
 		fg = t.Colors.Warning
 	}
-	// 2. 底环用边线色，进度弧从顶部顺时针绘制。
+	return progressRing(c, value, size, fg)
+}
+
+// ToolbarProgressRing 用工具栏次要色显示用量，文字和弧线都不与发送按钮争夺强调色。
+func ToolbarProgressRing(c *ui.Context, value, size float32) ui.Element {
+	return progressRing(c, min(max(value, 0), 1), size, GetTheme(c).Colors.Muted)
+}
+
+func progressRing(c *ui.Context, value, size float32, fg ui.Color) ui.Element {
+	t := GetTheme(c)
+	// 底环用边线色，进度弧从顶部顺时针绘制。
 	stroke := float32(2)
 	return ui.Box(c).Size(size, size).Shrink(0).Role(ui.RoleProgress).Label(fmt.Sprintf("%d%%", int(math.Round(float64(value)*100)))).Draw(func(p *ui.Painter, r ui.Rect) {
 		cx, cy, radius := r.X+r.W/2, r.Y+r.H/2, (min(r.W, r.H)-stroke)/2
@@ -57,9 +67,9 @@ func ProgressBar(c *ui.Context, value float32) ui.Element {
 	// 1. 比例限制在 0 到 1，填充按轨道宽度换算。
 	t := GetTheme(c)
 	value = min(max(value, 0), 1)
-	return ui.Box(c).Height(t.Space(1)).Shrink(0).Radius(RadiusFull).Background(t.Colors.Hover).Role(ui.RoleProgress).Label(fmt.Sprintf("%d%%", int(math.Round(float64(value)*100)))).Draw(func(p *ui.Painter, r ui.Rect) {
+	return ui.Box(c).Height(t.Space(1)).Shrink(0).Radius(t.Metrics.Radius).Background(t.Colors.Hover).Role(ui.RoleProgress).Label(fmt.Sprintf("%d%%", int(math.Round(float64(value)*100)))).Draw(func(p *ui.Painter, r ui.Rect) {
 		if value > 0 {
-			p.Fill(ui.Rect{X: r.X, Y: r.Y, W: r.W * value, H: r.H}, t.Colors.Accent, r.H/2)
+			p.Fill(ui.Rect{X: r.X, Y: r.Y, W: r.W * value, H: r.H}, t.Colors.Accent, t.Metrics.Radius)
 		}
 	})
 }

@@ -1,9 +1,11 @@
 package kit
 
 import (
-	"github.com/egoist/mygo/ui"
+	"image/color"
 	"testing"
 	"time"
+
+	"github.com/egoist/mygo/ui"
 )
 
 // TestButton 验证按钮的公开交互。
@@ -37,26 +39,26 @@ func TestButton(t *testing.T) {
 				t.Fatal(count)
 			}
 		}},
-		{"small-icon-button-size-and-click", func(t *testing.T) {
+		{"icon-button-size-and-click", func(t *testing.T) {
 			count := 0
 			var size ui.Rect
 			tt := ui.NewTester(func(c *ui.Context) {
 				ApplyTheme(c, OneLight())
-				b := SmallIconButton(c, IconCopy, "Copy")
+				b := IconButton(c, IconCopy, "Copy")
 				size = b.Bounds()
 				if b.Clicked() {
 					count++
 				}
 			}, 200, 80)
 			tt.Frame()
-			if size.W != 20 || size.H != 20 {
+			if size.W != 28 || size.H != 28 {
 				t.Fatalf("size=%v", size)
 			}
 			if err := tt.Click("Copy"); err != nil || count != 1 {
 				t.Fatalf("count=%d err=%v", count, err)
 			}
 		}},
-		{"flush-button-aligns-text-and-hover-keeps-background", func(t *testing.T) {
+		{"flush-button-aligns-text-and-hover-changes-background", func(t *testing.T) {
 			var flush, normal ui.Rect
 			tt := ui.NewTester(func(c *ui.Context) {
 				ApplyTheme(c, OneLight())
@@ -71,13 +73,102 @@ func TestButton(t *testing.T) {
 			}
 			before := tt.Image().RGBAAt(int(flush.X), int(flush.Y)+2)
 			tt.Move(flush.X+flush.W/2, flush.Y+flush.H/2)
-			if after := tt.Image().RGBAAt(int(flush.X), int(flush.Y)+2); after != before {
-				t.Fatalf("hover repainted background: %v -> %v", before, after)
+			if after := tt.Image().RGBAAt(int(flush.X), int(flush.Y)+2); after == before {
+				t.Fatalf("missing hover background: %v -> %v", before, after)
 			}
 		}},
 	}
 	for _, test := range tests {
 		t.Run(test.name, test.run)
+	}
+}
+
+// TestSurfaceButtonFeedback 检查有底色的容器上悬停和按下可辨，键盘也能看到焦点。
+func TestSurfaceButtonFeedback(t *testing.T) {
+	for _, theme := range []Theme{OneLight(), OneDark()} {
+		for _, surface := range []ui.Color{theme.Colors.InsetControl, theme.Colors.Elevated} {
+			tt := ui.NewTester(func(c *ui.Context) {
+				ApplyTheme(c, theme)
+				ui.Row(c).Background(surface).Padding(8).Children(func() { SurfaceButton(c, "Quote").Width(64) })
+			}, 128, 64)
+			check := func(want ui.Color) {
+				t.Helper()
+				if !pixelNear(tt, 24, 20, want, 1) {
+					t.Fatalf("button on %v: got %v, want %v", surface, tt.Image().RGBAAt(24, 20), want)
+				}
+			}
+			check(surface)
+			tt.Key(0, ui.KeyTab)
+			r, _ := tt.Find("Quote")
+			if !pixelNear(tt, r.X, r.Y+r.H/2, theme.Colors.BorderFocused, 1) {
+				t.Fatal("missing keyboard focus ring")
+			}
+			tt.Move(24, 20)
+			check(theme.Colors.HoverOverlay.Over(surface))
+			tt.Press(24, 20)
+			check(theme.Colors.ActiveOverlay.Over(surface))
+		}
+	}
+}
+
+// TestIconButtonStates 对比明暗主题下按钮各状态的实际绘制。
+func TestIconButtonStates(t *testing.T) {
+	for _, palette := range []struct {
+		name  string
+		theme Theme
+	}{{"light", OneLight()}, {"dark", OneDark()}} {
+		t.Run(palette.name, func(t *testing.T) {
+			colors := palette.theme.Colors
+			rgba := func(ink ui.Color) color.RGBA { return color.RGBA{R: ink.R, G: ink.G, B: ink.B, A: ink.A} }
+			hover := colors.Hover
+			selectedHover := colors.Hover
+			active := colors.Active
+			for _, state := range []struct {
+				name                               string
+				active, disabled                   bool
+				input                              func(*ui.Tester)
+				surface, background, outline, icon ui.Color
+			}{
+				{"default", false, false, nil, colors.Editor, colors.Editor, colors.Editor, colors.Muted},
+				{"hover", false, false, func(tt *ui.Tester) { tt.Move(30, 30) }, colors.Editor, hover, hover, colors.Muted},
+				{"pressed", false, false, func(tt *ui.Tester) { tt.Press(30, 30) }, colors.Editor, active, active, colors.Muted},
+				{"active", true, false, nil, colors.Editor, active, active, colors.Muted},
+				{"active hovered", true, false, func(tt *ui.Tester) { tt.Move(30, 30) }, colors.Editor, active, active, colors.Muted},
+				{"selected surface hovered", false, false, func(tt *ui.Tester) { tt.Move(30, 30) }, colors.Selected, selectedHover, selectedHover, colors.Muted},
+				{"disabled hovered", true, true, func(tt *ui.Tester) { tt.Move(30, 30) }, colors.Editor, colors.Editor, colors.Editor, colors.Muted.Alpha(.5).Over(colors.Editor)},
+				{"keyboard focus", false, false, func(tt *ui.Tester) { tt.Key(0, ui.KeyTab) }, colors.Editor, hover, hover, colors.Muted},
+				{"active keyboard focus", true, false, func(tt *ui.Tester) { tt.Key(0, ui.KeyTab) }, colors.Editor, hover, hover, colors.Muted},
+			} {
+				t.Run(state.name, func(t *testing.T) {
+					// 1. 生成实际控件并施加指针或键盘输入。
+					icon := ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill="currentColor" d="M0 0h16v16H0z"/></svg>`))
+					tt := ui.NewTester(func(c *ui.Context) {
+						ApplyTheme(c, palette.theme)
+						ui.Row(c).Padding(16).Background(state.surface).Children(func() {
+							IconButtonWith(c, icon, "Action", IconButtonOpt{Active: state.active}).Disabled(state.disabled)
+						})
+					}, 100, 80)
+					if state.input != nil {
+						state.input(tt)
+					}
+					button, _ := tt.Find("Action")
+					if button != (ui.Rect{X: 16, Y: 16, W: 28, H: 28}) {
+						t.Fatalf("button=%+v", button)
+					}
+					// 2. 对比 16 宽图标两侧、背景、1pt 描边和圆角外的像素。
+					img := tt.Image()
+					for _, sample := range []struct {
+						x, y int
+						want ui.Color
+					}{{18, 30, state.background}, {16, 30, state.outline}, {22, 30, state.icon}, {21, 30, state.background}, {37, 30, state.icon}, {38, 30, state.background}, {16, 16, state.surface}} {
+						got, want := img.RGBAAt(sample.x, sample.y), rgba(sample.want)
+						if abs(int(got.R)-int(want.R))+abs(int(got.G)-int(want.G))+abs(int(got.B)-int(want.B)) > 4 {
+							t.Errorf("pixel (%d,%d) = %v, want %v", sample.x, sample.y, got, want)
+						}
+					}
+				})
+			}
+		})
 	}
 }
 
@@ -185,5 +276,27 @@ func TestStretchedToolButtonChevronAtEnd(t *testing.T) {
 	}
 	if ink := firstInkX(tt, control, control.X+control.W/2, right-IconSizeSmall-1); ink >= 0 {
 		t.Fatalf("content in the middle of the stretched button at x=%v", ink)
+	}
+}
+
+// TestIconButtonTiers 检查容器尺寸、单按钮覆盖和离开紧凑容器后的默认高度。
+func TestIconButtonTiers(t *testing.T) {
+	tt := ui.NewTester(func(c *ui.Context) {
+		ui.Column(c).Children(func() {
+			ui.Row(c).Height(28).AlignItems(ui.Center).Children(IconButtonGroup(c, IconButtonCompact, func() {
+				IconButton(c, IconPlus, "compact")
+				IconButtonWith(c, IconPlus, "override", IconButtonOpt{Size: IconButtonRegular})
+			}))
+			ui.Row(c).Height(36).AlignItems(ui.Center).Children(func() { IconButton(c, IconPlus, "regular") })
+		})
+	}, 200, 100)
+	for _, tc := range []struct {
+		label   string
+		side, y float32
+	}{{"compact", 20, 4}, {"override", 28, 0}, {"regular", 28, 32}} {
+		r, ok := tt.Find(tc.label)
+		if !ok || r.W != tc.side || r.H != tc.side || r.Y != tc.y {
+			t.Errorf("%s = %+v", tc.label, r)
+		}
 	}
 }

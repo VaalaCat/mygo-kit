@@ -43,7 +43,7 @@ func PatchLines(c *ui.Context, state *ui.ListState, lines []PatchLine, opt Patch
 	}
 	root := contentFrame(c, ui.Column(c))
 	root.Children(func() {
-		frameHeader(c, opt.Title, opt.CopyLabel, false, func() { c.WriteClipboard(opt.Source) })
+		frameHeader(c, root, opt.Title, opt.CopyLabel, false, func() { c.WriteClipboard(opt.Source) })
 		width := patchGutterWidth
 		for _, line := range lines {
 			w, _ := c.MeasureText(0, ui.Span{Text: line.Text, Font: t.Typography.MonoFont, Size: t.Typography.CodeSize})

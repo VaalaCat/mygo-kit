@@ -1,14 +1,13 @@
 package kit
 
 import (
-	"image/color"
 	"testing"
 	"time"
 
 	"github.com/egoist/mygo/ui"
 )
 
-// TestSegmented 验证分段控件的点击、方向键、禁用、高度、选中段浅底、外框、段间竖线和键盘焦点环。
+// TestSegmented 验证分段控件的点击、方向键、禁用、高度、选中段浅底、段间留白和键盘焦点底色。
 func TestSegmented(t *testing.T) {
 	// 1. 每个场景用真实离屏输入驱动公开组件。
 	labels := []string{"System", "Light", "Dark"}
@@ -67,30 +66,26 @@ func TestSegmented(t *testing.T) {
 				}
 			}
 		}},
-		{"outer-border-and-dividers", func(t *testing.T) {
+		{"rounded-buttons-without-a-track", func(t *testing.T) {
 			theme := OneLight()
 			selected := 0
-			var bounds ui.Rect
 			tt := ui.NewTester(func(c *ui.Context) {
 				ApplyTheme(c, theme)
-				ui.Row(c).Padding(theme.Space(4)).Children(func() { bounds = Segmented(c, &selected, labels).Bounds() })
+				ui.Row(c).Padding(theme.Space(4)).Children(func() { Segmented(c, &selected, labels) })
 			}, 300, 80)
-			tt.Frame()
-			// 外框和竖线都是 60% 透明度的边线色；竖线在两段之间的 1 像素，外框在轨道最外一圈。
-			line := theme.Colors.Border.Alpha(0.6).Over(theme.Colors.Editor)
-			middle := bounds.Y + bounds.H/2
-			if !pixelNear(tt, bounds.X, middle, line, 2) || !pixelNear(tt, bounds.X+bounds.W-1, middle, line, 2) {
-				t.Fatalf("outer border missing: left %v right %v want %v", tt.Image().RGBAAt(int(bounds.X), int(middle)), tt.Image().RGBAAt(int(bounds.X+bounds.W-1), int(middle)), line)
+			first, _ := tt.Find("System")
+			second, _ := tt.Find("Light")
+			if gap := second.X - first.X - first.W; gap != theme.Space(1) {
+				t.Fatalf("segment gap = %v", gap)
 			}
-			for i := range labels[:len(labels)-1] {
-				segment, _ := tt.Find(labels[i])
-				x := segment.X + segment.W
-				if !pixelNear(tt, x, middle, line, 2) || !pixelNear(tt, x, bounds.Y+2, line, 2) {
-					t.Fatalf("divider after segment %d missing at x=%v: %v want %v", i, x, tt.Image().RGBAAt(int(x), int(middle)), line)
-				}
+			midY := first.Y + first.H/2
+			if !pixelNear(tt, first.X, first.Y, theme.Colors.Editor, 2) ||
+				!pixelNear(tt, first.X+first.W+2, midY, theme.Colors.Editor, 2) ||
+				!pixelNear(tt, first.X+first.W/2, first.Y, theme.Colors.AccentSubtle.Over(theme.Colors.Editor), 2) {
+				t.Fatal("selected segment should have rounded corners with no track border or dividers")
 			}
 		}},
-		{"focus-ring-stays-inside-focused-segment", func(t *testing.T) {
+		{"keyboard-focus-uses-tinted-hover-fill", func(t *testing.T) {
 			theme := OneLight()
 			selected := 0
 			tt := ui.NewTester(func(c *ui.Context) {
@@ -100,26 +95,9 @@ func TestSegmented(t *testing.T) {
 			tt.Key(0, ui.KeyTab)
 			tt.Key(0, ui.KeyRight)
 			bounds, _ := tt.Find("Light")
-			ring, image := color.RGBA{theme.Colors.Focus.R, theme.Colors.Focus.G, theme.Colors.Focus.B, theme.Colors.Focus.A}, tt.Image()
-			// 环的像素只出现在聚焦的段范围内，且贴着段的上下缘。
-			inside, outside := 0, 0
-			for y := 0; y < image.Bounds().Dy(); y++ {
-				for x := 0; x < image.Bounds().Dx(); x++ {
-					if image.RGBAAt(x, y) != ring {
-						continue
-					}
-					if float32(x) >= bounds.X && float32(x) < bounds.X+bounds.W && float32(y) >= bounds.Y && float32(y) < bounds.Y+bounds.H {
-						inside++
-					} else {
-						outside++
-					}
-				}
-			}
-			if inside == 0 || outside != 0 {
-				t.Fatalf("ring pixels inside=%d outside=%d", inside, outside)
-			}
-			if image.RGBAAt(int(bounds.X+bounds.W/2), int(bounds.Y)) != ring || image.RGBAAt(int(bounds.X+bounds.W/2), int(bounds.Y+bounds.H)-1) != ring {
-				t.Fatal("ring is cut on the top or bottom edge")
+			wanted := theme.Colors.AccentSubtle.Over(theme.Colors.Hover)
+			if !tt.Focused("Light") || !pixelNear(tt, bounds.X+4, bounds.Y+bounds.H/2, wanted, 2) || countColor(tt.Image(), theme.Colors.BorderFocused) != 0 {
+				t.Fatal("focused segment did not use the tinted hover fill")
 			}
 		}},
 		{"tooltip-shows-after-hover", func(t *testing.T) {

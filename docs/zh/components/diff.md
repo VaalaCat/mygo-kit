@@ -45,6 +45,6 @@ kit.Diff(c, &diff).Grow(1)
 
 `func Diff(c *ui.Context, state *editor.DiffState) ui.Element`
 
-增行用成功色，删行用危险色，修改用警告色，行号用占位色，字体是主题的等宽字体，背景是编辑区底色。
+增行用成功色，删行用危险色，修改用警告色，行号用占位色，字体是主题的等宽字体，背景使用 `Colors.Editor`。
 
 - **state** `*editor.DiffState`：MyGo 的 diff 状态，由调用方持有。

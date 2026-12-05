@@ -35,7 +35,7 @@ The appearance follows Zed:
 - **Ghost toolbar buttons**: no border by default. A background appears on hover.
 - **Small corner radii**: controls use a radius of 4, overlays and cards use 8, and structural panels keep square corners.
 - **4-pixel grid**: spacing uses multiples of 4. Controls have three heights: 20, 28, and 36.
-- **One Light / One Dark**: two built-in Zed One color schemes, with IBM Plex Sans and Lilex fonts.
+- **One Light / One Dark**: two built-in Zed One color schemes, with system UI and monospace fonts.
 
 ## What it does not do
 

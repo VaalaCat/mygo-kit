@@ -82,6 +82,10 @@ func TestTooltipDelay(t *testing.T) {
 			Tooltip(c, b, "Second hint")
 		})
 	}, 400, 200)
+	tt.Key(0, ui.KeyTab)
+	if tt.HasText("First hint") {
+		t.Fatal("Tab showed a tooltip")
+	}
 	a, _ := tt.Find("First")
 	tt.Move(a.X+a.W/2, a.Y+a.H/2)
 	tt.Advance(599 * time.Millisecond)
@@ -105,6 +109,37 @@ func TestTooltipDelay(t *testing.T) {
 	}
 }
 
+// TestTooltipWindowBounds 检查靠窗口边缘的提示仍然完整显示在窗口内。
+func TestTooltipWindowBounds(t *testing.T) {
+	const width, height = 220, 170
+	const hint = "Full name of the truncated conversation"
+	for _, tc := range []struct {
+		name           string
+		justify, align ui.Align
+	}{
+		{"top left", ui.Start, ui.Start},
+		{"bottom right", ui.End, ui.End},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			theme := OneLight()
+			tt := ui.NewTester(func(c *ui.Context) {
+				ApplyTheme(c, theme)
+				ui.Column(c).Fill().Justify(tc.justify).AlignItems(tc.align).Children(func() {
+					Tooltip(c, Button(c, "Row"), hint)
+				})
+			}, width, height)
+			row, _ := tt.Find("Row")
+			tt.Move(row.X+row.W/2, row.Y+row.H/2)
+			tt.Advance(700 * time.Millisecond)
+			bounds, ok := tt.Find(hint)
+			margin := theme.Space(1)
+			if !ok || bounds.X < margin || bounds.Y < margin || bounds.X+bounds.W > width-margin || bounds.Y+bounds.H > height-margin {
+				t.Fatalf("tooltip text outside window: %+v, found=%v", bounds, ok)
+			}
+		})
+	}
+}
+
 // TestPhysicalDividerPixels 验证不同缩放下共享分隔线连续、整像素且没有双线。
 func TestPhysicalDividerPixels(t *testing.T) {
 	// 1. 使用高对比试验色隔离线条，正文区域无额外边框。
@@ -114,12 +149,13 @@ func TestPhysicalDividerPixels(t *testing.T) {
 			theme.Colors.Panel = ui.RGB(255, 255, 255)
 			theme.Colors.Editor = ui.RGB(255, 255, 255)
 			theme.Colors.Border = ui.RGB(0, 0, 0)
-			theme.Colors.BorderSubtle = theme.Colors.Border
+			theme.Colors.BorderVariant = theme.Colors.Border
 			width := float32(80)
 			tt := ui.NewTester(func(c *ui.Context) {
 				ApplyTheme(c, theme)
 				ui.Column(c).Fill().Gap(0).Children(func() {
 					Header(c, "", nil)
+					Divider(c, DividerHorizontal)
 					Split(c, &width, func() { ui.Box(c).Fill() }, func() { ui.Box(c).Fill() }).Grow(1)
 				})
 			}, 240, 180)
@@ -243,17 +279,16 @@ func TestHeaderLeading(t *testing.T) {
 	}
 }
 
-// TestFrameHeaderCopy 验证内容框的复制按钮：复制按钮是 20 见方的纯图标按钮，复制后 2 秒内显示「已复制」，随后恢复，语言跟随窗口；禁用时不复制。
+// TestFrameHeaderCopy 验证内容框的复制按钮：复制按钮是 28 见方的纯图标按钮，复制后 2 秒内显示「已复制」，随后恢复，语言跟随窗口；禁用时不复制。
 func TestFrameHeaderCopy(t *testing.T) {
-	// 1. 每个场景用真实离屏输入驱动 JSON 阅读器的标题行。
-	state, _ := NewJSONState([]byte("null"))
+	// 1. 每个场景用真实离屏输入驱动共用内容框的标题行。
 	tests := []struct {
 		name string
 		run  func(*testing.T, *ui.Tester)
 	}{
-		{"copy-button-is-icon-only-20-square", func(t *testing.T, tt *ui.Tester) {
+		{"copy-button-is-icon-only-28-square", func(t *testing.T, tt *ui.Tester) {
 			button, ok := tt.Find("Copy JSON")
-			if !ok || button.W != 20 || button.H != 20 {
+			if !ok || button.W != 28 || button.H != 28 {
 				t.Fatalf("button %v ok=%v texts=%v", button, ok, tt.Texts())
 			}
 			// 悬停停留后提示出现，文字就是复制标签；按钮本身不再显示文字。
@@ -286,7 +321,7 @@ func TestFrameHeaderCopy(t *testing.T) {
 		}},
 		{"copied-follows-locale", func(t *testing.T, tt *ui.Tester) {
 			tt.SetLocale("zh-Hans")
-			tt.Click("复制 JSON")
+			tt.Click("Copy JSON")
 			if !tt.HasText("已复制") {
 				t.Fatal(tt.Texts())
 			}
@@ -294,7 +329,11 @@ func TestFrameHeaderCopy(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			tt := ui.NewTester(func(c *ui.Context) { ApplyTheme(c, OneLight()); JSONTree(c, state, JSONOpt{}).Fill() }, 400, 240)
+			var copyScroll ui.ListState
+			tt := ui.NewTester(func(c *ui.Context) {
+				ApplyTheme(c, OneLight())
+				ANSIOutput(c, "null", &copyScroll, ANSIOutputOpt{CopyLabel: "Copy JSON"}).Fill()
+			}, 400, 240)
 			test.run(t, tt)
 		})
 	}
@@ -345,5 +384,142 @@ func TestEmptyState(t *testing.T) {
 				t.Fatal("OnAction was not called")
 			}
 		})
+	}
+}
+
+// TestReadingSurfaces 检查标题和正文共用独立底色、交界处不画线。
+func TestReadingSurfaces(t *testing.T) {
+	for _, theme := range []Theme{OneLight(), OneDark()} {
+		for _, tc := range []struct {
+			name   string
+			draw   func(*ui.Context) ui.Element
+			header float32
+		}{
+			{"json", func(c *ui.Context) ui.Element { return JSONView(c, `{"result":true}`, JSONOpt{Title: "Result"}) }, theme.Metrics.ControlHeight},
+			{"ansi", func(c *ui.Context) ui.Element { return ANSIOutput(c, "done", &ui.ListState{}, ANSIOutputOpt{}) }, theme.Metrics.HeaderHeight},
+			{"patch", func(c *ui.Context) ui.Element {
+				return PatchLines(c, &ui.ListState{}, []PatchLine{{Kind: PatchContext, Text: "keep"}}, PatchOpt{})
+			}, theme.Metrics.HeaderHeight},
+		} {
+			t.Run(fmt.Sprintf("%s/dark=%t", tc.name, theme.Dark), func(t *testing.T) {
+				// 1. 在正文页面中放置实际的阅读组件。
+				tt := ui.NewTester(func(c *ui.Context) {
+					ApplyTheme(c, theme)
+					ui.Column(c).Fill().Padding(12).Background(theme.Colors.Panel).Children(func() { tc.draw(c).Height(100) })
+				}, 360, 150)
+				img := tt.Image()
+				page, header := img.RGBAAt(0, 50), img.RGBAAt(180, 18)
+				border := img.RGBAAt(180, 12)
+				lighter := func(r, g, b uint8, than color.RGBA) bool { return r > than.R && g > than.G && b > than.B }
+				structure := theme.Colors.Border
+				ordered := lighter(page.R, page.G, page.B, border) && lighter(header.R, header.G, header.B, border) && lighter(border.R, border.G, border.B, color.RGBA{R: structure.R, G: structure.G, B: structure.B})
+				if theme.Dark {
+					ordered = lighter(border.R, border.G, border.B, page) && lighter(border.R, border.G, border.B, header) && lighter(structure.R, structure.G, structure.B, border)
+				}
+				if page == header || !ordered {
+					t.Fatalf("%s: page=%v, body=%v, border=%v", tc.name, page, header, border)
+				}
+				// 2. 在无文字的列上检查工具栏接缝和正文的底色。
+				for y := 12 + int(tc.header) - 1; y <= 12+int(tc.header)+8; y++ {
+					if got := img.RGBAAt(180, y); got != header {
+						t.Fatalf("y=%d: %v != %v", y, got, header)
+					}
+				}
+			})
+		}
+	}
+}
+
+// TestSplitTabBarJunctions 检查分屏线、标签底线和操作区竖线在设备像素上的交点。
+func TestSplitTabBarJunctions(t *testing.T) {
+	for _, scale := range []float32{1, 1.25, 2} {
+		for _, dir := range []SplitDirection{SplitRow, SplitColumn} {
+			for _, which := range []string{"first", "middle", "last", "clipped"} {
+				t.Run(fmt.Sprintf("%g/%s/%s", scale, dir, which), func(t *testing.T) {
+					theme := OneLight()
+					percent := float32(50)
+					var r, b, end, button ui.Rect
+					var selected ui.Element
+					index := map[string]int{"first": 0, "middle": 1, "last": 3, "clipped": 0}[which]
+					count := 4
+					if which == "clipped" {
+						count = 12
+					}
+					// 1. 第二块真实布局一条标签栏，使用固定宽的页签和操作按钮。
+					tt := ui.NewTester(func(c *ui.Context) {
+						ApplyTheme(c, theme)
+						SplitPercent(c, dir, &percent, func() { ui.Box(c).Fill().Background(theme.Colors.Editor) }, func() {
+							bar := ui.Column(c).Fill().Gap(0).Background(theme.Colors.Editor).Children(func() {
+								tail := TabStrip(c, func() ([]ui.Element, int) {
+									var elements []ui.Element
+									for i := range count {
+										tab, _, _ := Tab(c.Key(i), TabOpt{Title: fmt.Sprint(i), Selected: i == index})
+										tab.Width(64)
+										elements = append(elements, tab)
+										if i == index {
+											selected = tab
+										}
+									}
+									return elements, index
+								}, func() { button = ui.Box(c).Size(24, 24).Bounds() })
+								end = tail.Bounds()
+								b = selected.Bounds()
+							})
+							r = bar.Bounds()
+						}).Fill()
+					}, 640, 320)
+					tt.SetScale(scale)
+					tt.Frame()
+					tt.Frame()
+					if which == "clipped" {
+
+						tt.Wheel(r.X+20, r.Y+10, 0, 24)
+						tt.Advance(time.Second)
+					}
+					tt.Frame()
+					img := tt.Image()
+					px := func(v float32) int { return int(math.Round(float64(v * scale))) }
+
+					actionX := px(button.X - theme.Metrics.TabActionInset)
+					x0, x1 := px(r.X), px(r.X+r.W)
+					y0, y1 := px(r.Y), px(r.Y+theme.Metrics.TabBarHeight)
+					left, right := px(b.X), px(b.X+b.W)
+					// 2. 底线只在可见选中项下断开；栏内每根竖线恰占 1pt，裁剪处不补线。
+					border := color.RGBA{theme.Colors.Border.R, theme.Colors.Border.G, theme.Colors.Border.B, 255}
+					if which == "clipped" && !(left < x0 && right > x0) {
+						t.Fatalf("未滚到半截标签：%v %v", r, b)
+					}
+					for x := x0; x < x1; x++ {
+						seam := dir == SplitRow && x < px(r.X+1)
+						line := seam || (x >= actionX && x < px(button.X-theme.Metrics.TabActionInset+1))
+						for i := 1; i <= count; i++ {
+							edge := left + (i-index)*px(64)
+							col := edge
+							if i > index {
+								col -= px(1)
+							}
+							if edge > x0 && edge <= px(end.X) && col >= x0 && col < px(end.X) && x >= col && x < col+px(1) {
+								line = true
+							}
+						}
+						for _, row := range []struct {
+							y    int
+							want bool
+						}{{y0 + 3, line}, {y1 - 1, line || x < left || x >= min(right, px(end.X))}, {y1, line && seam}} {
+							if got := img.RGBAAt(x, row.y) == border; got != row.want {
+								t.Fatalf("%d,%d border=%v want=%v pane=%v tab=%v tail=%v", x, row.y, got, row.want, r, b, end)
+							}
+						}
+					}
+					if dir == SplitColumn {
+						for x := x0; x < x1; x++ {
+							if img.RGBAAt(x, y0) != border || img.RGBAAt(x, y0-1) == border {
+								t.Fatalf("上下分割线错误：%d,%d", x, y0)
+							}
+						}
+					}
+				})
+			}
+		}
 	}
 }

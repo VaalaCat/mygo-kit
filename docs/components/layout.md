@@ -15,7 +15,7 @@ import kit "github.com/VaalaCat/mygo-kit"
 
 ### Header
 
-A panel header with a height of 36. The title is on the left, and `actions` draws toolbar buttons on the right. Its bottom separator is shared with the content below.
+A panel header with a height of 36. The title is on the left, and `actions` draws toolbar buttons on the right. The parent places any divider between the header and its content.
 
 ```go
 kit.Header(c, "Conversations", func() {
@@ -31,12 +31,12 @@ kit.HeaderWith(c, "", kit.HeaderOpt{Inset: 16, Leading: func() {
 }}, nil)
 ```
 
-### Separator
+### Divider
 
 A horizontal separator one pixel high.
 
 ```go
-kit.Separator(c)
+kit.Divider(c, kit.DividerHorizontal)
 ```
 
 ### Split
@@ -84,13 +84,13 @@ Has a height of 36, with the title inset 12 from the left edge and truncated to 
 ### HeaderOpt
 
 - **Inset** `float32`: Distance from the left edge to the title text, used to align it with the column's left edge. Sidebars and docks use 12; conversation areas use 16. A zero value uses 12.
-- **Leading** `func()`: Replaces the title text, for example with a segmented control. Content starts at `Inset`; the header's height and bottom separator stay the same. When unset, displays `title`.
+- **Leading** `func()`: Replaces the title text, for example with a segmented control. Content starts at `Inset`; the height stays the same. When unset, displays `title`.
 
-### Separator
+### Divider
 
-`func Separator(c *ui.Context) ui.Element`
+`func Divider(c *ui.Context, direction DividerDirection) ui.Element`
 
-Has a height of 1, uses `Colors.BorderSubtle`, and does not shrink.
+Pass `DividerHorizontal` or `DividerVertical`. The line stretches across its parent, is one logical pixel thick, and uses `Colors.Border`.
 
 ### Split
 
@@ -98,7 +98,7 @@ Has a height of 1, uses `Colors.BorderSubtle`, and does not shrink.
 
 Both panels fill their available space, with no outer border and a corner radius of 0.
 
-- **size** `*float32`: The width of the first panel, held by the caller. Dragging the divider updates it. Use `.Changed()` on the returned element to detect whether it was dragged in the current frame.
+- **size** `*float32`: The width of the first panel, held by the caller. Dragging the divider updates it.
 - **first**, **second** `func()`: Draw the contents of the two panels, respectively.
 
 ### EmptyState
@@ -118,3 +118,9 @@ Centers its content and fills the parent's remaining space. The title uses the s
 
 - **ActionLabel** `string`: When nonempty, displays a primary button centered below the text.
 - **OnAction** `func()`: Called when the primary button is clicked.
+
+## Divider ownership
+
+Draw each seam once, in the parent that lays out the adjacent elements. Children do not outline their layout bounds; an outer edge belongs to the enclosing layout. A split draws one continuous divider. A tab strip owns its baseline, the interior edges of the selected tab, and the separator before its actions. Leave the baseline open beneath the selected tab and leave toolbars borderless. Use the theme’s `Border` token and draw dividers one logical pixel thick, aligned to device pixels. Floating-surface outlines and focus, error, or drop indicators are not layout dividers.
+
+`func SplitPercent(c *ui.Context, direction SplitDirection, percent *float32, first, second func()) ui.Element` — `SplitRow` / `SplitColumn`, 0–100.

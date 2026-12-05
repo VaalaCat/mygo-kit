@@ -15,10 +15,10 @@ func init() {
 				kit.Switch(c.Key("on"), &switchOn, t(c, "Reduce motion"))
 				kit.Switch(c.Key("off"), &switchOff, t(c, "Notify when done"))
 			})
-			kit.Separator(c)
+			kit.Divider(c, kit.DividerHorizontal)
 			sectionTitle(c, t(c, "Track only (name it with Label)"))
 			kit.Switch(c.Key("bare"), &switchBare, "").Label(t(c, "Auto-save")).AlignSelf(ui.Start)
-			kit.Separator(c)
+			kit.Divider(c, kit.DividerHorizontal)
 			sectionTitle(c, t(c, "Disabled (framework opacity)"))
 			ui.Row(c).Gap(24).Children(func() {
 				kit.Switch(c.Key("disabled-on"), &switchOn, t(c, "On")).Disabled(true)

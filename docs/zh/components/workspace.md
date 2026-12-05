@@ -63,8 +63,14 @@ kit.Panel{
 	ID:    "terminal",
 	Title: "终端",
 	Icon:  kit.IconTerminal,
-	Header: func() {
-		for _, s := range sessions { /* kit.Tab(...) */ }
+	Header: func() ([]ui.Element, int) {
+		var tabs []ui.Element
+		for i, s := range sessions {
+			tab, clicked, _ := kit.Tab(c.Key(s.ID), kit.TabOpt{Title: s.Title, Selected: i == current})
+			if clicked { current = i }
+			tabs = append(tabs, tab)
+		}
+		return tabs, current
 	},
 	Actions: func() { kit.IconButtonTip(c.Key("new"), kit.IconPlus, "新建") },
 	Content: func() { /* kit.Terminal(...) */ },
@@ -97,7 +103,7 @@ kit.Panel{
 - **Title** `string`：标题，也是状态栏按钮的提示。
 - **Icon** `*ui.SVG`：状态栏按钮的图标。
 - **Content** `func()`：面板内容。
-- **Header** `func()`：替换 Dock 标题栏里的标题文字。为空时显示 `Title`。
+- **Header** `func() ([]ui.Element, int)`：替换 Dock 标题栏里的标题文字。为空时显示 `Title`。
 - **Actions** `func()`：标题栏右端、关闭按钮之前的按钮。
 - **CloseIcon** `*ui.SVG`：覆盖关闭按钮的图标。为空时跟随 Dock 所在边：下 Dock 用 `IconPanelBottomClose`，右 Dock 用 `IconPanelRightClose`。
 

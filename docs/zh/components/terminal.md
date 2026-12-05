@@ -48,7 +48,7 @@ kit.Terminal(c, state, kit.TerminalOpt{
 
 ## 能显示什么
 
-- 等宽 12/16（Lilex）。16 色用主题里的 `Colors.ANSI`，另外支持 256 色和真彩色。
+- 等宽 12/16（系统等宽字体）。16 色用主题里的 `Colors.ANSI`，另外支持 256 色和真彩色。
 - 粗体、斜体、下划线、反显、淡色、删除线，光标、滚动历史。
 - 选择复制：双击选词，三击选行。macOS 上 Cmd+C / Cmd+V，其他系统是 Ctrl+Shift+C / Ctrl+Shift+V，普通的 Ctrl+C 仍然发给程序当中断。
 

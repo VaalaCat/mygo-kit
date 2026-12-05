@@ -74,7 +74,7 @@ func TestListRow(t *testing.T) {
 				tt.Frame()
 				row, _ := tt.Find("row")
 				tt.Move(row.X+row.W-8, row.Y+row.H/2)
-				if got := pixelNear(tt, row.X+row.W-8, row.Y+row.H/2, theme.Colors.Hover, 1); got == disabled {
+				if got := pixelNear(tt, row.X+row.W-8, row.Y+row.H/2, theme.Colors.HoverOverlay.Over(theme.Colors.Editor), 1); got == disabled {
 					t.Fatalf("disabled=%v hover background drawn=%v", disabled, got)
 				}
 			}
@@ -160,5 +160,35 @@ func TestListRow(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, test.run)
+	}
+}
+
+// TestProjectTreeRows 选中与悬停填满整行，行高不随深度变化。
+func TestProjectTreeRows(t *testing.T) {
+	for _, theme := range []Theme{OneLight(), OneDark()} {
+		focused := true
+		tt := ui.NewTester(func(c *ui.Context) {
+			ApplyTheme(c, theme)
+			ui.Column(c).Width(300).Gap(0).Background(theme.Colors.Panel).Children(func() {
+				ProjectTreeRow(c.Key("file"), ProjectTreeRowOpt{Title: "source", Depth: 2, Icon: IconFileText, Selected: true, PanelFocused: focused})
+				ProjectTreeRow(c.Key("change"), ProjectTreeRowOpt{Title: "change", Status: "M", Icon: IconBranch})
+			})
+		}, 300, 100)
+		a, _ := tt.Find("source")
+		b, _ := tt.Find("change")
+		if a.H != 24 || b.Y != a.Y+24 || b.W != 300 {
+			t.Fatalf("tree %v change %v", a, b)
+		}
+		tt.Move(260, 36)
+		for _, x := range []float32{2, 298} {
+			if !pixelNear(tt, x, 12, theme.Colors.Selected, 1) || !pixelNear(tt, x, 36, theme.Colors.Hover, 1) {
+				t.Fatalf("missing full-width selection/hover at %v", x)
+			}
+		}
+		focused = false
+		tt.Frame()
+		if pixelNear(tt, 2, 12, theme.Colors.Selected, 1) {
+			t.Fatal("inactive selection still has panel focus")
+		}
 	}
 }
