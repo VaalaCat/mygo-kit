@@ -82,24 +82,29 @@ func Markdown(c *ui.Context, source string, opt MarkdownOpt) ui.Element {
 	options.CodeBlock = func(c *ui.Context, block *markdown.CodeBlockView) {
 		frame := ui.Column(c).Radius(t.Metrics.RadiusLarge).Clip().Background(th.CodeBlockBackground).Border(1, th.CodeBlockBorder)
 		frame.Children(func() {
-			hit, marked := opt.highlights[block.Index]
-			if opt.Paragraph == nil && !marked {
-				block.Body(c).Padding(t.Space(1), 0, 0, 0)
-			} else {
-				ui.ScrollHorizontal(c).Padding(t.Space(2)).Children(func() {
-					code := strings.TrimSuffix(block.Code(), "\n")
-					cache := ui.Local(frame, "code-spans", func() markdownCodeSpans { return markdownCodeSpans{} })
-					spans := cache.forBlock(code, block.Language, th.CodeColors)
-					if marked {
-						spans = highlightSpans(spans, 0, hit, opt.HighlightColor)
-					}
-					el := t.TextRole(ui.RichText(c, spans...).NoWrap().Shrink(0), TextCode)
-					if opt.Paragraph != nil {
-						opt.Paragraph(el, spans, true)
-					}
-				})
-			}
-			copyButton := frameCopyButton(c, frame, opt.CodeCopyLabel, block.Open, func() { c.WriteClipboard(block.Code()) }).Absolute().Top(t.Space(2)).End(t.Space(2)).Unselectable().Background(t.Colors.CodeBackground)
+			copyInset := t.Space(1)
+			ui.Column(c).PaddingEnd(t.Metrics.ControlHeight + copyInset).Children(func() {
+				hit, marked := opt.highlights[block.Index]
+				if opt.Paragraph == nil && !marked {
+					// MyGo 的默认正文按正文字号计算顶部内边距。
+					const mygoCodeTopPaddingEm = 0.25
+					block.Body(c).Padding(t.Space(2)-th.FontSize*mygoCodeTopPaddingEm, 0, 0, 0)
+				} else {
+					ui.ScrollHorizontal(c).Padding(t.Space(2)).Children(func() {
+						code := strings.TrimSuffix(block.Code(), "\n")
+						cache := ui.Local(frame, "code-spans", func() markdownCodeSpans { return markdownCodeSpans{} })
+						spans := cache.forBlock(code, block.Language, th.CodeColors)
+						if marked {
+							spans = highlightSpans(spans, 0, hit, opt.HighlightColor)
+						}
+						el := t.TextRole(ui.RichText(c, spans...).NoWrap().Shrink(0), TextCode)
+						if opt.Paragraph != nil {
+							opt.Paragraph(el, spans, true)
+						}
+					})
+				}
+			})
+			copyButton := frameCopyButton(c, frame, opt.CodeCopyLabel, block.Open, func() { c.WriteClipboard(block.Code()) }).Absolute().Top(copyInset).End(copyInset).Unselectable().Background(t.Colors.CodeBackground)
 			if !frame.Hovered() && !copyButton.FocusVisible() {
 				copyButton.Opacity(0).PassThrough()
 			}

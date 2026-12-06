@@ -137,6 +137,83 @@ func TestMarkdownProseRhythm(t *testing.T) {
 	}
 }
 
+// TestMarkdownCodeBlockCopyInsets 验证悬停复制按钮与代码块边框的距离。
+func TestMarkdownCodeBlockCopyInsets(t *testing.T) {
+	// 1. 离屏渲染两种代码正文，分别测量单行和双行代码块。
+	for _, test := range []struct {
+		name       string
+		code       string
+		paragraph  bool
+		wantH      float32
+		wantBottom float32
+	}{
+		{"default/single-line", "first", false, 38, 4},
+		{"default/multi-line", "first\nsecond", false, 58, 24},
+		{"paragraph/single-line", "first", true, 38, 4},
+		{"paragraph/multi-line", "first\nsecond", true, 58, 24},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var frame ui.Rect
+			tt := ui.NewTester(func(c *ui.Context) {
+				ApplyTheme(c, OneLight())
+				opt := MarkdownOpt{CodeCopyLabel: "Copy code"}
+				if test.paragraph {
+					opt.Paragraph = func(ui.Element, []ui.Span, bool) {}
+				}
+				ui.Column(c).Width(300).Children(func() {
+					frame = Markdown(c, "```text\n"+test.code+"\n```\n", opt).Bounds()
+				})
+			}, 400, 300)
+			hoverCodeBlock(t, tt)
+			button, ok := tt.Find("Copy code")
+			if !ok || button.W != 28 || button.H != 28 {
+				t.Fatalf("copy button=%v, found=%v; want 28×28", button, ok)
+			}
+			const border = 1
+			top := button.Y - frame.Y - border
+			right := frame.X + frame.W - border - button.X - button.W
+			bottom := frame.Y + frame.H - border - button.Y - button.H
+			t.Logf("frame height=%g, button clearance (top/right/bottom)=%g/%g/%g", frame.H, top, right, bottom)
+			if frame.H != test.wantH || top != 4 || right != 4 || bottom != test.wantBottom {
+				t.Fatalf("frame height=%g, button clearance=%g/%g/%g; want height=%g, clearance=4/4/%g", frame.H, top, right, bottom, test.wantH, test.wantBottom)
+			}
+		})
+	}
+}
+
+// TestMarkdownCodeBlockCopyGutter 验证长代码横向滚动时仍和复制按钮分开。
+func TestMarkdownCodeBlockCopyGutter(t *testing.T) {
+	// 1. 将长代码滚到行尾，测量代码与悬停复制按钮的位置。
+	for _, test := range []struct {
+		name      string
+		paragraph func(ui.Element, []ui.Span, bool)
+	}{
+		{"default", nil},
+		{"paragraph", func(ui.Element, []ui.Span, bool) {}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			code := strings.Repeat("M", 60)
+			tt := ui.NewTester(func(c *ui.Context) {
+				ApplyTheme(c, OneLight())
+				ui.Column(c).Width(300).Children(func() {
+					Markdown(c, "```text\n"+code+"\n```\n", MarkdownOpt{Paragraph: test.paragraph, CodeCopyLabel: "Copy code"})
+				})
+			}, 400, 300)
+			before, ok := tt.Find(code)
+			if !ok {
+				t.Fatal("code not found")
+			}
+			tt.Scroll(before.X+4, before.Y+before.H/2, 1000, 0)
+			after, ok := tt.Find(code)
+			button, foundButton := tt.Find("Copy code")
+			t.Logf("before=%v after=%v button=%v", before, after, button)
+			if !ok || !foundButton || after.X >= before.X || after.X+after.W > button.X {
+				t.Fatalf("code before=%v, after=%v (found=%v), copy button=%v (found=%v)", before, after, ok, button, foundButton)
+			}
+		})
+	}
+}
+
 // TestMarkdownOpenCodeBlockCopyDisabled 验证围栏还没闭合的代码块不能复制，闭合后可以。
 func TestMarkdownOpenCodeBlockCopyDisabled(t *testing.T) {
 	// 1. 围栏未闭合（MyGo 报告该块仍在书写）时复制被禁用，和换成自绘标题行之前一致；围栏闭合后可复制并显示「已复制」。
