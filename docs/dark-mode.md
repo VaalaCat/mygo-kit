@@ -5,7 +5,7 @@ description: Use OneDark for dark mode, switch it in your application, or follow
 
 # Dark Mode
 
-The library includes two themes: `kit.OneLight()` and `kit.OneDark()`. Your application chooses the appearance by passing a theme to `ApplyTheme`.
+Use `kit.OneLight()` and `kit.OneDark()` for the default workbench theme. Other style and palette combinations also come in both modes and can be selected with `kit.BuildTheme`. Your application passes the selected theme to `ApplyTheme`.
 
 <Preview page="Overview" :height="360">
 

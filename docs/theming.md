@@ -31,6 +31,10 @@ theme := kit.OneDark()
 theme.Colors.Accent = ui.Hex("#e5836b")
 ```
 
+## Built-in styles and palettes
+
+`kit.StylePresets()` and `kit.PalettePresets()` list the IDs and names you can show in settings. Choose a style (`workbench`, `floating`, `sharp`), a palette (`one`, `neutral`, `crimson`, `stone`, `catppuccin`, `gruvbox`, `tokyo-night`), and a light or dark mode, then call `kit.BuildTheme(styleID, paletteID, dark)`. It returns `false` if either ID is unknown. `workbench` with `one` is identical to `OneLight()` or `OneDark()` for the selected mode.
+
 ## Colors
 
 The fields in `Theme.Colors` describe UI roles rather than hues. Components read only these fields. Use them when drawing your own UI too.

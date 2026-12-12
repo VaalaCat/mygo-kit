@@ -645,3 +645,32 @@ func TestTerminalPaint(t *testing.T) {
 		})
 	}
 }
+
+// TestTerminalThemeSwitch 检查终端切换预设时用新主题重画已存在的 ANSI 格子。
+func TestTerminalThemeSwitch(t *testing.T) {
+	state := NewTerminalState(24, 80)
+	t.Cleanup(state.Close)
+	theme := OneLight()
+	var metrics terminalMetrics
+	tt := ui.NewTester(func(c *ui.Context) {
+		ApplyTheme(c, theme)
+		metrics = terminalCellMetrics(c, theme)
+		Terminal(c, state, TerminalOpt{}).Fill()
+	}, 240, 100)
+	state.Write([]byte("\x1b[44m \x1b[0m\x1b[?25l"))
+	for _, tc := range []struct {
+		id, palette string
+		dark        bool
+	}{{"workbench", "one", false}, {"workbench", "gruvbox", false}, {"workbench", "tokyo-night", true}} {
+		theme, _ = BuildTheme(tc.id, tc.palette, tc.dark)
+		tt.Frame()
+		for _, point := range []struct {
+			x    float32
+			want ui.Color
+		}{{metrics.padX + metrics.cellWidth/2, theme.Colors.ANSI[4]}, {metrics.padX + 2*metrics.cellWidth, theme.Colors.Editor}} {
+			if !pixelNear(tt, point.x, metrics.padY+3, point.want, 0) {
+				t.Errorf("%s pixel (%v,%v) = %v, want %v", tc.id, point.x, metrics.padY+3, tt.Image().RGBAAt(int(point.x), int(metrics.padY+3)), point.want)
+			}
+		}
+	}
+}

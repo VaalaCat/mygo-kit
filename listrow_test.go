@@ -192,3 +192,54 @@ func TestProjectTreeRows(t *testing.T) {
 		}
 	}
 }
+
+// TestProjectTreeFocusAtViewportEdge 检查视口首行的焦点轮廓和底色不被裁切或遮盖。
+func TestProjectTreeFocusAtViewportEdge(t *testing.T) {
+	for _, tc := range []struct {
+		style, palette           string
+		radius, inset, ringWidth int
+	}{{"workbench", "one", 0, 0, 1}, {"floating", "neutral", 8, 2, 2}, {"floating", "crimson", 8, 2, 2}} {
+		t.Run(tc.palette, func(t *testing.T) {
+			theme, _ := BuildTheme(tc.style, tc.palette, false)
+			tt := ui.NewTester(func(c *ui.Context) {
+				ApplyTheme(c, theme)
+				ProjectTreeList(c, func() {
+					for i, title := range []string{"First", "Second", "Third"} {
+						ProjectTreeRow(c.Key(title), ProjectTreeRowOpt{Title: title, Selected: i < 2, PanelFocused: true})
+					}
+				}).Background(theme.Colors.Panel).Fill()
+			}, 200, 58)
+			tt.Frame()
+			bounds, ok := tt.Find("First")
+			if !ok {
+				t.Fatal("missing first row")
+			}
+			tt.Key(0, ui.KeyTab)
+			if after, _ := tt.Find("First"); after != bounds || !tt.Focused("First") {
+				t.Fatalf("focus or bounds changed: %v -> %v", bounds, after)
+			}
+			x, y := bounds.X+bounds.W/2, bounds.Y+bounds.H/2
+			for i := range tc.ringWidth {
+				step := float32(i)
+				for _, pt := range [][2]float32{{x, bounds.Y + step}, {x, bounds.Y + bounds.H - 1 - step}, {bounds.X + step, y}, {bounds.X + bounds.W - 1 - step, y}} {
+					if !pixelNear(tt, pt[0], pt[1], theme.Colors.BorderFocused, 0) {
+						t.Errorf("focus hidden at %v: %v", pt, tt.Image().RGBAAt(int(pt[0]), int(pt[1])))
+					}
+				}
+			}
+			if !pixelNear(tt, x, bounds.Y+float32(tc.ringWidth), theme.Colors.Selected, 0) {
+				t.Error("focus ring overlaps selection fill")
+			}
+			if square := pixelNear(tt, bounds.X, bounds.Y, theme.Colors.BorderFocused, 0); square != (tc.radius == 0) {
+				t.Errorf("focus corner square=%v at radius %dpt", square, tc.radius)
+			}
+			if theme.Metrics.PanelListRadius != float32(tc.radius) {
+				t.Errorf("PanelListRadius=%v, want %v", theme.Metrics.PanelListRadius, tc.radius)
+			}
+			if tc.inset > 0 && pixelNear(tt, bounds.X+float32(tc.inset), bounds.Y+float32(tc.inset), theme.Colors.Selected, 0) {
+				t.Error("selection fill has a square corner")
+			}
+			t.Logf("radius %dpt; %dpt focus ring; outside inset %dpt", tc.radius, tc.ringWidth, tc.inset)
+		})
+	}
+}

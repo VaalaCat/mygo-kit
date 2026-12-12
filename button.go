@@ -4,9 +4,19 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// Button 创建无常驻边框的工具按钮，保留 MyGo 键盘与焦点行为。
+// Button 创建使用主题外观的普通文字按钮。
 func Button(c *ui.Context, label string) ui.Element {
-	// 1. 使用透明背景和完整交互颜色。
+	// 1. 按主题选择常态底色。
+	variant := buttonGhost
+	if GetTheme(c).Style.ButtonChrome == ButtonChromeSurface {
+		variant = buttonSurface
+	}
+	return button(c, label, variant)
+}
+
+// GhostButton 创建常态无底色、无边框的文字按钮。
+func GhostButton(c *ui.Context, label string) ui.Element {
+	// 1. 使用透明变体并保留按钮的交互样式。
 	return button(c, label, buttonGhost)
 }
 
@@ -16,7 +26,7 @@ func SurfaceButton(c *ui.Context, label string) ui.Element {
 	b := ui.ButtonBase(c).Label(label).Height(t.Metrics.ControlHeight).AlignItems(ui.Center).Padding(0, t.Space(2)).Gap(t.Space(1)).Radius(t.Metrics.Radius).TextColor(t.Colors.Muted)
 	styleButtonCursor(b)
 	b.FocusRing(false)
-	styleSurfaceInteraction(t, b, false, 0, t.Metrics.Radius)
+	styleSurfaceInteraction(t, b, false, 0, t.Metrics.Radius, false)
 	if b.Hovered() || b.FocusVisible() {
 		b.TextColor(t.Colors.Text)
 	}
@@ -44,9 +54,10 @@ func DangerButton(c *ui.Context, label string) ui.Element {
 // buttonVariant 选择按钮的外观变体。
 type buttonVariant int
 
-// 按钮外观：ghost 悬停才有底色，flush 无水平内边距，primary 强调色底，danger 危险色文字。
+// 普通按钮外观分透明与实底，其余变体由调用方选择。
 const (
 	buttonGhost buttonVariant = iota
+	buttonSurface
 	buttonFlush
 	buttonPrimary
 	buttonDanger
@@ -86,8 +97,26 @@ func button(c *ui.Context, label string, variant buttonVariant) ui.Element {
 				bg = t.Colors.Accent.Mix(t.Colors.Text, .12)
 			}
 		}
+		if variant == buttonSurface && bg == ui.Transparent {
+			bg = t.Colors.Elevated
+		}
 		p.Fill(r, bg, t.Metrics.Radius)
+		if variant == buttonSurface {
+			p.Stroke(r, t.Colors.Border, t.Metrics.Radius, 1)
+		}
 	})
+	if t.Style.FocusOutside || !t.isOne && t.Style.ButtonChrome != "" {
+		b.DrawOver(func(p *ui.Painter, r ui.Rect) {
+			if !b.FocusVisible() || b.IsDisabled() || *suppressFocus {
+				return
+			}
+			if variant == buttonPrimary && !t.Style.FocusOutside {
+				p.Stroke(r, t.Colors.AccentText, t.Metrics.Radius, 1)
+				return
+			}
+			paintFocusRing(p, r, &t, t.Metrics.Radius)
+		})
+	}
 	if label != "" {
 		b.Children(func() { t.TextRole(ui.Text(c, label).SingleLine(), TextUI) })
 	}
@@ -125,6 +154,7 @@ const (
 	IconButtonNeutral IconButtonTone = iota
 	IconButtonPrimary
 	IconButtonDanger
+	iconButtonCirclePrimary
 )
 
 // IconButtonOpt 描述尺寸、强调色、开关状态和悬停提示。
@@ -140,6 +170,12 @@ func IconButton(c *ui.Context, icon *ui.SVG, label string) ui.Element {
 	return IconButtonWith(c, icon, label, IconButtonOpt{})
 }
 
+// CirclePrimaryIconButton 创建使用强调色的圆形图标按钮，键盘焦点显示在圆形外侧。
+func CirclePrimaryIconButton(c *ui.Context, icon *ui.SVG, label string) ui.Element {
+	// 1. 使用圆形外观，保留图标按钮的尺寸和交互。
+	return IconButtonWith(c, icon, label, IconButtonOpt{Tone: iconButtonCirclePrimary})
+}
+
 // IconButtonWith 绘制带交互状态的纯图标按钮。
 func IconButtonWith(c *ui.Context, icon *ui.SVG, label string, opt IconButtonOpt) ui.Element {
 	// 1. 创建原生按钮，并应用统一样式。
@@ -150,7 +186,7 @@ func IconButtonWith(c *ui.Context, icon *ui.SVG, label string, opt IconButtonOpt
 
 // styleIconButton 给原生按钮或框架提供的操作按钮应用同一套外观。
 func styleIconButton(c *ui.Context, button ui.Element, icon *ui.SVG, opt IconButtonOpt) {
-	// 1. 图标与点击区一起缩放，底色与键盘焦点始终使用按钮自身的矩形。
+	// 1. 按尺寸级别设置图标和点击区。
 	t := GetTheme(c)
 	size := opt.Size
 	if size == IconButtonInherit {
@@ -165,10 +201,13 @@ func styleIconButton(c *ui.Context, button ui.Element, icon *ui.SVG, opt IconBut
 	case iconButtonTabClose:
 		side, glyph = t.Metrics.TabCloseSize, IconSizeDefault
 	}
+	circle := opt.Tone == iconButtonCirclePrimary
 	styleButtonCursor(button)
 	button.Size(side, side).Padding(0).Shrink(0).
 		Center().Radius(t.Metrics.Radius).FocusRing(false)
 	menu := ui.Local(button, menuButtonKey{}, newMenuState)
+
+	// 2. 根据指针和键盘状态绘制底色、图标和圆形焦点环。
 	button.Draw(func(p *ui.Painter, r ui.Rect) {
 		disabled := button.IsDisabled()
 		hovered, selected := !disabled && button.Hovered(), !disabled && (opt.Active || menu.open || button.Pressed())
@@ -183,7 +222,7 @@ func styleIconButton(c *ui.Context, button ui.Element, icon *ui.SVG, opt IconBut
 		}
 		if !disabled {
 			switch opt.Tone {
-			case IconButtonPrimary:
+			case IconButtonPrimary, iconButtonCirclePrimary:
 				bg, fg = t.Colors.Accent, t.Colors.AccentText
 				if selected {
 					bg = bg.Mix(fg, .20)
@@ -201,9 +240,34 @@ func styleIconButton(c *ui.Context, button ui.Element, icon *ui.SVG, opt IconBut
 				bg = fg.Alpha(alpha)
 			}
 		}
-		p.Fill(r, bg, t.Metrics.Radius)
-		p.Icon(icon, ui.Rect{X: r.X + (r.W-glyph)/2, Y: r.Y + (r.H-glyph)/2, W: glyph, H: glyph}, fg)
+		iconBounds := ui.Rect{X: r.X + (r.W-glyph)/2, Y: r.Y + (r.H-glyph)/2, W: glyph, H: glyph}
+		radius := t.Metrics.Radius
+		if circle {
+			diameter := min(r.W, r.H)
+			radius = diameter / 2
+			r = ui.Rect{X: r.X + (r.W-diameter)/2, Y: r.Y + (r.H-diameter)/2, W: diameter, H: diameter}
+		}
+		p.Fill(r, bg, radius)
+		p.Icon(icon, iconBounds, fg)
+		if circle && !disabled && button.FocusVisible() {
+			const width = outsideFocusWidth
+			p.Stroke(ui.Rect{X: r.X - width, Y: r.Y - width, W: r.W + 2*width, H: r.H + 2*width}, t.Colors.BorderFocused, radius+width, width)
+		}
 	})
+
+	// 3. 按主题绘制其他图标按钮的焦点，并按配置挂载提示。
+	if !circle && (t.Style.FocusOutside || !t.isOne && t.Style.ButtonChrome != "") {
+		button.DrawOver(func(p *ui.Painter, r ui.Rect) {
+			if !button.FocusVisible() || button.IsDisabled() {
+				return
+			}
+			if opt.Tone == IconButtonPrimary && !t.Style.FocusOutside {
+				p.Stroke(r, t.Colors.AccentText, t.Metrics.Radius, 1)
+				return
+			}
+			paintFocusRing(p, r, &t, t.Metrics.Radius)
+		})
+	}
 	if opt.Tooltip != "" {
 		Tooltip(c, button, opt.Tooltip)
 	}

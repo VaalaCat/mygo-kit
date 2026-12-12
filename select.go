@@ -93,7 +93,7 @@ func Select(c *ui.Context, value *string, opt SelectOpt) ui.Element {
 		anchor := trigger.Bounds()
 		gap := t.Space(1)
 		maxHeight := min(selectMaxHeight, max(anchor.Y, windowHeight-anchor.Y-anchor.H)-2*gap)
-		StyleMenuPanel(c, panel).Disabled(opt.Disabled).MinWidth(selectMinWidth).MaxHeight(max(0, maxHeight)).Clip()
+		StylePopupPanel(c, panel).Disabled(opt.Disabled).MinWidth(selectMinWidth).MaxHeight(max(0, maxHeight)).Clip()
 		// 搜索框不向外层 DialogWith 报告提交。
 		if opt.Searchable {
 			placeholder := opt.SearchPlaceholder
@@ -102,7 +102,7 @@ func Select(c *ui.Context, value *string, opt SelectOpt) ui.Element {
 			}
 			search := ui.TextInputBase(c.Key("select-search"), query).Height(t.Metrics.ControlHeight)
 			inputStyle(&t, search, InputOpt{Placeholder: placeholder}, 0)
-			search.Label(placeholder).AutoFocus().Shrink(0)
+			search.Label(placeholder).AutoFocus().Shrink(0).Margin(0, 0, gap, 0)
 			submitted = search.Submitted()
 		}
 		ui.Scroll(c.Key("select-options")).Gap(0).Shrink(1).MinHeight(0).Children(func() {
@@ -234,10 +234,13 @@ func selectOptionText(c *ui.Context, option SelectOption, groupLabel string) {
 func StyleSelectTrigger(c *ui.Context, trigger ui.Element, open, bordered bool) {
 	t := GetTheme(c)
 	trigger.FocusRing(false).TextColor(t.Colors.Muted)
+	if t.Style.FocusOutside {
+		StyleControlFocus(c, trigger)
+	}
 	if bordered {
 		trigger.TextColor(t.Colors.Text)
 		border := t.Colors.Border
-		if !trigger.IsDisabled() && (open || trigger.FocusVisible()) {
+		if !trigger.IsDisabled() && (open || !t.Style.FocusOutside && trigger.FocusVisible()) {
 			border = t.Colors.BorderFocused
 		}
 		bg := t.Colors.Input
@@ -248,4 +251,7 @@ func StyleSelectTrigger(c *ui.Context, trigger ui.Element, open, bordered bool) 
 		return
 	}
 	trigger.Background(controlBackground(&t, controlState{Disabled: trigger.IsDisabled(), Selected: open || trigger.Pressed(), Hovered: trigger.Hovered() || trigger.FocusVisible()}))
+	if !t.isOne && t.Style.ButtonChrome != "" && !t.Style.FocusOutside {
+		StyleControlFocus(c, trigger)
+	}
 }

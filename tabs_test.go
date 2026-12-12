@@ -258,3 +258,73 @@ func TestTabPadding(t *testing.T) {
 		}
 	}
 }
+
+// TestTabStyleTrack 检查两套标签组件共用三种选中标记和轨道。
+func TestTabStyleTrack(t *testing.T) {
+	for _, style := range []TabStyle{"", TabStyleFlush, TabStyleUnderline, TabStylePill} {
+		for _, workbench := range []bool{false, true} {
+			name := string(style)
+			if name == "" {
+				name = "default"
+			}
+			if workbench {
+				name += "/workbench"
+			} else {
+				name += "/simple"
+			}
+			t.Run(name, func(t *testing.T) {
+				theme := OneLight()
+				theme.Style = Style{TabStyle: style, FocusOutside: style == TabStyleUnderline}
+				theme.Colors.TabActive = ui.Hex("#a1e7c7")
+				selected := 0
+				var first ui.Rect
+				tt := ui.NewTester(func(c *ui.Context) {
+					ApplyTheme(c, theme)
+					if !workbench {
+						Tabs(c, &selected, []string{"First long tab", "Second tab"})
+						return
+					}
+					TabStrip(c, func() ([]ui.Element, int) {
+						a, _, _ := Tab(c.Key("a"), TabOpt{Title: "First long tab", Selected: true})
+						b, _, _ := Tab(c.Key("b"), TabOpt{Title: "Second tab"})
+						a.Width(100)
+						b.Width(100)
+						first = a.Bounds()
+						return []ui.Element{a, b}, selected
+					}, nil)
+				}, 260, 100)
+				tt.Frame()
+				if !workbench {
+					first, _ = tt.Find("First long tab")
+				}
+				x, end := first.X+first.W/2, first.Y+first.H-1
+				check := func(px, py float32, want ui.Color) {
+					t.Helper()
+					if !pixelNear(tt, px, py, want, 0) {
+						t.Errorf("pixel (%v,%v)=%v, want %v", px, py, tt.Image().RGBAAt(int(px), int(py)), want)
+					}
+				}
+				check(first.X+first.W+4, end, theme.Colors.Border)
+				switch style {
+				case TabStyleUnderline:
+					check(x, end, theme.Colors.Border)
+					check(x, end-3, theme.Colors.Accent)
+					check(x, first.Y+4, theme.Colors.TabBar)
+					tt.Key(0, ui.KeyTab)
+					check(x, end, theme.Colors.Border)
+					check(x, end-1, theme.Colors.BorderFocused)
+					check(x, end-2, theme.Colors.BorderFocused)
+					check(x, end-3, theme.Colors.Accent)
+				case TabStylePill:
+					check(x, end, theme.Colors.Border)
+					check(x, end-1, theme.Colors.TabBar)
+					check(x, end-5, theme.Colors.TabActive)
+					check(first.X+4, end-4, theme.Colors.TabBar)
+				default:
+					check(x, end, theme.Colors.TabActive)
+					check(x, first.Y+4, theme.Colors.TabActive)
+				}
+			})
+		}
+	}
+}

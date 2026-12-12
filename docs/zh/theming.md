@@ -31,6 +31,10 @@ theme := kit.OneDark()
 theme.Colors.Accent = ui.Hex("#e5836b")
 ```
 
+## 内置样式和配色
+
+`kit.StylePresets()` 和 `kit.PalettePresets()` 返回设置界面可用的 ID 和名称。分别选择样式（`workbench`、`floating`、`sharp`）、配色（`one`、`neutral`、`crimson`、`stone`、`catppuccin`、`gruvbox`、`tokyo-night`）和明暗，再调用 `kit.BuildTheme(styleID, paletteID, dark)`。任一 ID 未知时返回 `false`。`workbench` 和 `one` 搭配时与 `OneLight()` / `OneDark()` 相同。
+
 ## 颜色
 
 `Theme.Colors` 按界面里的职责分字段，而不是按色相。组件只读这些字段，你画自己的界面时也应当用它们。

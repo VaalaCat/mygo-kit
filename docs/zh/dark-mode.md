@@ -5,7 +5,7 @@ description: 用 OneDark 做暗色，由应用自己切换，或跟随系统。
 
 # 暗色模式
 
-本库内置两份主题：`kit.OneLight()` 和 `kit.OneDark()`。明暗由应用决定，把哪一份交给 `ApplyTheme` 就是哪一份。
+默认工作台主题可用 `kit.OneLight()` 和 `kit.OneDark()`。其他样式和配色也各有明暗两种模式，可用 `kit.BuildTheme` 选择。由应用将选好的主题交给 `ApplyTheme`。
 
 <Preview page="Overview" :height="360">
 

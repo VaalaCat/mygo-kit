@@ -6,27 +6,57 @@ import (
 
 // paintTab 绘制标签的选中、按下和悬停底色。
 func paintTab(p *ui.Painter, r ui.Rect, t *Theme, selected bool, state controlState) {
-	// 1. 选中页使用正文底色，未选页叠加交互底色。
-	if selected {
-		p.Fill(r, t.Colors.TabActive, 0)
-		return
+	// 1. 绘制选中标记；未选标签只在交互时改变底色。
+	background, radius := tabVisualRect(r, t)
+	switch t.Style.TabStyle {
+	case TabStyleUnderline:
+		if selected {
+			const underlineHeight float32 = 2
+			p.Fill(ui.Rect{X: r.X + t.Space(1), Y: min(background.Y+background.H, r.Y+r.H-1) - underlineHeight, W: max(0, r.W-2*t.Space(1)), H: underlineHeight}, t.Colors.Accent, 0)
+			return
+		}
+	case TabStylePill:
+		if selected {
+			p.Fill(background, t.Colors.TabActive, radius)
+			p.Stroke(background, t.Colors.Accent, radius, 1)
+			return
+		}
+	default:
+		if selected {
+			p.Fill(r, t.Colors.TabActive, 0)
+			return
+		}
+		p.Fill(r, t.Colors.TabInactive, 0)
 	}
-	p.Fill(r, t.Colors.TabInactive, 0)
 	switch {
 	case state.Pressed:
-		p.Fill(r, t.Colors.ActiveOverlay, 0)
+		p.Fill(background, t.Colors.ActiveOverlay, radius)
 	case state.Hovered:
-		p.Fill(r, t.Colors.HoverOverlay, 0)
+		p.Fill(background, t.Colors.HoverOverlay, radius)
 	}
+}
+
+// tabVisualRect 返回标签底色和焦点轮廓所用的矩形及半径。
+func tabVisualRect(r ui.Rect, t *Theme) (ui.Rect, float32) {
+	// 1. 胶囊在点击区内留白；外焦点在轨道内有两点绘制空间。
+	var inset, radius, track float32
+	switch t.Style.TabStyle {
+	case TabStylePill:
+		inset, radius = t.Space(1), t.Metrics.Radius
+	case TabStyleUnderline:
+		if t.Style.FocusOutside {
+			inset, track = outsideFocusWidth, 1
+		}
+	}
+	return ui.Rect{X: r.X + inset, Y: r.Y + inset, W: max(0, r.W-2*inset), H: max(0, r.H-2*inset-track)}, radius
 }
 
 // tabsSelectionKey 标识页签条上一帧的选中序号。
 type tabsSelectionKey struct{}
 
 // Tabs 绘制连续页签条，方向键导航由 MyGo TabsBase 提供。
-// 焦点环由页签自己在边界内绘制（见 paintFocusRing），只在键盘聚焦时显示，并始终跟随选中的页签。
 func Tabs(c *ui.Context, selected *int, labels []string) ui.Element {
-	// 1. 选中项两侧用竖线分隔，取正文底色并断开底线，与下方内容连成一片。
+	// 1. 按主题绘制标签及轨道。
 	t := GetTheme(c)
 	parts := ui.TabsBase(c, selected, len(labels))
 	parts.List.Gap(0).Background(t.Colors.TabBar)
@@ -45,15 +75,16 @@ func Tabs(c *ui.Context, selected *int, labels []string) ui.Element {
 				paintTab(p, r, &t, active, controlState{Pressed: tab.Pressed(), Hovered: tab.Hovered()})
 			})
 			tab.DrawOver(func(p *ui.Painter, r ui.Rect) {
-				if tab.FocusVisible() {
-					paintFocusRing(p, r, &t, 0)
+				if tab.FocusVisible() && !tab.IsDisabled() {
+					outline, radius := tabVisualRect(r, &t)
+					paintFocusRing(p, outline, &t, radius)
 				}
 			})
 			tab.Children(func() { t.TextRole(ui.Text(c, label).SingleLine(), TextUI) })
 		}
 		ui.Spacer(c)
 	})
-	drawTabStripLines(c, parts.List, parts.List, ui.Element{}, tabs, *selected, t.Colors.Border, c.Direction() == ui.RightToLeft)
+	drawTabStripLines(c, &t, parts.List, parts.List, ui.Element{}, tabs, *selected)
 	// 2. 选中项被点击、方向键以外的方式改变时，停在旧页签上的焦点跟到选中的页签，环不会留在原处。
 	previous := ui.Local(parts.List, tabsSelectionKey{}, func() int { return *selected })
 	if *previous != *selected && *selected < len(tabs) {
@@ -102,12 +133,20 @@ func TabStrip(c *ui.Context, tabs func() ([]ui.Element, int), actions func()) (t
 			actionGroup = ui.Row(c).Height(t.Metrics.TabBarHeight).Shrink(0).Padding(0, t.Metrics.TabActionInset).Gap(t.Space(1)).AlignItems(ui.Center).Children(IconButtonGroup(c, IconButtonTabAction, actions))
 		}
 	})
-	drawTabStripLines(c, bar, strip, actionGroup, elements, selected, t.Colors.Border, c.Direction() == ui.RightToLeft)
+	drawTabStripLines(c, &t, bar, strip, actionGroup, elements, selected)
 	return tail
 }
 
 // drawTabStripLines 在选中项的可见区间断开底线，画出栏内真实的标签边缘及操作区接缝。
-func drawTabStripLines(c *ui.Context, bar, viewport, actions ui.Element, tabs []ui.Element, selected int, color ui.Color, rtl bool) {
+func drawTabStripLines(c *ui.Context, t *Theme, bar, viewport, actions ui.Element, tabs []ui.Element, selected int) {
+	// 1. 下划线和胶囊只画连续底线。
+	if t.Style.TabStyle == TabStyleUnderline || t.Style.TabStyle == TabStylePill {
+		stylePanelTopBar(c, bar, ui.Element{}, ui.Element{}, nil)
+		return
+	}
+	// 2. 连通样式在轨道上保留选中页开口和各标签接缝。
+	color := t.Colors.Border
+	rtl := c.Direction() == ui.RightToLeft
 	var active ui.Element
 	if selected >= 0 && selected < len(tabs) {
 		active = tabs[selected]
@@ -172,8 +211,8 @@ type TabOpt struct {
 const tabMaxWidth float32 = 192
 const dirtyDotSize float32 = 6
 
-// Tab 绘制 Zed 风格的标签，返回整行命中元素，以及本帧是否点了标题或关闭按钮。
-// 选中时用正文底色，关闭按钮在悬停或选中时出现。
+// Tab 绘制主题风格的标签，返回整行命中元素，以及本帧是否点了标题或关闭按钮。
+// 关闭按钮在悬停或选中时出现。
 func Tab(c *ui.Context, opt TabOpt) (element ui.Element, clicked, closed bool) {
 	// 1. 标签按选中状态画底色；新选中的标签（包括刚打开的）滚进所在的标签条。
 	t := GetTheme(c)
@@ -191,8 +230,9 @@ func Tab(c *ui.Context, opt TabOpt) (element ui.Element, clicked, closed bool) {
 		paintTab(p, r, &t, opt.Selected, controlState{Hovered: row.Hovered(), Pressed: label.Pressed()})
 	})
 	row.DrawOver(func(p *ui.Painter, r ui.Rect) {
-		if label.FocusVisible() {
-			paintFocusRing(p, r, &t, 0)
+		if label.FocusVisible() && !label.IsDisabled() {
+			outline, radius := tabVisualRect(r, &t)
+			paintFocusRing(p, outline, &t, radius)
 		}
 	})
 	// 2. 图标和标题是一个按钮，关闭按钮是它旁边的独立按钮。

@@ -54,6 +54,7 @@ const (
 	workspaceDefaultRightSize    = 360
 	workspaceDefaultBottomSize   = 240
 	workspaceNarrowWidth         = 900
+	workspaceIslandGap           = 8
 )
 
 // Workspace 绘制顶栏、侧栏、中间区、右 Dock、下 Dock 和状态栏；拖动分隔线后把新尺寸写回 state。
@@ -77,41 +78,67 @@ func Workspace(c *ui.Context, state *WorkspaceState, opt WorkspaceOpt) ui.Elemen
 	}
 	rightPanel := getActivePanel(&state.Right, opt.RightPanels)
 	bottomPanel := getActivePanel(&state.Bottom, opt.BottomPanels)
-	// 2. 分隔线不占布局空间；用窗口尺寸换算各 Split 第一块的尺寸。
-	bodyWidth := width
+	// 2. 计算画布外距、底栏和两侧分割槽占用的空间。
+	island := t.Style.WorkspaceStyle == WorkspaceStyleIsland
+	showStatus := t.Style.ChromeStyle != ChromeStyleMinimal
+	var gap float32
+	background := t.Colors.Editor
+	if island {
+		gap = workspaceIslandGap
+		background = t.Colors.Background
+	}
+	bodyWidth, bodyHeight := width-2*gap, height-2*gap
 	showSidebar := opt.Sidebar != nil && state.SidebarOpen && !narrow
 	if showSidebar {
-		bodyWidth -= state.SidebarWidth
+		sidebarWidth := state.SidebarWidth
+		if island {
+			limit := bodyWidth - gap
+			sidebarWidth = min(max(sidebarWidth, defaultSplitMinimum), limit-defaultSplitMinimum)
+		}
+		bodyWidth -= sidebarWidth + gap
 	}
-	bodyHeight := height - t.Metrics.StatusHeight
+	if showStatus {
+		bodyHeight -= t.Metrics.StatusHeight
+	}
 	if opt.TitleBar != nil {
 		bodyHeight -= max(c.TitleBar().Height, t.Metrics.HeaderHeight)
 	}
-	root := ui.Column(c).Fill().Gap(0).Background(t.Colors.Editor)
+	root := ui.Column(c).Fill().Gap(0).Background(background)
 	root.Children(func() {
 		if opt.TitleBar != nil {
 			TitleBar(c, opt.TitleBar)
-			Divider(c, DividerHorizontal)
+			if !island {
+				Divider(c, DividerHorizontal)
+			}
 		}
 		// 3. 主体左侧是侧栏，右侧自上而下是「中间区 + 右 Dock」和下 Dock。
-		body := ui.Column(c).Grow(1).Shrink(1).Gap(0)
+		body := ui.Column(c).Grow(1).Shrink(1).Gap(0).Padding(gap)
 		if h := body.LayoutBounds().H; h > 0 {
-			bodyHeight = h
+			bodyHeight = h - 2*gap
 		}
 		main := func() {
-			workspaceMain(c, state, opt.Center, rightPanel, !narrow, bodyWidth, bodyHeight, bottomPanel)
+			workspaceMain(c, t, state, opt.Center, rightPanel, !narrow, bodyWidth, bodyHeight, gap, bottomPanel)
 		}
 		body.Children(func() {
 			if !showSidebar {
 				main()
 				return
 			}
-			Split(c.Key("workspace-sidebar-split"), &state.SidebarWidth, func() {
-				ui.Column(c).Fill().Background(t.Colors.Panel).Children(opt.Sidebar)
-			}, main).Grow(1)
+			split, _ := splitPanels(c.Key("workspace-sidebar-split"), &state.SidebarWidth, SplitRow, false, defaultSplitMinimum, gap, func() {
+				sidebar := ui.Column(c).Fill().Background(t.Colors.Panel)
+				if island {
+					sidebar.Padding(0, t.Space(1)).Background(t.Colors.Background).Clip()
+				}
+				sidebar.Children(opt.Sidebar)
+			}, main)
+			split.Grow(1)
 		})
-		Divider(c, DividerHorizontal)
-		workspaceStatusBar(c, state, opt)
+		if showStatus {
+			if !island {
+				Divider(c, DividerHorizontal)
+			}
+			workspaceStatusBar(c, state, opt)
+		}
 	})
 	// 4. 窄窗口里侧栏和右 Dock 是临时抽屉，开关不写回 state，变宽后恢复原布局；抽屉从顶栏下缘开始，没有顶栏时铺满窗口。
 	if narrow {
@@ -121,11 +148,15 @@ func Workspace(c *ui.Context, state *WorkspaceState, opt WorkspaceOpt) ui.Elemen
 		}
 		if opt.Sidebar != nil {
 			sheetBelow(c.Key("workspace-sidebar-sheet"), &state.sidebarDrawerOpen, SheetLeft, state.SidebarWidth, drawerTop, func() {
-				ui.Column(c).Fill().Children(opt.Sidebar)
+				sidebar := ui.Column(c).Fill()
+				if island {
+					sidebar.Padding(0, t.Space(3)).Background(t.Colors.Background)
+				}
+				sidebar.Children(opt.Sidebar)
 			})
 		}
 		if panel := getDrawerPanel(state.Right.ActivePanel, opt.RightPanels); panel != nil {
-			sheetBelow(c.Key("workspace-right-sheet"), &state.rightDrawerOpen, SheetRight, state.Right.Size, drawerTop, func() { dockView(c, &state.rightDrawerOpen, *panel, IconPanelRightClose) })
+			sheetBelow(c.Key("workspace-right-sheet"), &state.rightDrawerOpen, SheetRight, state.Right.Size, drawerTop, func() { dockView(c, &state.rightDrawerOpen, *panel, IconPanelRightClose, false) })
 		}
 	}
 	return root
@@ -205,19 +236,27 @@ func (s *WorkspaceState) isDrawer(dock *DockState) bool {
 }
 
 // workspaceMain 绘制中间区、右 Dock 和下 Dock，并把拖动结果写回对应尺寸。
-func workspaceMain(c *ui.Context, state *WorkspaceState, center func(), rightPanel *Panel, rightAsSplit bool, bodyWidth, bodyHeight float32, bottomPanel *Panel) {
+func workspaceMain(c *ui.Context, t Theme, state *WorkspaceState, center func(), rightPanel *Panel, rightAsSplit bool, bodyWidth, bodyHeight, gap float32, bottomPanel *Panel) {
 	// 1. 上半部分：中间区，宽窗口里右侧并排右 Dock。
 	top := func() {
-		centerView := func() { ui.Column(c).Fill().Background(GetTheme(c).Colors.Editor).Children(center) }
+		centerView := func() {
+			canvas := ui.Column(c).Fill().Background(t.Colors.Editor)
+			if gap > 0 {
+				styleWorkspaceIsland(canvas, t)
+			}
+			canvas.Children(center)
+		}
 		if rightPanel == nil || !rightAsSplit {
 			centerView()
 			return
 		}
-		first := bodyWidth - state.Right.Size
-		split, changed := splitPanels(c.Key("workspace-right-split"), &first, SplitRow, false, defaultSplitMinimum, centerView, func() { dockView(c, &state.Right.Open, *rightPanel, IconPanelRightClose) })
+		first := bodyWidth - gap - state.Right.Size
+		split, changed := splitPanels(c.Key("workspace-right-split"), &first, SplitRow, false, defaultSplitMinimum, gap, centerView, func() {
+			dockView(c, &state.Right.Open, *rightPanel, IconPanelRightClose, gap > 0)
+		})
 		split.Grow(1)
 		if changed {
-			state.Right.Size = bodyWidth - first
+			state.Right.Size = bodyWidth - gap - first
 		}
 	}
 	if bottomPanel == nil {
@@ -225,18 +264,39 @@ func workspaceMain(c *ui.Context, state *WorkspaceState, center func(), rightPan
 		return
 	}
 	// 2. 下 Dock 横跨中间区和右 Dock，用竖向分隔线调整高度。
-	first := bodyHeight - state.Bottom.Size
-	_, changed := splitPanels(c.Key("workspace-bottom-split"), &first, SplitColumn, false, defaultSplitMinimum, top, func() { dockView(c, &state.Bottom.Open, *bottomPanel, IconPanelBottomClose) })
+	first := bodyHeight - gap - state.Bottom.Size
+	_, changed := splitPanels(c.Key("workspace-bottom-split"), &first, SplitColumn, false, defaultSplitMinimum, gap, top, func() {
+		dockView(c, &state.Bottom.Open, *bottomPanel, IconPanelBottomClose, gap > 0)
+	})
 	if changed {
-		state.Bottom.Size = bodyHeight - first
+		state.Bottom.Size = bodyHeight - gap - first
 	}
 }
 
+// styleWorkspaceIsland 为浮动面板绘制阴影、裁切内容，再叠加圆角细边。
+func styleWorkspaceIsland(view ui.Element, t Theme) {
+	// 1. 在卡片外绘制阴影，暗色主题加深阴影。
+	radius := t.Metrics.RadiusLarge
+	alpha := float32(0.10)
+	if t.Dark {
+		alpha = 0.22
+	}
+	view.Radius(radius).Shadow(0, 2, 4, 0, ui.RGBA(0, 0, 0, alpha))
+	// 2. 裁切内容，并在面板内绘制 1pt 描边。
+	view.Clip().DrawOver(func(p *ui.Painter, r ui.Rect) {
+		p.Stroke(r, t.Colors.BorderVariant, radius, 1)
+	})
+}
+
 // dockView 绘制 Dock 顶部的面板标题栏和面板内容；关闭按钮图标取 panel.CloseIcon，为空时用 dockCloseIcon（跟随 Dock 所在边）。
-func dockView(c *ui.Context, open *bool, panel Panel, dockCloseIcon *ui.SVG) {
+func dockView(c *ui.Context, open *bool, panel Panel, dockCloseIcon *ui.SVG, island bool) {
 	// 1. 标题栏与侧栏、中间区的标题栏同高同字号，底线连成一条；面板自带标题栏内容时替换标题文字。
 	t := GetTheme(c)
-	ui.Column(c).Fill().Gap(0).Background(t.Colors.Panel).Children(func() {
+	dock := ui.Column(c).Fill().Gap(0).Background(t.Colors.Panel)
+	if island {
+		styleWorkspaceIsland(dock, t)
+	}
+	dock.Children(func() {
 		closeIcon := dockCloseIcon
 		if panel.CloseIcon != nil {
 			closeIcon = panel.CloseIcon
@@ -266,8 +326,12 @@ func dockView(c *ui.Context, open *bool, panel Panel, dockCloseIcon *ui.SVG) {
 		}
 		// 2. 内容占满剩余空间并裁切。
 		body := ui.Column(c).Grow(1).Shrink(1).Gap(0).Clip()
-		if panel.Header != nil {
-			body.Background(t.Colors.TabActive)
+		if panel.Header != nil && !island {
+			surface := t.Colors.TabActive
+			if t.Style.TabStyle == TabStyleUnderline || t.Style.TabStyle == TabStylePill {
+				surface = t.Colors.Editor
+			}
+			body.Background(surface)
 		}
 		body.Children(panel.Content)
 	})

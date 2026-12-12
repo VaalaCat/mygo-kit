@@ -167,6 +167,8 @@ func DialogWith(c *ui.Context, open *bool, opt DialogOpt, body func()) (confirme
 
 // dialogFrame 设置对话框遮罩和面板的统一外观。
 func dialogFrame(back, panel ui.Element, t *Theme, title string) {
+	// 1. 绘制遮罩与带阴影的对话框面板。
 	back.Background(ui.RGBA(0, 0, 0, 0.35))
 	panel.Width(dialogWidth).MaxWidthPercent(90).MaxHeightPercent(85).Radius(t.Metrics.RadiusLarge).Clip().Background(t.Colors.Elevated).Border(1, t.Colors.Border).Label(title).Gap(0)
+	applyPanelShadow(panel, t.Style.DialogShadow)
 }

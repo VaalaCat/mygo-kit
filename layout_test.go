@@ -523,3 +523,41 @@ func TestSplitTabBarJunctions(t *testing.T) {
 		}
 	}
 }
+
+// TestMenuPanelShadow 比较同一面板样式在静态布局与浮层中的实际阴影。
+func TestMenuPanelShadow(t *testing.T) {
+	for _, tc := range []struct {
+		style, palette    string
+		popup, wantShadow bool
+	}{
+		{"workbench", "one", true, false},
+		{"sharp", "stone", true, false},
+		{"floating", "crimson", true, true},
+		{"floating", "crimson", false, false},
+	} {
+		t.Run(fmt.Sprintf("%s/popup=%v", tc.palette, tc.popup), func(t *testing.T) {
+			theme, _ := BuildTheme(tc.style, tc.palette, false)
+			open := true
+			tt := ui.NewTester(func(c *ui.Context) {
+				ApplyTheme(c, theme)
+				ui.Column(c).Fill().Background(ui.Hex("#ffffff")).Padding(48).AlignItems(ui.Start).Children(func() {
+					if tc.popup {
+						anchor := Button(c, "Anchor")
+						Popover(c, anchor, &open, func() { ui.Box(c).Size(120, 32) }).Label("Panel")
+					} else {
+						StyleMenuPanel(c, ui.Column(c)).Label("Panel").Children(func() { ui.Box(c).Size(120, 32) })
+					}
+				})
+			}, 360, 240)
+			panel, shown := tt.Find("Panel")
+			if !shown || panel.H <= 32 {
+				t.Fatalf("missing panel: %v", panel)
+			}
+			pixels := tt.Image()
+			x, y := int(panel.X+panel.W/2), int(panel.Y+panel.H)+2
+			if shaded := pixels.RGBAAt(x, y) != pixels.RGBAAt(10, y); shaded != tc.wantShadow {
+				t.Fatalf("shadow=%v want %v; sample=%v background=%v", shaded, tc.wantShadow, pixels.RGBAAt(x, y), pixels.RGBAAt(10, y))
+			}
+		})
+	}
+}

@@ -123,7 +123,7 @@ func ActivityCard(c *ui.Context, open *bool, opt ActivityCardOpt, actions func()
 			if opt.Group {
 				gap, indent = t.Space(2), t.Space(2)-1
 			}
-			disclosureBody(c, lead, open, [4]float32{gap, 0, gap, t.Space(2)}, func() {
+			disclosureBody(c, *open, [4]float32{gap, 0, gap, t.Space(2)}, func() {
 				ui.Row(c).Gap(0).Children(func() {
 					ContentDivider(c, DividerVertical)
 					t.TextRole(ui.Column(c).Grow(1).MinWidth(0).Gap(gap).PaddingStart(indent), TextUI).Children(detail)

@@ -49,6 +49,7 @@ func CommandPalette(c *ui.Context, open *bool, commands []Command) string {
 	ui.DialogBase(c, open, func(back, panel ui.Element) {
 		back.Background(ui.RGBA(0, 0, 0, 0.35)).Justify(ui.Start).Padding(commandPaletteTop, 0, 0, 0)
 		panel.Width(commandPaletteWidth).MaxWidthPercent(90).Radius(t.Metrics.RadiusLarge).Clip().Background(t.Colors.Elevated).Border(1, t.Colors.Border).Gap(0).Label(text(c, "commandSearch"))
+		applyPanelShadow(panel, t.Style.DialogShadow)
 		// 2. 上一次 Enter 已选定命令时，本帧返回它并关闭面板。
 		state := ui.Local(panel, commandPaletteKey{}, func() commandPalette { return commandPalette{} })
 		if state.chosenID != "" {
@@ -91,21 +92,19 @@ func CommandPalette(c *ui.Context, open *bool, commands []Command) string {
 		})
 		// 4. 命令按组显示，禁用项不可选，键盘移动的高亮行滚入视野。
 		ContentDivider(c, DividerHorizontal)
-		ui.Scroll(c).MaxHeight(commandPaletteListHeight).Shrink(1).Children(func() {
-			ui.Column(c).Padding(t.Space(1)).Gap(0).Children(func() {
-				if len(groups) == 0 {
-					t.TextRole(ui.Text(c, text(c, "noResults")), TextUI).Padding(t.Space(2)).TextColor(t.Colors.Muted)
-					return
+		ui.Scroll(c).MaxHeight(commandPaletteListHeight).Shrink(1).Margin(t.Space(1)).Gap(0).Children(func() {
+			if len(groups) == 0 {
+				t.TextRole(ui.Text(c, text(c, "noResults")), TextUI).Padding(t.Space(2)).TextColor(t.Colors.Muted)
+				return
+			}
+			for _, group := range groups {
+				if group.name != "" {
+					t.TextRole(ui.Text(c, group.name), TextCaption).TextColor(t.Colors.Muted).Padding(t.Space(2), t.Space(2), t.Space(1), t.Space(2))
 				}
-				for _, group := range groups {
-					if group.name != "" {
-						t.TextRole(ui.Text(c, group.name), TextCaption).TextColor(t.Colors.Muted).Padding(t.Space(2), t.Space(2), t.Space(1), t.Space(2))
-					}
-					for _, command := range group.commands {
-						commandRow(c, state, command, selectable, hasIcons)
-					}
+				for _, command := range group.commands {
+					commandRow(c, state, command, selectable, hasIcons)
 				}
-			})
+			}
 		})
 		state.revealHighlighted = false
 	})
@@ -128,9 +127,13 @@ func commandRow(c *ui.Context, state *commandPalette, command Command, selectabl
 		state.hoveredID, state.highlighted = command.ID, index
 	}
 	highlighted := index >= 0 && index == state.highlighted
-	row.Background(controlBackground(&t, controlState{Disabled: command.Disabled, Pressed: row.Pressed(), Hovered: highlighted}))
+	if t.isOne {
+		row.Background(controlBackground(&t, controlState{Disabled: command.Disabled, Pressed: row.Pressed(), Hovered: highlighted}))
+	} else {
+		row.Draw(func(p *ui.Painter, r ui.Rect) { paintPopupChoice(p, r, &t, row, highlighted) })
+	}
 	row.FocusRing(false).DrawOver(func(p *ui.Painter, r ui.Rect) {
-		if row.FocusVisible() {
+		if row.FocusVisible() && !row.IsDisabled() {
 			paintFocusRing(p, r, &t, t.Metrics.Radius)
 		}
 	})

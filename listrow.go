@@ -112,7 +112,7 @@ func listRow(c *ui.Context, opt ListRowOpt, panel bool) ui.Element {
 	return row
 }
 
-// StyleSelectableRow 给侧栏行绘制选中底色和焦点边线；弹层行只用底色表示当前高亮。
+// StyleSelectableRow 给侧栏行绘制选中底色和焦点边线，弹层行使用弹层高亮样式。
 func StyleSelectableRow(c *ui.Context, row ui.Element, selected bool) {
 	t := GetTheme(c)
 	styleSelectableRow(c, row, selected, t.Space(1), t.Metrics.Radius)
@@ -138,16 +138,21 @@ func styleSelectableRow(c *ui.Context, row ui.Element, selected bool, inset, rad
 			choices.focused = index
 		}
 		row.Draw(func(p *ui.Painter, r ui.Rect) {
-			bg := popupChoiceBackground(&t, row, choices.highlighted == index)
-			p.Fill(r, bg, t.Metrics.Radius)
+			paintPopupChoice(p, r, &t, row, choices.highlighted == index)
 		})
 		return
 	}
-	styleSurfaceInteraction(t, row, selected, inset, radius)
+	styleSurfaceInteraction(t, row, selected, inset, radius, true)
 }
 
-// styleSurfaceInteraction 在所在表面上叠加悬停、按下底色，键盘焦点画在点击区内部。
-func styleSurfaceInteraction(t Theme, row ui.Element, selected bool, inset, radius float32) {
+// styleSurfaceInteraction 在所在表面上叠加悬停、按下底色，按主题绘制键盘焦点。
+func styleSurfaceInteraction(t Theme, row ui.Element, selected bool, inset, radius float32, keepFocusInHitArea bool) {
+	paintRect := func(r ui.Rect) ui.Rect {
+		if keepFocusInHitArea {
+			return surfaceRowRect(r, &t, inset)
+		}
+		return insetRowRect(r, inset)
+	}
 	row.Draw(func(p *ui.Painter, r ui.Rect) {
 		if row.IsDisabled() {
 			return
@@ -161,10 +166,10 @@ func styleSurfaceInteraction(t Theme, row ui.Element, selected bool, inset, radi
 		case row.Hovered():
 			bg = t.Colors.HoverOverlay
 		}
-		p.Fill(insetRowRect(r, inset), bg, radius)
+		p.Fill(paintRect(r), bg, radius)
 	}).DrawOver(func(p *ui.Painter, r ui.Rect) {
 		if row.FocusVisible() && !row.IsDisabled() {
-			paintFocusRing(p, insetRowRect(r, inset), &t, radius)
+			paintFocusRing(p, paintRect(r), &t, radius)
 		}
 	})
 }
@@ -225,21 +230,39 @@ func stylePopupRow(t *Theme, row ui.Element, twoLines bool) ui.Element {
 	return row.Height(t.Space(6))
 }
 
-// StyleSelectOption 绘制弹层选项：方向键和指针共用一个底色，当前值用行尾对勾标记。
+// StyleSelectOption 绘制弹层选项：方向键和指针共用高亮，当前值用行尾对勾标记。
 func StyleSelectOption(c *ui.Context, row ui.Element, selected bool, content func()) {
 	t := GetTheme(c)
 	inset := t.Space(1)
 	stylePopupRow(&t, row, false).Checked(selected).FocusRing(false).Gap(inset).Draw(func(p *ui.Painter, r ui.Rect) {
-		p.Fill(r, popupChoiceBackground(&t, row, row.Highlighted()), t.Metrics.Radius)
+		paintPopupChoice(p, r, &t, row, row.Highlighted())
 	}).Children(func() {
 		ui.Row(c).Grow(1).Shrink(1).MinWidth(0).AlignItems(ui.Center).Gap(t.Space(2)).Justify(ui.SpaceBetween).Children(content)
 		popupChoiceCheck(c, &t, selected)
 	})
 }
 
-// popupChoiceBackground 为弹层当前高亮项取选中底色。
-func popupChoiceBackground(t *Theme, row ui.Element, highlighted bool) ui.Color {
-	return controlBackground(t, controlState{Disabled: row.IsDisabled(), Pressed: row.Pressed(), Selected: highlighted})
+// paintPopupChoice 绘制弹层行的底色和当前项标记。
+func paintPopupChoice(p *ui.Painter, r ui.Rect, t *Theme, row ui.Element, highlighted bool) {
+	// 1. One 沿用原底色；其余主题在弹层底色上叠加交互色。
+	if t.isOne {
+		bg := controlBackground(t, controlState{Disabled: row.IsDisabled(), Pressed: row.Pressed(), Selected: highlighted})
+		p.Fill(r, bg, t.Metrics.Radius)
+		return
+	}
+	if row.IsDisabled() {
+		return
+	}
+	if row.Pressed() {
+		p.Fill(r, t.Colors.ActiveOverlay.Over(t.Colors.Elevated), t.Metrics.Radius)
+	} else if highlighted {
+		p.Fill(r, t.Colors.AccentSubtle.Over(t.Colors.Elevated), t.Metrics.Radius)
+	}
+
+	// 2. 沿行左缘画 2pt 强调色标记，上下各留 4pt。
+	if highlighted {
+		p.Fill(ui.Rect{X: r.X + 1, Y: r.Y + 4, W: 2, H: r.H - 8}, t.Colors.Accent, 1)
+	}
 }
 
 // popupChoiceCheck 在选项右缘保留等宽的对勾位置。
@@ -249,6 +272,17 @@ func popupChoiceCheck(c *ui.Context, t *Theme, selected bool) {
 	} else {
 		ui.Box(c).Size(IconSizeDefault, IconSizeDefault).Shrink(0)
 	}
+}
+
+// surfaceRowRect 返回行底色的矩形；外焦点保留在滚动视口可见的命中区内。
+func surfaceRowRect(r ui.Rect, t *Theme, inset float32) ui.Rect {
+	// 1. 外环在底色四周使用命中区留白。
+	if t.Style.FocusOutside {
+		inset = max(inset, outsideFocusWidth)
+		r.Y += outsideFocusWidth
+		r.H = max(0, r.H-2*outsideFocusWidth)
+	}
+	return insetRowRect(r, inset)
 }
 
 func insetRowRect(r ui.Rect, inset float32) ui.Rect {
@@ -287,7 +321,7 @@ func ProjectTreeList(c *ui.Context, rows func()) ui.Element {
 	return scroll
 }
 
-// ProjectTreeRow 绘制整宽直角的文件行，背景不随层级缩进。
+// ProjectTreeRow 绘制整宽的文件行，背景不随层级缩进。
 func ProjectTreeRow(c *ui.Context, opt ProjectTreeRowOpt) ui.Element {
 	t := GetTheme(c)
 	const inset float32 = 6
@@ -295,7 +329,7 @@ func ProjectTreeRow(c *ui.Context, opt ProjectTreeRowOpt) ui.Element {
 	if opt.Status != "" {
 		right += t.Space(3)
 	}
-	row := ui.ButtonBase(c).Label(opt.Title).Checked(opt.Selected).Cursor(ui.CursorPointer).FocusRing(false).Radius(0).AlignSelf(ui.Stretch).Height(t.Space(6)).Shrink(0).AlignItems(ui.Center).Justify(ui.Start).Gap(inset).Padding(0, right, 0, inset+t.Space(5)*float32(opt.Depth))
+	row := ui.ButtonBase(c).Label(opt.Title).AlignSelf(ui.Stretch).Height(t.Space(6)).Shrink(0).AlignItems(ui.Center).Justify(ui.Start).Gap(inset).Padding(0, right, 0, inset+t.Space(5)*float32(opt.Depth))
 	width, _ := c.MeasureText(0, ui.Span{Text: opt.Title, Font: t.Typography.Font, Size: t.Typography.BodySize})
 	width += right + inset + t.Space(5)*float32(opt.Depth)
 	if opt.Icon != nil {
@@ -306,22 +340,7 @@ func ProjectTreeRow(c *ui.Context, opt ProjectTreeRowOpt) ui.Element {
 		width += w + inset
 	}
 	row.MinWidth(width)
-	row.Draw(func(p *ui.Painter, r ui.Rect) {
-		switch {
-		case opt.Selected && opt.PanelFocused:
-			p.Fill(r, t.Colors.Selected, 0)
-		case opt.Selected:
-			p.Fill(r, t.Colors.Selected.Alpha(.55), 0)
-		case row.Hovered():
-			p.Fill(r, t.Colors.Hover, 0)
-		}
-	}).DrawOver(func(p *ui.Painter, r ui.Rect) {
-		if row.FocusVisible() {
-			paintFocusRing(p, r, &t, 0)
-		} else if opt.Selected && opt.PanelFocused {
-			p.Stroke(r, t.Colors.BorderSelected, 0, 1)
-		}
-	})
+	StyleProjectTreeRow(c, row, opt.Selected, opt.PanelFocused)
 	row.Children(func() {
 		if opt.Icon != nil {
 			ui.Icon(c, opt.Icon).Size(IconSizeLarge, IconSizeLarge).Shrink(0).TextColor(t.Colors.Muted)
@@ -341,4 +360,29 @@ func ProjectTreeRow(c *ui.Context, opt ProjectTreeRowOpt) ui.Element {
 		}
 	})
 	return row
+}
+
+// StyleProjectTreeRow 设置文件层级行和改动行的选中底色、悬停和焦点。
+func StyleProjectTreeRow(c *ui.Context, row ui.Element, selected, panelFocused bool) {
+	// 1. 在行的命中区内绘制底色，并为外焦点留出空间。
+	t := GetTheme(c)
+	radius := t.Metrics.PanelListRadius
+	row.Checked(selected).Cursor(ui.CursorPointer).FocusRing(false).Radius(radius)
+	row.Draw(func(p *ui.Painter, r ui.Rect) {
+		r = surfaceRowRect(r, &t, 0)
+		switch {
+		case selected && panelFocused:
+			p.Fill(r, t.Colors.Selected, radius)
+		case selected:
+			p.Fill(r, t.Colors.Selected.Alpha(.55), radius)
+		case row.Hovered():
+			p.Fill(r, t.Colors.Hover, radius)
+		}
+	}).DrawOver(func(p *ui.Painter, r ui.Rect) {
+		if row.FocusVisible() && !row.IsDisabled() {
+			paintFocusRing(p, surfaceRowRect(r, &t, 0), &t, radius)
+		} else if selected && panelFocused {
+			p.Stroke(surfaceRowRect(r, &t, 0), t.Colors.BorderSelected, radius, 1)
+		}
+	})
 }

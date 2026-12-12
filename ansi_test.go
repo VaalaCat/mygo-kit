@@ -141,3 +141,35 @@ func TestANSISharedSelection(t *testing.T) {
 		t.Fatalf("selection=%q", tt.Clipboard())
 	}
 }
+
+// TestANSIOutputThemeSwitch 检查主题变化时相同输出重新解析和绘制颜色。
+func TestANSIOutputThemeSwitch(t *testing.T) {
+	state := ui.ListState{}
+	theme := OneLight()
+	const output = "\x1b[48;5;10mbuild\x1b[0m"
+	tt := ui.NewTester(func(c *ui.Context) {
+		ApplyTheme(c, theme)
+		ANSIOutput(c, output, &state, ANSIOutputOpt{}).Fill()
+	}, 160, 120)
+	for _, tc := range []struct {
+		id, palette string
+		dark        bool
+	}{{"floating", "crimson", false}, {"floating", "catppuccin", true}} {
+		theme, _ = BuildTheme(tc.id, tc.palette, tc.dark)
+		tt.Frame()
+		matches := 0
+		img := tt.Image()
+		want := theme.Colors.ANSI[10]
+		for y := 24; y < 100; y++ {
+			for x := 2; x < 50; x++ {
+				got := img.RGBAAt(x, y)
+				if got.R == want.R && got.G == want.G && got.B == want.B && got.A == want.A {
+					matches++
+				}
+			}
+		}
+		if matches < 20 {
+			t.Errorf("%s: ANSI background color %v appeared in only %d pixels", tc.id, want, matches)
+		}
+	}
+}

@@ -263,15 +263,35 @@ type popoverNavigation struct {
 	usePointer       bool
 }
 
-// MenuPadding 返回菜单面板四周的内边距。
+// MenuPadding 返回直角菜单从边框外沿到内容的默认距离。
 func (t Theme) MenuPadding() float32 { return t.Space(1) }
 
-// StyleMenuPanel 为菜单或选择列表的浮层设置 4 点内边距和无行间距的容器。
+// StyleMenuPanel 设置菜单面板的同心内缩、圆角、底色与边框，不添加阴影。
 func StyleMenuPanel(c *ui.Context, panel ui.Element) ui.Element {
+	// 1. 圆角菜单按内外半径差内缩，直角菜单使用默认内缩。
 	t := GetTheme(c)
+	const borderWidth float32 = 1
 	inset := t.MenuPadding()
-	return panel.Column().Gap(0).Padding(inset).Margin(inset, 0, 0, 0).
-		Radius(t.Metrics.RadiusLarge).Background(t.Colors.Elevated).Border(1, t.Colors.Border)
+	if t.Metrics.RadiusLarge > 0 {
+		inset = t.Metrics.RadiusLarge - t.Metrics.Radius
+	}
+	return panel.Column().Gap(0).Padding(max(0, inset-borderWidth)).Margin(t.Space(1), 0, 0, 0).
+		Radius(t.Metrics.RadiusLarge).Background(t.Colors.Elevated).Border(borderWidth, t.Colors.Border)
+}
+
+// StylePopupPanel 设置菜单浮层的面板样式与主题阴影。
+func StylePopupPanel(c *ui.Context, panel ui.Element) ui.Element {
+	// 1. 给真实浮层应用菜单面板样式和阴影。
+	applyPanelShadow(StyleMenuPanel(c, panel), GetTheme(c).Style.PopupShadow)
+	return panel
+}
+
+// applyPanelShadow 在面板上绘制主题指定的非透明阴影。
+func applyPanelShadow(panel ui.Element, shadow Shadow) {
+	// 1. 只追加需要绘制的阴影。
+	if shadow.Color.A > 0 {
+		panel.Shadow(shadow.X, shadow.Y, shadow.Blur, shadow.Spread, shadow.Color)
+	}
 }
 
 // MenuSeparator 绘制菜单内的分组线，上下各留 4 点。
@@ -283,7 +303,7 @@ func MenuSeparator(c *ui.Context) ui.Element {
 func Popover(c *ui.Context, anchor ui.Element, open *bool, content func()) ui.Element {
 	// 1. 仅为现有浮层添加外观。
 	return ui.PopoverBase(c, anchor, open, func(panel ui.Element) {
-		StyleMenuPanel(c, panel)
+		StylePopupPanel(c, panel)
 		choices := &popoverChoices{focused: -1, hovered: -1, highlighted: -1}
 		rows := ui.Local(c.Root(), popoverRowsKey{}, func() *popoverChoices { return nil })
 		previous := *rows
@@ -349,7 +369,7 @@ func Tooltip(c *ui.Context, anchor ui.Element, text string) ui.Element {
 
 // Split 并排放置两个可调整宽度的面板，分隔线不占面板宽度。
 func Split(c *ui.Context, size *float32, first, second func()) ui.Element {
-	view, _ := splitPanels(c, size, SplitRow, false, defaultSplitMinimum, first, second)
+	view, _ := splitPanels(c, size, SplitRow, false, defaultSplitMinimum, 0, first, second)
 	return view
 }
 
@@ -371,12 +391,12 @@ const defaultSplitMinimum float32 = 40
 
 // SplitPercentMin 在两侧各保留 minPane 点；容器不足两倍最小尺寸时平分。
 func SplitPercentMin(c *ui.Context, direction SplitDirection, percent *float32, minPane float32, first, second func()) ui.Element {
-	view, _ := splitPanels(c, percent, direction, true, minPane, first, second)
+	view, _ := splitPanels(c, percent, direction, true, minPane, 0, first, second)
 	return view
 }
 
-// splitPanels 把拖动命中区覆盖在两个面板的接缝，不在布局里创建额外缝隙。
-func splitPanels(c *ui.Context, size *float32, direction SplitDirection, percent bool, minPane float32, first, second func()) (ui.Element, bool) {
+// splitPanels 布局两个面板和可拖动分隔柄；gap 为零时柄覆盖接缝。
+func splitPanels(c *ui.Context, size *float32, direction SplitDirection, percent bool, minPane, gap float32, first, second func()) (ui.Element, bool) {
 	// 1. 首块尺寸受可用宽度或高度约束；窗口变窄不覆盖保存的偏好。
 	t := GetTheme(c)
 	vertical := direction == SplitColumn
@@ -386,12 +406,16 @@ func splitPanels(c *ui.Context, size *float32, direction SplitDirection, percent
 	} else {
 		view = ui.Row(c)
 	}
-	view.Fill().Gap(0).AlignItems(ui.Stretch).Background(t.Colors.Editor)
+	view.Fill().Gap(gap).AlignItems(ui.Stretch)
+	if gap == 0 {
+		view.Background(t.Colors.Editor)
+	}
 	bounds := view.LayoutBounds()
 	limit := bounds.W
 	if vertical {
 		limit = bounds.H
 	}
+	limit = max(0, limit-gap)
 	fit := func(value, limit float32) float32 {
 		if limit <= 0 {
 			return max(value, 0)
@@ -410,7 +434,10 @@ func splitPanels(c *ui.Context, size *float32, direction SplitDirection, percent
 	rtl := !vertical && c.Direction() == ui.RightToLeft
 	view.Children(func() {
 		// 2. 可聚焦的拖动区留在两个面板的键盘顺序之间。
-		pane := ui.Box(c).Shrink(0).Clip()
+		pane := ui.Box(c).Shrink(0)
+		if gap == 0 {
+			pane.Clip()
+		}
 		if vertical {
 			pane.Height(shown).MinHeight(0)
 		} else {
@@ -418,11 +445,14 @@ func splitPanels(c *ui.Context, size *float32, direction SplitDirection, percent
 		}
 		pane.Children(first)
 		grip := t.Space(3)
+		if gap > 0 {
+			grip = gap
+		}
 		handle := ui.Box(c).Absolute().Focusable().Role(ui.RoleSplitter).Label(text(c, "splitter")).FocusRing(false)
 		if vertical {
-			handle.Left(0).Right(0).Top(shown - grip/2).Height(grip).Cursor(ui.CursorResizeNS)
+			handle.Left(0).Right(0).Top(shown + (gap-grip)/2).Height(grip).Cursor(ui.CursorResizeNS)
 		} else {
-			handle.Top(0).Bottom(0).Start(shown - grip/2).Width(grip).Cursor(ui.CursorResizeEW)
+			handle.Top(0).Bottom(0).Start(shown + (gap-grip)/2).Width(grip).Cursor(ui.CursorResizeEW)
 		}
 		step := t.Space(2)
 		handle.Range(float64(min(minPane, limit/2)), float64(max(limit-minPane, limit/2)), float64(shown)).Step(float64(step))
@@ -455,14 +485,31 @@ func splitPanels(c *ui.Context, size *float32, direction SplitDirection, percent
 			if vertical {
 				length = r.H
 			}
+			length = max(0, length-gap)
 			if length != limit && shown != paneSize(length) {
 				p.AnimationFrame()
 			}
-			color := t.Colors.Border
-			if held || handle.Hovered() {
-				color = t.Colors.BorderFocused
+			engaged := held || handle.Hovered() || handle.FocusVisible()
+			if gap > 0 {
+				if engaged {
+					// 4. 在透明槽的中心画短拖动条。
+					const thickness, gripLength = 2, 32
+					position := shown + gap/2
+					if vertical {
+						length := min(gripLength, r.W)
+						p.Fill(ui.Rect{X: r.X + (r.W-length)/2, Y: r.Y + position - thickness/2, W: length, H: thickness}, t.Colors.BorderFocused, thickness/2)
+					} else {
+						if rtl {
+							position = r.W - position
+						}
+						length := min(gripLength, r.H)
+						p.Fill(ui.Rect{X: r.X + position - thickness/2, Y: r.Y + (r.H-length)/2, W: thickness, H: length}, t.Colors.BorderFocused, thickness/2)
+					}
+				}
+				return
 			}
-			if handle.FocusVisible() {
+			color := t.Colors.Border
+			if engaged {
 				color = t.Colors.BorderFocused
 			}
 			if vertical {
@@ -477,7 +524,10 @@ func splitPanels(c *ui.Context, size *float32, direction SplitDirection, percent
 				paintDivider(p, r, dividerLeft, color)
 			}
 		})
-		tail := ui.Box(c).Grow(1).Shrink(1).MinWidth(0).MinHeight(0).Clip()
+		tail := ui.Box(c).Grow(1).Shrink(1).MinWidth(0).MinHeight(0)
+		if gap == 0 {
+			tail.Clip()
+		}
 		if vertical {
 			tail.Height(0)
 		} else {

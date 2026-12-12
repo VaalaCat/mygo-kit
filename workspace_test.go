@@ -1,6 +1,7 @@
 package kit
 
 import (
+	"crypto/sha256"
 	"fmt"
 	"image"
 	"testing"
@@ -375,6 +376,239 @@ func TestWorkspaceDividerJunctions(t *testing.T) {
 				if line.vertical && img.RGBAAt(line.x+int(scale), line.y) == border || !line.vertical && img.RGBAAt(line.x, line.y-int(scale)) == border {
 					t.Errorf("%s：线超过 1pt", line.name)
 				}
+			}
+		})
+	}
+}
+
+// TestWorkspaceIslands 检查岛式画布的像素、分割槽拖动和窄窗抽屉。
+func TestWorkspaceIslands(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		width int
+		dark  bool
+	}{
+		{"wide-light", 1200, false},
+		{"wide-dark", 1200, true},
+		{"narrow", 899, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			// 1. 绘制无卡片外框的侧栏与两张浮卡。
+			theme, ok := BuildTheme("floating", "neutral", test.dark)
+			if !ok {
+				t.Fatal("missing floating neutral theme")
+			}
+			state := WorkspaceState{SidebarOpen: true, Right: DockState{Open: true, ActivePanel: "right"}}
+			tt := ui.NewTester(func(c *ui.Context) {
+				ApplyTheme(c, theme)
+				Workspace(c, &state, WorkspaceOpt{
+					TitleBar: func() { ui.Text(c, "Title") },
+					Sidebar:  func() { ui.Text(c, "Sidebar body") },
+					Center: func() {
+						ui.Column(c).Fill().Background(theme.Colors.Editor).Children(func() { ui.Text(c, "Canvas body") })
+					},
+					RightPanels: []Panel{{ID: "right", Title: "Right", Content: func() { ui.Text(c, "Right body") }}},
+					StatusLeft:  func() { ui.Text(c, "Bottom status") },
+				})
+			}, test.width, 760)
+			tt.Frame()
+			img := tt.Image()
+			pixel := func(x, y float32, color ui.Color) {
+				t.Helper()
+				if !pixelNear(tt, x, y, color, 1) {
+					t.Errorf("pixel (%g, %g) = %v, want %v", x, y, tt.Image().RGBAAt(int(x), int(y)), color)
+				}
+			}
+			if tt.HasText("Bottom status") || tt.HasText("Toggle sidebar") {
+				t.Fatal("minimal chrome drew a bottom status bar")
+			}
+			pixel(0, 350, theme.Colors.Background)
+			pixel(float32(test.width-1), 350, theme.Colors.Background)
+			pixel(350, 40, theme.Colors.Background)
+			pixel(350, 751, theme.Colors.BorderVariant.Over(theme.Colors.Editor))
+			shadow := func(x, y int) {
+				t.Helper()
+				got := img.RGBAAt(x, y)
+				if delta := int(theme.Colors.Background.R) - int(got.R); delta < 1 || delta > 30 {
+					t.Errorf("pixel (%d, %d) = %v, want subtle shadow over %v", x, y, got, theme.Colors.Background)
+				}
+			}
+			shadow(350, 752)
+			pixel(350, 759, theme.Colors.Background)
+
+			// 2. 窄窗抽屉盖住主岛，不改写宽窗保存的开关。
+			if state.IsNarrow() {
+				pixel(8, 44, theme.Colors.Background)
+				pixel(8, 340, theme.Colors.BorderVariant.Over(theme.Colors.Editor))
+				if tt.HasText("Sidebar body") || tt.HasText("Right body") {
+					t.Fatal("drawers were initially open")
+				}
+				canvas, _ := tt.Find("Canvas body")
+				state.ToggleSidebar()
+				tt.Frame()
+				if body, ok := tt.Find("Sidebar body"); !ok || body.Y < theme.Metrics.HeaderHeight || body.X != 12 {
+					t.Fatalf("sidebar drawer is missing or overlaps the title bar: %v", body)
+				}
+				if body, _ := tt.Find("Canvas body"); body != canvas {
+					t.Fatalf("opening the drawer moved the editor: %v -> %v", canvas, body)
+				}
+				state.ToggleDock(&state.Right)
+				tt.Frame()
+				if tt.HasText("Sidebar body") || !tt.HasText("Right body") {
+					t.Fatal("right drawer did not replace sidebar drawer")
+				}
+				tt.Key(0, ui.KeyEscape)
+				if tt.HasText("Right body") || !state.Right.Open || !state.SidebarOpen {
+					t.Fatal("closing a narrow drawer changed saved panels")
+				}
+				return
+			}
+
+			// 3. 侧栏融入窗底，两张浮卡分别裁切、描边，并把阴影投到间距内。
+			if body, ok := tt.Find("Sidebar body"); !ok || body.X != 12 {
+				t.Fatalf("sidebar content padding: %v", body)
+			}
+			for _, x := range []float32{8, 9, 100, 247} {
+				pixel(x, 340, theme.Colors.Background)
+			}
+			shadow(255, 340)
+			shadow(831, 340)
+			for _, island := range []struct {
+				x, width float32
+				surface  ui.Color
+			}{
+				{256, 568, theme.Colors.Editor}, {832, 360, theme.Colors.Panel},
+			} {
+				pixel(island.x, 44, theme.Colors.Background)
+				pixel(island.x, 340, theme.Colors.BorderVariant.Over(island.surface))
+				pixel(island.x+2, 340, island.surface)
+				pixel(island.x+island.width-1, 340, theme.Colors.BorderVariant.Over(island.surface))
+			}
+			// 4. 两个 8pt 槽仅在聚焦、悬停或拖动时显示中央的 2×32pt 短柄。
+			const centerY = 398
+			pixel(252, centerY, theme.Colors.Background)
+			pixel(828, centerY, theme.Colors.Background)
+			var leftFocused, rightFocused bool
+			// 关闭按钮和两个分隔柄都能用 Tab 聚焦。
+			for range 3 {
+				tt.Key(0, ui.KeyTab)
+				leftFocused = leftFocused || pixelNear(tt, 252, centerY, theme.Colors.BorderFocused, 1)
+				rightFocused = rightFocused || pixelNear(tt, 828, centerY, theme.Colors.BorderFocused, 1)
+			}
+			if !leftFocused || !rightFocused {
+				t.Fatal("keyboard focus did not reveal both grips")
+			}
+
+			for _, slot := range []struct {
+				start, drag, sizeDelta float32
+				size                   *float32
+			}{
+				{248, 48, 48, &state.SidebarWidth}, {824, 60, -60, &state.Right.Size},
+			} {
+				x := slot.start + 4
+				tt.Move(slot.start, centerY-60)
+				pixel(x-1, centerY, theme.Colors.BorderFocused)
+				pixel(x, centerY, theme.Colors.BorderFocused)
+				before := tt.Image()
+				for _, point := range []image.Point{{int(x) - 2, centerY}, {int(x) + 1, centerY}, {int(x), centerY - 17}, {int(x), centerY + 16}} {
+					if got, want := before.RGBAAt(point.X, point.Y), img.RGBAAt(point.X, point.Y); got != want {
+						t.Errorf("grip extends past 2×32pt at %v: %v != %v", point, got, want)
+					}
+				}
+				pixel(x, centerY-15, theme.Colors.BorderFocused)
+				pixel(x, centerY+14, theme.Colors.BorderFocused)
+				oldSize := *slot.size
+				tt.Press(slot.start, centerY-60)
+				tt.Move(slot.start+slot.drag, 15)
+				pixel(x+slot.drag, centerY, theme.Colors.BorderFocused)
+				tt.Release(slot.start+slot.drag, 15)
+				if wantSize := oldSize + slot.sizeDelta; *slot.size != wantSize {
+					t.Fatalf("drag at %g: got pane size %g, want %g", x, *slot.size, wantSize)
+				}
+			}
+		})
+	}
+}
+
+// TestWorkspaceTabbedDockSurface 验证带标签栏的右 Dock 正文底色。
+func TestWorkspaceTabbedDockSurface(t *testing.T) {
+	for _, test := range []struct {
+		style    string
+		floating bool
+	}{
+		{"floating", true},
+		{"workbench", false},
+	} {
+		t.Run(test.style, func(t *testing.T) {
+			// 1. 使用同一份配色打开带自定义标题栏的 Dock。
+			theme, ok := BuildTheme(test.style, "neutral", false)
+			if !ok {
+				t.Fatal("unknown theme")
+			}
+			state := WorkspaceState{Right: DockState{Open: true}}
+			tt := ui.NewTester(func(c *ui.Context) {
+				ApplyTheme(c, theme)
+				Workspace(c, &state, WorkspaceOpt{
+					Center: func() {},
+					RightPanels: []Panel{{ID: "right", Header: func() ([]ui.Element, int) {
+						tab, _, _ := Tab(c, TabOpt{Title: "Outline", Selected: true})
+						return []ui.Element{tab}, 0
+					}}},
+				})
+			}, 1200, 760)
+			tt.Frame()
+			// 2. 浮卡沿用 Panel 底色，贴边布局仍延续选中标签的底色。
+			want := theme.Colors.TabActive
+			if test.floating {
+				want = theme.Colors.Panel
+			}
+			if !tt.HasText("Outline") || !pixelNear(tt, 1000, 400, want, 1) {
+				t.Fatalf("tabbed right Dock body = %v; want %v", tt.Image().RGBAAt(1000, 400), want)
+			}
+		})
+	}
+}
+
+// TestWorkspaceFlushPixels 对照浮动工作台改动前的 One 像素，再验证零值样式仍使用相同布局。
+func TestWorkspaceFlushPixels(t *testing.T) {
+	if err := RegisterFonts(); err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		theme  Theme
+		pixels string
+	}{
+		{OneLight(), "98297f59e2dbca4e56055b8736300285bd8acc0ceb75f47ec09d5c064c56ec4f"},
+		{OneDark(), "8100ece391aafed85a81e2e04e8656ee4c5d51b71c0ca45954c92beb08b701f1"},
+	} {
+		t.Run(fmt.Sprintf("dark=%v", test.theme.Dark), func(t *testing.T) {
+			// 1. 使用内置字体渲染与历史图像相同的场景。
+			theme := test.theme
+			theme.Typography.Font = FontSans
+			render := func(theme Theme) *image.RGBA {
+				state := WorkspaceState{SidebarOpen: true, Right: DockState{Open: true}, Bottom: DockState{Open: true}}
+				tt := ui.NewTester(func(c *ui.Context) {
+					ApplyTheme(c, theme)
+					Workspace(c, &state, WorkspaceOpt{
+						TitleBar:     func() { ui.Text(c, "Title") },
+						Sidebar:      func() { ui.Text(c, "Sidebar") },
+						Center:       func() { ui.Text(c, "Canvas") },
+						RightPanels:  []Panel{{ID: "right", Title: "Right"}},
+						BottomPanels: []Panel{{ID: "bottom", Title: "Bottom"}},
+						StatusRight:  func() { ui.Text(c, "Status") },
+					})
+				}, 1200, 760)
+				tt.Frame()
+				return tt.Image()
+			}
+			explicit := render(theme)
+			if got := fmt.Sprintf("%x", sha256.Sum256(explicit.Pix)); got != test.pixels {
+				t.Errorf("One workspace pixel checksum = %s; historical checksum = %s", got, test.pixels)
+			}
+			// 2. 清空样式后再绘制一次，对照显式工作台样式。
+			theme.Style.WorkspaceStyle, theme.Style.ChromeStyle, theme.Style.ComposerStyle, theme.Style.MessageStyle = "", "", "", ""
+			if diff := imageDiff(explicit, render(theme)); diff != 0 {
+				t.Fatalf("explicit workbench differs from the zero-value workspace: pixel delta %d", diff)
 			}
 		})
 	}

@@ -79,12 +79,12 @@ func inputStyle(t *Theme, e ui.Element, opt InputOpt, vertical float32) ui.Eleme
 		}
 		switch {
 		case opt.ReadOnly:
-			if e.FocusVisible() {
+			if !t.Style.FocusOutside && e.FocusVisible() {
 				border = t.Colors.BorderFocused
 			}
 		case opt.Invalid:
 			border = t.Colors.Danger
-		case e.Focused():
+		case e.Focused() && (!t.Style.FocusOutside || !e.FocusVisible()):
 			border = t.Colors.BorderFocused
 		}
 		e.Radius(t.Metrics.Radius).Padding(vertical, pad).Background(bg).Border(edge, border)
@@ -92,18 +92,24 @@ func inputStyle(t *Theme, e ui.Element, opt InputOpt, vertical float32) ui.Eleme
 	inset := edge + pad
 	// 4. 前缀图标：图标和间距放进左边框，文字区（含裁剪）从图标右侧开始，滚动的文字不会画到图标下面；
 	// 边线和图标由 DrawOver 画在边框之上，右侧边框与左侧对称，文字也不会画进右内边距。
+	iconX := inset
 	if opt.Leading != nil {
-		icon := opt.Leading
-		iconX, leftZone := inset, inset+IconSizeDefault+t.Space(2)
-		e.Padding(vertical, 0).BorderWidth(0, inset, 0, leftZone).BorderColor(bg)
+		inset += IconSizeDefault + t.Space(2)
+		e.Padding(vertical, 0).BorderWidth(0, iconX, 0, inset).BorderColor(bg)
+	}
+	if opt.Leading != nil || t.Style.FocusOutside && !opt.Borderless {
 		e.DrawOver(func(p *ui.Painter, r ui.Rect) {
-			if edge > 0 && border != ui.Transparent {
-				p.Stroke(r, border, t.Metrics.Radius, edge)
+			if opt.Leading != nil {
+				if edge > 0 && border != ui.Transparent {
+					p.Stroke(r, border, t.Metrics.Radius, edge)
+				}
+				y := r.Y + (t.Metrics.ControlHeight-IconSizeDefault)/2
+				p.Icon(opt.Leading, ui.Rect{X: r.X + iconX, Y: y, W: IconSizeDefault, H: IconSizeDefault}, t.Colors.Muted)
 			}
-			y := r.Y + (t.Metrics.ControlHeight-IconSizeDefault)/2
-			p.Icon(icon, ui.Rect{X: r.X + iconX, Y: y, W: IconSizeDefault, H: IconSizeDefault}, t.Colors.Muted)
+			if t.Style.FocusOutside && !opt.Borderless && e.FocusVisible() && !e.IsDisabled() {
+				paintFocusRing(p, r, t, t.Metrics.Radius)
+			}
 		})
-		inset = leftZone
 	}
 	*ui.Local(e, inputTextInsetKey{}, func() float32 { return 0 }) = inset
 	return e

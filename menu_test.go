@@ -401,3 +401,43 @@ func TestPopupMenuDensity(t *testing.T) {
 		})
 	}
 }
+
+// TestMenuConcentricGeometry 检查标题、面板边框和菜单行的真实位置。
+func TestMenuConcentricGeometry(t *testing.T) {
+	for _, tc := range []struct {
+		style, palette string
+		inset          float32
+	}{
+		{"workbench", "one", 4}, {"floating", "neutral", 4}, {"floating", "crimson", 4}, {"sharp", "stone", 4},
+	} {
+		t.Run(tc.palette, func(t *testing.T) {
+			theme, _ := BuildTheme(tc.style, tc.palette, false)
+			theme.Colors.Border = ui.Hex("#405060")
+			tt := ui.NewTester(func(c *ui.Context) {
+				ApplyTheme(c, theme)
+				ui.Column(c).Fill().Padding(24).AlignItems(ui.Start).Children(func() {
+					MenuButton(c, Button(c, "Open"), []MenuItem{{Title: "First"}, {Title: "Second"}})
+				})
+			}, 400, 240)
+			if err := tt.Click("Open"); err != nil {
+				t.Fatal(err)
+			}
+			anchor, _ := tt.Find("Open")
+			first, shown := tt.Find("First")
+			last, _ := tt.Find("Second")
+			panelTop := anchor.Y + anchor.H + 4
+			if !shown || first.Y-panelTop != tc.inset || first.X-anchor.X != tc.inset || first.Y+first.H != last.Y {
+				t.Fatalf("menu inset or row continuity: anchor=%v first=%v last=%v, want inset=%v", anchor, first, last, tc.inset)
+			}
+			x := first.X + first.W/2
+			for _, y := range []float32{panelTop + .5, last.Y + last.H + tc.inset - .5} {
+				if !pixelNear(tt, x, y, theme.Colors.Border, 1) {
+					t.Fatalf("missing menu border at y=%v", y)
+				}
+			}
+			if !pixelNear(tt, x, panelTop+1.5, theme.Colors.Elevated, 1) {
+				t.Fatalf("menu border exceeds 1pt at y=%v", panelTop+1.5)
+			}
+		})
+	}
+}

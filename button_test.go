@@ -172,6 +172,87 @@ func TestIconButtonStates(t *testing.T) {
 	}
 }
 
+// TestCirclePrimaryIconButton 验证圆形按钮的颜色、键盘焦点和激活。
+func TestCirclePrimaryIconButton(t *testing.T) {
+	for _, palette := range []struct {
+		name  string
+		theme Theme
+	}{{"light", OneLight()}, {"dark", OneDark()}} {
+		t.Run(palette.name, func(t *testing.T) {
+			colors := palette.theme.Colors
+			for _, state := range []struct {
+				name       string
+				input      func(*ui.Tester)
+				background ui.Color
+				focused    bool
+			}{
+				{"normal", nil, colors.Accent, false},
+				{"hovered", func(tt *ui.Tester) { tt.Move(30, 30) }, colors.Accent.Mix(colors.AccentText, .10), false},
+				{"pressed", func(tt *ui.Tester) { tt.Press(30, 30) }, colors.Accent.Mix(colors.AccentText, .20), false},
+				{"keyboard focus", func(tt *ui.Tester) { tt.Key(0, ui.KeyTab) }, colors.Accent.Mix(colors.AccentText, .10), true},
+			} {
+				t.Run(state.name, func(t *testing.T) {
+					// 1. 通过指针或 Tab 驱动真实按钮，读取离屏像素和布局。
+					clicks := 0
+					tt := ui.NewTester(func(c *ui.Context) {
+						ApplyTheme(c, palette.theme)
+						ui.Row(c).Padding(16).Background(colors.Editor).Children(func() {
+							if CirclePrimaryIconButton(c, IconPlus, "Send").Clicked() {
+								clicks++
+							}
+						})
+					}, 100, 80)
+					if state.input != nil {
+						state.input(tt)
+					}
+					if bounds, ok := tt.Find("Send"); !ok || bounds != (ui.Rect{X: 16, Y: 16, W: 28, H: 28}) {
+						t.Fatalf("button bounds = %+v, found = %v", bounds, ok)
+					}
+					checkPixel := func(x, y float32, want ui.Color, tolerance int) {
+						t.Helper()
+						if !pixelNear(tt, x, y, want, tolerance) {
+							t.Errorf("pixel (%v, %v) = %v, want %v", x, y, tt.Image().RGBAAt(int(x), int(y)), want)
+						}
+					}
+					checkPixel(20, 30, state.background, 1)
+					checkPixel(16, 16, colors.Editor, 1)
+					checkPixel(30, 13, colors.Editor, 1)
+					if tt.Focused("Send") != state.focused && state.name != "pressed" {
+						t.Fatal("unexpected focus")
+					}
+
+					// 2. 在圆环的四条轴线上各检查 2pt，在四条对角线上检查圆弧。
+					ring := colors.Editor
+					if state.focused {
+						ring = colors.BorderFocused
+					}
+					for _, point := range [][2]float32{{14, 30}, {15, 30}, {44, 30}, {45, 30}, {30, 14}, {30, 15}, {30, 44}, {30, 45}} {
+						checkPixel(point[0], point[1], ring, 1)
+					}
+					if state.focused {
+						for _, point := range [][2]float32{{19, 19}, {40, 19}, {19, 40}, {40, 40}} {
+							checkPixel(point[0], point[1], ring, 12)
+						}
+					}
+
+					// 3. 释放指针或按 Enter，各触发一次按钮。
+					switch state.name {
+					case "pressed":
+						tt.Release(30, 30)
+					case "keyboard focus":
+						tt.Key(0, ui.KeyEnter)
+					default:
+						return
+					}
+					if clicks != 1 {
+						t.Fatalf("clicks = %d, want 1", clicks)
+					}
+				})
+			}
+		})
+	}
+}
+
 // TestIconButtonTip 验证带提示的图标按钮：点击、可访问名称和悬停 600ms 后的提示。
 func TestIconButtonTip(t *testing.T) {
 	// 1. 一个调用同时给出按钮、名称和提示。
@@ -298,5 +379,71 @@ func TestIconButtonTiers(t *testing.T) {
 		if !ok || r.W != tc.side || r.H != tc.side || r.Y != tc.y {
 			t.Errorf("%s = %+v", tc.label, r)
 		}
+	}
+}
+
+// TestButtonChromeAndFocus 比较两种常态外观，并检查外焦点不改变任一控件的边界。
+func TestButtonChromeAndFocus(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		build         func(*ui.Context) ui.Element
+		surfaceButton bool
+	}{
+		{"Button", func(c *ui.Context) ui.Element { return Button(c, "Control").Width(88) }, true},
+		{"Primary", func(c *ui.Context) ui.Element { return PrimaryButton(c, "Control").Width(88) }, false},
+		{"Icon", func(c *ui.Context) ui.Element { return IconButton(c, IconCopy, "Control") }, false},
+		{"Input", func(c *ui.Context) ui.Element {
+			return TextInputWith(c, new(string), InputOpt{Leading: IconCopy}).Label("Control").Width(88)
+		}, false},
+		{"Select", func(c *ui.Context) ui.Element {
+			return Select(c, new(string), SelectOpt{Label: "Control", Bordered: true}).Width(88)
+		}, false},
+		{"Surface content", func(c *ui.Context) ui.Element { return SurfaceButton(c, "Control").Width(88) }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			theme := OneLight()
+			theme.Style = Style{FocusOutside: true}
+			theme.Colors.Elevated = ui.Hex("#ceeeff")
+			disabled := false
+			tt := ui.NewTester(func(c *ui.Context) {
+				ApplyTheme(c, theme)
+				ui.Row(c).Fill().Padding(12).Background(theme.Colors.Editor).Children(func() { tc.build(c).Disabled(disabled) })
+			}, 160, 64)
+			bounds, found := tt.Find("Control")
+			if !found {
+				t.Fatal("missing control")
+			}
+			x, y := bounds.X+bounds.W/2, bounds.Y+bounds.H/2
+			if tc.surfaceButton {
+				if !pixelNear(tt, x, bounds.Y+3, theme.Colors.Editor, 0) {
+					t.Fatal("zero ButtonChrome is not ghost")
+				}
+				theme.Style.ButtonChrome = ButtonChromeSurface
+				tt.Frame()
+				if !pixelNear(tt, x, bounds.Y+3, theme.Colors.Elevated, 0) || !pixelNear(tt, x, bounds.Y, theme.Colors.Border, 0) {
+					t.Fatal("surface button background or rim missing")
+				}
+			}
+			tt.Key(0, ui.KeyTab)
+			if !tt.Focused("Control") {
+				t.Fatal("control did not receive keyboard focus")
+			}
+			if after, _ := tt.Find("Control"); after != bounds {
+				t.Fatalf("focus changed bounds: %v to %v", bounds, after)
+			}
+			outside := [][2]float32{{bounds.X - 2, y}, {bounds.X - 1, y}, {bounds.X + bounds.W, y}, {bounds.X + bounds.W + 1, y}, {x, bounds.Y - 2}, {x, bounds.Y - 1}, {x, bounds.Y + bounds.H}, {x, bounds.Y + bounds.H + 1}}
+			for _, pt := range outside {
+				if !pixelNear(tt, pt[0], pt[1], theme.Colors.BorderFocused, 0) {
+					t.Errorf("missing ring at %v, control bounds %v, got %v", pt, bounds, tt.Image().RGBAAt(int(pt[0]), int(pt[1])))
+				}
+			}
+			disabled = true
+			tt.Frame()
+			for _, pt := range outside {
+				if !pixelNear(tt, pt[0], pt[1], theme.Colors.Editor, 0) {
+					t.Errorf("disabled control painted outside at %v", pt)
+				}
+			}
+		})
 	}
 }

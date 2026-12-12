@@ -1,6 +1,7 @@
 package kit
 
 import (
+	"fmt"
 	"slices"
 	"testing"
 
@@ -83,6 +84,52 @@ func TestCommandPalette(t *testing.T) {
 			tt.Frame()
 			if !slices.Equal(got, test.wantID) || open != test.wantOpen {
 				t.Fatalf("got=%v open=%v, want=%v open=%v", got, open, test.wantID, test.wantOpen)
+			}
+		})
+	}
+}
+
+// TestCommandPaletteViewportPadding 验证短列表收缩，长列表滚动时视口四边留白不动。
+func TestCommandPaletteViewportPadding(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		count int
+	}{
+		{"short", 2}, {"scrolling", 30},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var commands []Command
+			for i := range tc.count {
+				text := fmt.Sprintf("Command %02d", i)
+				commands = append(commands, Command{ID: text, Title: text})
+			}
+			theme := OneLight()
+			open := true
+			tt := ui.NewTester(func(c *ui.Context) {
+				ApplyTheme(c, theme)
+				CommandPalette(c, &open, commands)
+			}, 800, 560)
+			panel, _ := tt.Find("Type a command…")
+			first, _ := tt.Find(commands[0].Title)
+			second, _ := tt.Find(commands[1].Title)
+			dividerBottom := panel.Y + 1 + theme.Metrics.HeaderHeight + 1
+			if first.Y-dividerBottom != 4 || first.X-panel.X != 5 || panel.X+panel.W-first.X-first.W != 5 || second.Y != first.Y+first.H {
+				t.Fatalf("list must have fixed 4pt insets and contiguous rows: panel=%v first=%v second=%v", panel, first, second)
+			}
+			if tc.count > 2 {
+				// 滚到视口中间，把光标停在首个可见行，让它画出高亮。
+				x, y := first.X+first.W-24, first.Y+2
+				tt.Scroll(x, y, 0, 101)
+				tt.Move(x, y)
+				if !pixelNear(tt, x, y, theme.Colors.Hover, 1) || !pixelNear(tt, x, dividerBottom+1, theme.Colors.Elevated, 1) {
+					t.Fatal("scrolled rows do not respect fixed padding below the search header")
+				}
+				tt.Scroll(x, y, 0, 2000)
+			}
+			last, _ := tt.Find(commands[len(commands)-1].Title)
+			after, _ := tt.Find("Type a command…")
+			if last.H != 28 || panel.Y+panel.H-last.Y-last.H != 5 || after != panel {
+				t.Fatalf("last command must leave 4pt above the border; panel=%v after=%v last=%v", panel, after, last)
 			}
 		})
 	}

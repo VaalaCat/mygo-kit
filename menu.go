@@ -151,7 +151,7 @@ func menuPanel(c *ui.Context, anchor ui.Element, state *menuState, items []MenuI
 	}
 	// 2. 面板：自己绘制外观，Esc 和点击外部由 PopoverBase 关闭。
 	panel := ui.PopoverBase(c, anchor, &state.open, func(panel ui.Element) {
-		StyleMenuPanel(c, panel).Role(ui.RoleMenu).Focusable().FocusRing(false).MinWidth(menuMinWidth)
+		StylePopupPanel(c, panel).Role(ui.RoleMenu).Focusable().FocusRing(false).MinWidth(menuMinWidth)
 		pointerOnItem := false
 		for i, item := range items {
 			// 3. 分隔线上下各留 4，不参与导航。
@@ -170,7 +170,7 @@ func menuPanel(c *ui.Context, anchor ui.Element, state *menuState, items []MenuI
 			}
 			highlighted := state.highlighted == i
 			row.Draw(func(p *ui.Painter, r ui.Rect) {
-				p.Fill(r, popupChoiceBackground(&t, row, state.highlighted == i), t.Metrics.Radius)
+				paintPopupChoice(p, r, &t, row, state.highlighted == i)
 			})
 			if highlighted {
 				panel.ActiveDescendant(row)

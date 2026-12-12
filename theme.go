@@ -2,8 +2,9 @@
 package kit
 
 import (
-	"github.com/egoist/mygo/ui"
 	"time"
+
+	"github.com/egoist/mygo/ui"
 )
 
 // Colors 按界面职责保存颜色，不携带应用状态；AccentSubtle 是带透明度的强调色浅底，用于选中的分段等强调态。
@@ -26,16 +27,20 @@ type Colors struct {
 // SyntaxColors 保存代码语法角色的颜色。
 type SyntaxColors struct{ Keyword, String, Function, Type, Number, Comment, Property, Operator ui.Color }
 
-// Typography 保存界面、正文和代码字体及字号。
+// Typography 保存界面、正文和代码的字体、字号和行高。
 type Typography struct {
 	Font, MonoFont                               string
 	BodySize, CaptionSize, HeadingSize, CodeSize float32
+	ProseLineHeight, UILineHeight                float32
+	CaptionLineHeight, TokenLineHeight           float32
+	CodeLineHeight, CodeLabelLineHeight          float32
+	TitleLineHeight                              float32
 }
 
 // TextRole 是组件选择的文字角色，字号、行高、字体、字重和数字样式由主题统一给出。
 type TextRole int
 
-// 文字角色：每个角色对应一组固定字号与行高，都落在四像素网格上。
+// 文字角色：下列注释中的字号和行高为 One 的默认值。
 const (
 	TextProse     TextRole = iota // 14/24：Markdown 正文、详情说明
 	TextUI                        // 14/20：行标题、按钮、输入框、工具名
@@ -74,6 +79,76 @@ type Motion struct {
 	Reduced                               bool
 }
 
+// ButtonChrome 指定普通文字按钮的常态外观。
+type ButtonChrome string
+
+const (
+	ButtonChromeGhost   ButtonChrome = "ghost"
+	ButtonChromeSurface ButtonChrome = "surface"
+)
+
+// TabStyle 指定标签轨道与选中态的外观。
+type TabStyle string
+
+const (
+	TabStyleFlush     TabStyle = "flush"
+	TabStyleUnderline TabStyle = "underline"
+	TabStylePill      TabStyle = "pill"
+)
+
+// WorkspaceStyle 指定工作区面板布局；零值按 WorkspaceStyleFlush 处理。
+type WorkspaceStyle string
+
+const (
+	WorkspaceStyleFlush  WorkspaceStyle = "flush"
+	WorkspaceStyleIsland WorkspaceStyle = "island"
+)
+
+// ChromeStyle 指定应用框架的外观；零值按 ChromeStyleWorkbench 处理。
+type ChromeStyle string
+
+const (
+	ChromeStyleWorkbench ChromeStyle = "workbench"
+	ChromeStyleMinimal   ChromeStyle = "minimal"
+)
+
+// ComposerStyle 指定消息输入区的布局；零值按 ComposerStyleDocked 处理。
+type ComposerStyle string
+
+const (
+	ComposerStyleDocked   ComposerStyle = "docked"
+	ComposerStyleFloating ComposerStyle = "floating"
+)
+
+// MessageStyle 指定消息的呈现方式；零值按 MessageStyleCard 处理。
+type MessageStyle string
+
+const (
+	MessageStyleCard   MessageStyle = "card"
+	MessageStyleBubble MessageStyle = "bubble"
+)
+
+// Shadow 保存弹层阴影参数；Color 完全透明表示没有阴影。
+type Shadow struct {
+	X, Y   float32
+	Blur   float32
+	Spread float32
+	Color  ui.Color
+}
+
+// Style 保存布局、控件外观、焦点位置与弹层阴影。
+type Style struct {
+	WorkspaceStyle WorkspaceStyle
+	ChromeStyle    ChromeStyle
+	ComposerStyle  ComposerStyle
+	MessageStyle   MessageStyle
+	ButtonChrome   ButtonChrome
+	TabStyle       TabStyle
+	FocusOutside   bool
+	PopupShadow    Shadow
+	DialogShadow   Shadow
+}
+
 // Theme 是可复制的主题值，由应用保存，每帧交给 ApplyTheme。
 type Theme struct {
 	Dark       bool
@@ -82,6 +157,8 @@ type Theme struct {
 	Metrics    Metrics
 	Motion     Motion
 	Syntax     SyntaxColors
+	Style      Style
+	isOne      bool // One 使用原生按钮的历史交互色。
 }
 
 type themeKey struct{}
@@ -93,19 +170,37 @@ type frameTheme struct {
 // OneLight 返回基于 Zed One Light 的明色工作台主题。
 func OneLight() Theme {
 	// 1. 读取语义颜色并设置统一尺寸。
-	return makeTheme(false)
+	return makeOneTheme(false)
 }
 
 // OneDark 返回基于 Zed One Dark 的暗色工作台主题。
 func OneDark() Theme {
 	// 1. 读取语义颜色并设置统一尺寸。
-	return makeTheme(true)
+	return makeOneTheme(true)
 }
 
-// makeTheme 组装明暗颜色、字体、尺寸和动效。
-func makeTheme(dark bool) Theme {
-	// 1. 统一文字与紧凑尺寸。
-	t := Theme{Dark: dark, Typography: Typography{Font: "system-ui", MonoFont: "monospace", BodySize: 14, CaptionSize: 12, HeadingSize: 16, CodeSize: 12}, Metrics: Metrics{Grid: 4, CompactHeight: 20, ControlHeight: 28, HeaderHeight: workspaceTitleBarHeight, TabBarHeight: 32, PaneToolbarHeight: 36, TabActionSize: 22, TabCloseSize: 18, TabActionInset: 6, StatusHeight: 28, Radius: 4, RadiusLarge: 8, PanelListRadius: 0}, Motion: Motion{Fade: 120 * time.Millisecond, DisclosureOpen: 200 * time.Millisecond, DisclosureClose: 150 * time.Millisecond}}
+// compactTheme 提供紧凑工作台的文字、尺寸与动效。
+func compactTheme(dark bool) Theme {
+	// 1. 设置共用的排版与紧凑控件。
+	return Theme{
+		Dark:       dark,
+		Typography: Typography{Font: "system-ui", MonoFont: "monospace", BodySize: 14, CaptionSize: 12, HeadingSize: 16, CodeSize: 12},
+		Metrics: Metrics{Grid: 4, CompactHeight: 20, ControlHeight: 28, HeaderHeight: workspaceTitleBarHeight, TabBarHeight: 32, PaneToolbarHeight: 36,
+			TabActionSize: 22, TabCloseSize: 18, TabActionInset: 6, StatusHeight: 28, Radius: 4, RadiusLarge: 8, PanelListRadius: 0},
+		Motion: Motion{Fade: 120 * time.Millisecond, DisclosureOpen: 200 * time.Millisecond, DisclosureClose: 150 * time.Millisecond},
+		Style: Style{
+			WorkspaceStyle: WorkspaceStyleFlush, ChromeStyle: ChromeStyleWorkbench,
+			ComposerStyle: ComposerStyleDocked, MessageStyle: MessageStyleCard,
+			ButtonChrome: ButtonChromeGhost, TabStyle: TabStyleFlush,
+		},
+	}
+}
+
+// makeOneTheme 组装 One 的明暗主题并保留原配色。
+func makeOneTheme(dark bool) Theme {
+	// 1. 采用紧凑控件与 One 的交互色。
+	t := compactTheme(dark)
+	t.isOne = true
 	// 2. 按语义角色映射 Zed One 配色。
 	if dark {
 		t.Colors = Colors{Background: ui.Hex("#3b414d"), Panel: ui.Hex("#2f343e"), Editor: ui.Hex("#282c33"), CodeBackground: ui.Hex("#2c3039"), InsetControl: ui.Hex("#22262d"), Elevated: ui.Hex("#2f343e"), Text: ui.Hex("#dce0e5"), Muted: ui.Hex("#a9afbc"), Placeholder: ui.Hex("#878a98"), Disabled: ui.Hex("#878a98"), Border: ui.Hex("#464b57"), BorderVariant: ui.Hex("#363c46"), BorderFocused: ui.Hex("#47679e"), BorderSelected: ui.Hex("#293b5b"), Hover: ui.Hex("#363c46"), Active: ui.Hex("#454a56"), Selected: ui.Hex("#50596a"), Accent: ui.Hex("#74ade8"), AccentText: ui.Hex("#282c33"), AccentSubtle: ui.Hex("#74ade833"), Danger: ui.Hex("#d07277"), Warning: ui.Hex("#dec184"), Success: ui.Hex("#a1c181"), Input: ui.Hex("#282c33"), Selection: ui.Hex("#74ade83d"), Added: ui.Hex("#a1c1811a"), Deleted: ui.Hex("#d072771a")}
@@ -144,24 +239,34 @@ func (t Theme) Space(n int) float32 {
 
 // TextRole 把文字角色的字号、固定行高、字体和字重应用到文本或容器元素上，颜色和对齐仍由调用方决定。
 func (t Theme) TextRole(e ui.Element, role TextRole) ui.Element {
-	// 1. 每个角色给出完整样式，调用方不再单独写字号和行高。
+	// 1. 选取角色的字体、字号和行高；未设行高时按旧网格取值。
 	ty := t.Typography
+	font, size := ty.Font, ty.BodySize
+	height, fallback := ty.UILineHeight, 5
 	switch role {
 	case TextProse:
-		return e.Font(ty.Font).FontSize(ty.BodySize).FixedLineHeight(t.Space(6)).FontWeight(400)
+		height, fallback = ty.ProseLineHeight, 6
 	case TextCaption:
-		return e.Font(ty.Font).FontSize(ty.CaptionSize).FixedLineHeight(t.Space(4)).FontWeight(400)
+		size, height, fallback = ty.CaptionSize, ty.CaptionLineHeight, 4
 	case TextToken:
-		return e.Font(ty.MonoFont).FontSize(ty.CaptionSize).FixedLineHeight(t.Space(5)).FontWeight(400).FontFeatures("tnum")
+		font, size, height = ty.MonoFont, ty.CaptionSize, ty.TokenLineHeight
 	case TextCode:
-		return e.Font(ty.MonoFont).FontSize(ty.CodeSize).FixedLineHeight(t.Space(5)).FontWeight(400)
+		font, size, height = ty.MonoFont, ty.CodeSize, ty.CodeLineHeight
 	case TextCodeLabel:
-		return e.Font(ty.MonoFont).FontSize(ty.CaptionSize).FixedLineHeight(t.Space(4)).FontWeight(400)
+		font, size, height, fallback = ty.MonoFont, ty.CaptionSize, ty.CodeLabelLineHeight, 4
 	case TextTitle:
-		return e.Font(ty.Font).FontSize(ty.HeadingSize).FixedLineHeight(t.Space(6)).FontWeight(400)
-	default:
-		return e.Font(ty.Font).FontSize(ty.BodySize).FixedLineHeight(t.Space(5)).FontWeight(400)
+		size, height, fallback = ty.HeadingSize, ty.TitleLineHeight, 6
 	}
+	if height == 0 {
+		height = t.Space(fallback)
+	}
+
+	// 2. 应用排版；token 数使用等宽数字。
+	e = e.Font(font).FontSize(size).FixedLineHeight(height).FontWeight(400)
+	if role == TextToken {
+		e = e.FontFeatures("tnum")
+	}
+	return e
 }
 
 // scrollbarAlpha 是滚动条滑块在次要色上的不透明度。
@@ -186,6 +291,15 @@ func ApplyTheme(c *ui.Context, t Theme) {
 	n.TextMuted = t.Colors.Muted
 	n.Accent = t.Colors.Accent
 	n.AccentText = t.Colors.AccentText
+	if t.isOne {
+		n.AccentHover, n.AccentPressed = ui.Hex("#1d4ed8"), ui.Hex("#1e40af")
+		if t.Dark {
+			n.AccentHover, n.AccentPressed = ui.Hex("#60a5fa"), ui.Hex("#2563eb")
+		}
+	} else {
+		n.AccentHover = t.Colors.Accent.Mix(t.Colors.Text, .12)
+		n.AccentPressed = t.Colors.Accent.Mix(t.Colors.Text, .22)
+	}
 	n.Danger = t.Colors.Danger
 	n.Warning = t.Colors.Warning
 	n.Success = t.Colors.Success
@@ -208,13 +322,25 @@ func GetTheme(c *ui.Context) Theme {
 	return ui.Local(c.Root(), themeKey{}, func() frameTheme { return frameTheme{value: OneLight()} }).value
 }
 
-// paintFocusRing 在控件轮廓内绘制1pt 的焦点边线。
+const outsideFocusWidth float32 = 2
+
+// paintFocusRing 按主题绘制内侧或外侧键盘焦点。
 func paintFocusRing(p *ui.Painter, r ui.Rect, t *Theme, radius float32) {
-	p.Stroke(r, t.Colors.BorderFocused, radius, 1)
+	// 1. 画笔的描边向内绘制；外环先把矩形向四边扩张。
+	width := float32(1)
+	if t.Style.FocusOutside {
+		width = outsideFocusWidth
+		r = ui.Rect{X: r.X - width, Y: r.Y - width, W: r.W + 2*width, H: r.H + 2*width}
+		if radius > 0 {
+			radius += width
+		}
+	}
+	p.Stroke(r, t.Colors.BorderFocused, radius, width)
 }
 
-// StyleControlFocus 在控件自身的 4pt 轮廓内绘制键盘焦点边线。
+// StyleControlFocus 按主题设置控件轮廓和键盘焦点。
 func StyleControlFocus(c *ui.Context, control ui.Element) {
+	// 1. 控件背景和内容之后绘制可用控件的键盘焦点。
 	t := GetTheme(c)
 	control.Radius(t.Metrics.Radius).FocusRing(false).DrawOver(func(p *ui.Painter, r ui.Rect) {
 		if control.FocusVisible() && !control.IsDisabled() {

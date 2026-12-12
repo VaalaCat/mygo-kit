@@ -400,3 +400,40 @@ func TestSelectTriggerInk(t *testing.T) {
 		}
 	}
 }
+
+// TestSelectSearchGap 验证搜索框与首行隔开 4pt，不可搜索时首行紧贴视口顶部。
+func TestSelectSearchGap(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		searchable bool
+	}{
+		{"plain", false}, {"searchable", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			value := ""
+			tt := ui.NewTester(func(c *ui.Context) {
+				ApplyTheme(c, OneLight())
+				ui.Column(c).Fill().Padding(24).AlignItems(ui.Start).Children(func() {
+					Select(c, &value, SelectOpt{Label: "Pick", Searchable: tc.searchable, SearchPlaceholder: "Find option", Options: []SelectOption{{Value: "a", Label: "Alpha"}, {Value: "b", Label: "Beta"}}}).Width(168)
+				})
+			}, 400, 260)
+			if err := tt.Click("Pick"); err != nil {
+				t.Fatal(err)
+			}
+			trigger, _ := tt.Find("Pick")
+			first, shown := tt.Find("Alpha")
+			second, _ := tt.Find("Beta")
+			search, hasSearch := tt.Find("Find option")
+			if !shown || first.Y+first.H != second.Y || hasSearch != tc.searchable {
+				t.Fatalf("unexpected rows or search: first=%v second=%v search=%v", first, second, search)
+			}
+			if tc.searchable {
+				if gap := first.Y - search.Y - search.H; gap != 4 {
+					t.Fatalf("search gap=%v want 4", gap)
+				}
+			} else if offset := first.Y - trigger.Y - trigger.H; offset != 8 {
+				t.Fatalf("trigger to first row=%v want 4pt anchor gap plus 4pt panel inset", offset)
+			}
+		})
+	}
+}

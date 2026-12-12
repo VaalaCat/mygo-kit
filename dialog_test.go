@@ -330,3 +330,49 @@ func countColor(img *image.RGBA, c ui.Color) int {
 	}
 	return n
 }
+
+// TestDialogShadow 验证对话框和命令面板绘制各预设的对话框阴影，保留边框。
+func TestDialogShadow(t *testing.T) {
+	for _, tc := range []struct {
+		style, palette string
+		wantShadow     bool
+	}{
+		{"workbench", "one", false}, {"sharp", "stone", false}, {"floating", "crimson", true},
+	} {
+		t.Run(tc.palette, func(t *testing.T) {
+			for _, component := range []struct {
+				label string
+				show  func(*ui.Context, *bool)
+			}{
+				{"Confirm action", func(c *ui.Context, open *bool) { DialogWith(c, open, DialogOpt{Title: "Confirm action"}, nil) }},
+				{"Type a command…", func(c *ui.Context, open *bool) {
+					CommandPalette(c, open, []Command{{ID: "one", Title: "New conversation"}})
+				}},
+			} {
+				t.Run(component.label, func(t *testing.T) {
+					theme, _ := BuildTheme(tc.style, tc.palette, false)
+					theme.Colors.Border = ui.Hex("#405060")
+					open := true
+					tt := ui.NewTester(func(c *ui.Context) {
+						ApplyTheme(c, theme)
+						ui.Box(c).Fill().Background(ui.Hex("#ffffff"))
+						component.show(c, &open)
+					}, 800, 520)
+					panel, shown := tt.Find(component.label)
+					if !shown || panel.W < 300 {
+						t.Fatalf("missing panel: %v, labels: %v", panel, tt.Texts())
+					}
+					x, y := panel.X+panel.W/2, panel.Y+panel.H
+					if !pixelNear(tt, x, y-.5, theme.Colors.Border, 1) || !pixelNear(tt, x, y-1.5, theme.Colors.Elevated, 1) {
+						t.Fatalf("panel bottom missing a 1pt border: %v", panel)
+					}
+					pixels := tt.Image()
+					shaded, background := pixels.RGBAAt(int(x), int(y)+2), pixels.RGBAAt(10, int(y)+2)
+					if (shaded != background) != tc.wantShadow {
+						t.Fatalf("shadow %v vs backdrop %v, want shadow=%v", shaded, background, tc.wantShadow)
+					}
+				})
+			}
+		})
+	}
+}
