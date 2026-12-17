@@ -3,8 +3,44 @@ package kit
 import (
 	"testing"
 
-	"github.com/egoist/mygo/ui"
+	s "github.com/VaalaCat/mygo/style"
+	"github.com/VaalaCat/mygo/ui"
 )
+
+// TestListRowLiveText 验证标题和元信息原位更新，行继续响应已经开始的点击。
+func TestListRowLiveText(t *testing.T) {
+	ui.TakeTurn(t)
+	for _, tc := range []struct{ name, description, suffix string }{
+		{"single line", "", ""},
+		{"two lines with suffix", "model", " (external)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// 1. 挂载列表行和响应式文字。
+			title, meta := ui.NewSignal("Worker"), ui.NewSignal("↑5 ↓2")
+			clicked := false
+			tt := ui.NewTester(func() {
+				ApplyTheme(OneLight())
+				PanelListRow(ListRowOpt{LiveTitle: title.Get, TitleSuffix: tc.suffix, Description: tc.description, LiveMeta: meta.Get}).OnClick(func() { clicked = true })
+			}, 390, 100)
+			defer tt.Close()
+			row, ok := tt.AccessNamed("Worker" + tc.suffix)
+			if !ok || !tt.HasText("↑5 ↓2") {
+				t.Fatalf("未显示初始标题或元信息：%q", tt.Texts())
+			}
+			// 2. 按住时刷新标题和元信息，再释放。
+			point := row.Bounds.Center()
+			tt.PressButton(point, 0, 1)
+			title.Set("Reviewer")
+			meta.Set("↑18 ↓4")
+			tt.Frame()
+			tt.ReleaseButton(point, 0)
+			updated, ok := tt.AccessNamed("Reviewer" + tc.suffix)
+			if !clicked || !ok || updated.Bounds != row.Bounds || !tt.HasText("↑18 ↓4") || tt.HasText("↑5 ↓2") {
+				t.Fatalf("行位置、点击或文字未保留：%v → %v，clicked=%v，%q", row.Bounds, updated.Bounds, clicked, tt.Texts())
+			}
+		})
+	}
+}
 
 // TestListRow 验证列表行的高度、缩进、选中底色、点击和操作按钮的显示时机。
 func TestListRow(t *testing.T) {
@@ -15,28 +51,32 @@ func TestListRow(t *testing.T) {
 		run  func(*testing.T)
 	}{
 		{"height-28-and-44-with-description", func(t *testing.T) {
-			var single, double ui.Rect
-			tt := ui.NewTester(func(c *ui.Context) {
-				ApplyTheme(c, theme)
-				ui.Column(c).Width(300).Gap(0).Children(func() {
-					single = ListRow(c.Key("single"), ListRowOpt{Icon: IconBot, Title: "One"}).Bounds()
-					double = ListRow(c.Key("double"), ListRowOpt{Icon: IconBot, Title: "Two", Description: "second line"}).Bounds()
+			var singleElement, doubleElement ui.Element
+			tt := ui.NewTester(func() {
+				ApplyTheme(theme)
+				ui.Column().Style(s.Width(300), s.Gap(0)).Children(func() {
+
+					singleElement = ListRow(ListRowOpt{Icon: IconBot, Title: "One"})
+
+					doubleElement = ListRow(ListRowOpt{Icon: IconBot, Title: "Two", Description: "second line"})
 				})
 			}, 400, 200)
 			tt.Frame()
+			single, double := singleElement.Bounds(), doubleElement.Bounds()
 			if single.H != 28 || double.H != 44 {
 				t.Fatalf("heights %v %v", single.H, double.H)
 			}
 		}},
 		{"two-line-text-keeps-4-padding-top-and-bottom", func(t *testing.T) {
-			var row ui.Rect
-			tt := ui.NewTester(func(c *ui.Context) {
-				ApplyTheme(c, theme)
-				ui.Column(c).Width(300).Gap(0).Children(func() {
-					row = ListRow(c, ListRowOpt{Title: "Two", Description: "second line"}).Bounds()
+			var rowElement ui.Element
+			tt := ui.NewTester(func() {
+				ApplyTheme(theme)
+				ui.Column().Style(s.Width(300), s.Gap(0)).Children(func() {
+					rowElement = ListRow(ListRowOpt{Title: "Two", Description: "second line"})
 				})
 			}, 400, 200)
 			tt.Frame()
+			row := rowElement.Bounds()
 			description, ok := tt.Find("second line")
 			if !ok || description.Y+description.H != row.Y+row.H-4 {
 				t.Fatalf("description %v row %v ok=%v", description, row, ok)
@@ -45,11 +85,12 @@ func TestListRow(t *testing.T) {
 		{"depth-indents-16-per-level", func(t *testing.T) {
 			// 行按钮的 Label 改成别的名字，Find 才会返回标题文字本身的位置。
 			names := []string{"zero", "one", "two"}
-			tt := ui.NewTester(func(c *ui.Context) {
-				ApplyTheme(c, theme)
-				ui.Column(c).Width(300).Gap(0).Children(func() {
+			tt := ui.NewTester(func() {
+				ApplyTheme(theme)
+				ui.Column().Style(s.Width(300), s.Gap(0)).Children(func() {
 					for depth, name := range names {
-						ListRow(c.Key(depth), ListRowOpt{Icon: IconFolder, Title: name, Depth: depth}).Label("row " + name)
+
+						ListRow(ListRowOpt{Icon: IconFolder, Title: name, Depth: depth}).Label("row " + name)
 					}
 				})
 			}, 400, 200)
@@ -65,29 +106,31 @@ func TestListRow(t *testing.T) {
 		{"disabled-row-has-no-hover-background", func(t *testing.T) {
 			// 同一个悬停位置：可用的行画悬停底色，禁用的行不画。
 			for _, disabled := range []bool{false, true} {
-				tt := ui.NewTester(func(c *ui.Context) {
-					ApplyTheme(c, theme)
-					ui.Column(c).Width(300).Gap(0).Children(func() {
-						ListRow(c.Key("row"), ListRowOpt{Title: "row"}).Disabled(disabled)
+				tt := ui.NewTester(func() {
+					ApplyTheme(theme)
+					ui.Column().Style(s.Width(300), s.Gap(0)).Children(func() {
+
+						ListRow(ListRowOpt{Title: "row"}).Disabled(disabled)
 					})
 				}, 400, 200)
 				tt.Frame()
 				row, _ := tt.Find("row")
-				tt.Move(row.X+row.W-8, row.Y+row.H/2)
-				if got := pixelNear(tt, row.X+row.W-8, row.Y+row.H/2, theme.Colors.HoverOverlay.Over(theme.Colors.Editor), 1); got == disabled {
+				tt.MoveTo(ui.Point{X: row.X + row.W - 8, Y: row.Y + row.H/2})
+				if got := pixelNear(tt, row.X+row.W-8, row.Y+row.H/2, theme.Colors.HoverOverlay.Over(theme.Colors.Canvas), 1); got == disabled {
 					t.Fatalf("disabled=%v hover background drawn=%v", disabled, got)
 				}
 			}
 		}},
 		{"selected-background-and-click", func(t *testing.T) {
 			selected, clicked := "b", ""
-			tt := ui.NewTester(func(c *ui.Context) {
-				ApplyTheme(c, theme)
-				ui.Column(c).Width(300).Gap(0).Children(func() {
+			tt := ui.NewTester(func() {
+				ApplyTheme(theme)
+				ui.Column().Style(s.Width(300), s.Gap(0)).Children(func() {
 					for _, name := range []string{"a", "b"} {
-						if ListRow(c.Key(name), ListRowOpt{Title: name, Selected: name == selected}).Clicked() {
+
+						ListRow(ListRowOpt{Title: name, Selected: name == selected}).OnClick(func() {
 							clicked = name
-						}
+						})
 					}
 				})
 			}, 400, 200)
@@ -102,24 +145,26 @@ func TestListRow(t *testing.T) {
 			}
 		}},
 		{"actions-show-on-hover-selected-and-focus", func(t *testing.T) {
-			selected, actions := false, 0
-			var row ui.Rect
-			tt := ui.NewTester(func(c *ui.Context) {
-				ApplyTheme(c, theme)
-				ui.Column(c).Width(300).Gap(0).Children(func() {
-					ListRow(c.Key("other"), ListRowOpt{Title: "other"})
-					row = ListRow(c.Key("row"), ListRowOpt{Title: "row", Selected: selected, Actions: func() {
-						if IconButton(c, IconEllipsis, "More").Clicked() {
-							actions++
-						}
-					}}).Bounds()
+			selected, actions := ui.NewSignal(false), 0
+			var rowElement ui.Element
+			tt := ui.NewTester(func() {
+				ApplyTheme(theme)
+				ui.Column().Style(s.Width(300), s.Gap(0)).Children(func() {
+
+					ListRow(ListRowOpt{Title: "other"})
+
+					ui.DynamicOn(selected.Get, func(chosen bool) {
+						rowElement = ListRow(ListRowOpt{Title: "row", Selected: chosen, Buttons: []IconAction{{Icon: IconEllipsis, Label: "More", OnClick: func() { actions++ }}}})
+					})
 				})
 			}, 400, 200)
 			tt.Frame()
+			row := rowElement.Bounds()
 			// 按钮可见时图标笔画让按钮范围内出现与角落底色不同的像素；不可见时整个范围都是行底色，与主题色和图标形状无关。
 			visible := func() bool {
 				button, _ := tt.Find("More")
 				img := tt.Image()
+
 				bg := img.RGBAAt(int(button.X)+1, int(button.Y)+1)
 				for y := int(button.Y); y < int(button.Y+button.H); y++ {
 					for x := int(button.X); x < int(button.X+button.W); x++ {
@@ -133,20 +178,20 @@ func TestListRow(t *testing.T) {
 			if visible() {
 				t.Fatal("actions visible with no hover, selection or focus")
 			}
-			tt.Move(row.X+20, row.Y+row.H/2)
+			tt.MoveTo(ui.Point{X: row.X + 20, Y: row.Y + row.H/2})
 			if !visible() {
 				t.Fatal("actions hidden while hovering")
 			}
-			tt.Move(row.X+row.W+100, row.Y+row.H/2)
+			tt.MoveTo(ui.Point{X: row.X + row.W + 100, Y: row.Y + row.H/2})
 			if visible() {
 				t.Fatal("actions still visible after the pointer left")
 			}
-			selected = true
+			selected.Set(true)
 			tt.Frame()
 			if !visible() {
 				t.Fatal("actions hidden while selected")
 			}
-			selected = false
+			selected.Set(false)
 			tt.Frame()
 			tt.Key(0, ui.KeyTab)
 			tt.Key(0, ui.KeyTab)
@@ -166,12 +211,15 @@ func TestListRow(t *testing.T) {
 // TestProjectTreeRows 选中与悬停填满整行，行高不随深度变化。
 func TestProjectTreeRows(t *testing.T) {
 	for _, theme := range []Theme{OneLight(), OneDark()} {
-		focused := true
-		tt := ui.NewTester(func(c *ui.Context) {
-			ApplyTheme(c, theme)
-			ui.Column(c).Width(300).Gap(0).Background(theme.Colors.Panel).Children(func() {
-				ProjectTreeRow(c.Key("file"), ProjectTreeRowOpt{Title: "source", Depth: 2, Icon: IconFileText, Selected: true, PanelFocused: focused})
-				ProjectTreeRow(c.Key("change"), ProjectTreeRowOpt{Title: "change", Status: "M", Icon: IconBranch})
+		focused := ui.NewSignal(true)
+		tt := ui.NewTester(func() {
+			ApplyTheme(theme)
+
+			ui.Column().Style(s.Width(300), s.Gap(0), s.Background(theme.Colors.Panel)).Children(func() {
+
+				ProjectTreeRow(ProjectTreeRowOpt{Title: "source", Depth: 2, Icon: IconFileText, Selected: true, PanelFocusWithin: focused.Get})
+
+				ProjectTreeRow(ProjectTreeRowOpt{Title: "change", Status: "M", Icon: IconBranch})
 			})
 		}, 300, 100)
 		a, _ := tt.Find("source")
@@ -179,13 +227,13 @@ func TestProjectTreeRows(t *testing.T) {
 		if a.H != 24 || b.Y != a.Y+24 || b.W != 300 {
 			t.Fatalf("tree %v change %v", a, b)
 		}
-		tt.Move(260, 36)
+		tt.MoveTo(ui.Point{X: 260, Y: 36})
 		for _, x := range []float32{2, 298} {
 			if !pixelNear(tt, x, 12, theme.Colors.Selected, 1) || !pixelNear(tt, x, 36, theme.Colors.Hover, 1) {
 				t.Fatalf("missing full-width selection/hover at %v", x)
 			}
 		}
-		focused = false
+		focused.Set(false)
 		tt.Frame()
 		if pixelNear(tt, 2, 12, theme.Colors.Selected, 1) {
 			t.Fatal("inactive selection still has panel focus")
@@ -201,13 +249,15 @@ func TestProjectTreeFocusAtViewportEdge(t *testing.T) {
 	}{{"workbench", "one", 0, 0, 1}, {"floating", "neutral", 8, 2, 2}, {"floating", "crimson", 8, 2, 2}} {
 		t.Run(tc.palette, func(t *testing.T) {
 			theme, _ := BuildTheme(tc.style, tc.palette, false)
-			tt := ui.NewTester(func(c *ui.Context) {
-				ApplyTheme(c, theme)
-				ProjectTreeList(c, func() {
+			tt := ui.NewTester(func() {
+				ApplyTheme(theme)
+
+				ProjectTreeList(func() {
 					for i, title := range []string{"First", "Second", "Third"} {
-						ProjectTreeRow(c.Key(title), ProjectTreeRowOpt{Title: title, Selected: i < 2, PanelFocused: true})
+
+						ProjectTreeRow(ProjectTreeRowOpt{Title: title, Selected: i < 2, PanelFocused: true})
 					}
-				}).Background(theme.Colors.Panel).Fill()
+				}).Style(s.Background(theme.Colors.Panel), s.Width(s.Fill), s.Height(s.Fill))
 			}, 200, 58)
 			tt.Frame()
 			bounds, ok := tt.Find("First")
@@ -223,6 +273,7 @@ func TestProjectTreeFocusAtViewportEdge(t *testing.T) {
 				step := float32(i)
 				for _, pt := range [][2]float32{{x, bounds.Y + step}, {x, bounds.Y + bounds.H - 1 - step}, {bounds.X + step, y}, {bounds.X + bounds.W - 1 - step, y}} {
 					if !pixelNear(tt, pt[0], pt[1], theme.Colors.BorderFocused, 0) {
+
 						t.Errorf("focus hidden at %v: %v", pt, tt.Image().RGBAAt(int(pt[0]), int(pt[1])))
 					}
 				}
@@ -241,5 +292,172 @@ func TestProjectTreeFocusAtViewportEdge(t *testing.T) {
 			}
 			t.Logf("radius %dpt; %dpt focus ring; outside inset %dpt", tc.radius, tc.ringWidth, tc.inset)
 		})
+	}
+}
+
+// TestProjectTreeColumns 验证根目录和改动行的文字起点一致，子目录按层级缩进。
+func TestProjectTreeColumns(t *testing.T) {
+	for _, tc := range []struct {
+		style                string
+		inset, indent, start float32
+	}{{"workbench", 6, 20, 28}, {"floating", 12, 16, 32}} {
+		t.Run(tc.style, func(t *testing.T) {
+			// 1. 在同一列依次绘制文件、子项和改动。
+			theme, _ := BuildTheme(tc.style, "one", false)
+			tt := ui.NewTester(func() {
+				ApplyTheme(theme)
+				ProjectTreeList(func() {
+					for i, opt := range []ProjectTreeRowOpt{{Title: "root", Icon: IconFileText}, {Title: "nested", Icon: IconFileText, Depth: 1}, {Title: "modified", Status: "M"}} {
+
+						ProjectTreeRow(opt).Key(i).Label("row-" + opt.Title)
+					}
+				})
+			}, 360, 140)
+			tt.Frame()
+			// 2. 标题与状态位使用同一套位置，命中区覆盖整行。
+			for _, name := range []string{"root", "nested", "modified"} {
+				if row, ok := tt.Find("row-" + name); !ok || row.H != 24 || row.W != 360-2*theme.PanelListInset() {
+					t.Errorf("%s 行尺寸 %v", name, row)
+				}
+			}
+			for _, item := range []struct {
+				label string
+				x     float32
+			}{{"root", tc.start}, {"nested", tc.start + tc.indent}, {"M", tc.inset}, {"modified", tc.start}} {
+				r, ok := tt.Find(item.label)
+				if !ok || r.X != item.x {
+					t.Errorf("%s: %v want x=%v", item.label, r, item.x)
+				}
+			}
+		})
+	}
+}
+
+// TestProjectTreePanelFocus 验证跨面板切换焦点时选中行变色且每次点击都到达原行。
+func TestProjectTreePanelFocus(t *testing.T) {
+	theme := OneLight()
+	clicks := 0
+	tt := ui.NewTester(func() {
+		ApplyTheme(theme)
+		ui.Column().Style(s.Width(300), s.Gap(0), s.Background(theme.Colors.Panel)).Children(func() {
+			panel := ui.Column()
+			panel.Children(func() {
+				ProjectTreeRow(ProjectTreeRowOpt{Title: "source", Selected: true, PanelFocusWithin: panel.FocusWithin}).OnClick(func() { clicks++ })
+				ProjectTreeRow(ProjectTreeRowOpt{Title: "other"})
+			})
+			Button("Outside")
+		})
+	}, 300, 120)
+	defer tt.Close()
+	for _, step := range []struct {
+		target  string
+		focused bool
+		clicks  int
+	}{{"Outside", false, 0}, {"source", true, 1}, {"other", true, 1}, {"Outside", false, 1}, {"source", true, 2}} {
+		if err := tt.Click(step.target); err != nil {
+			t.Fatal(err)
+		}
+		if clicks != step.clicks {
+			t.Fatalf("after %s: clicks=%d want %d", step.target, clicks, step.clicks)
+		}
+		if got := pixelNear(tt, 260, 12, theme.Colors.Selected, 1); got != step.focused {
+			t.Fatalf("after %s: focused selection=%v want %v", step.target, got, step.focused)
+		}
+	}
+}
+
+// TestRowSlots 验证同一列的组头和会话行操作保持相同档位和中心线。
+func TestRowSlots(t *testing.T) {
+	for _, touch := range []bool{false, true} {
+		theme, _ := BuildTheme("workbench", "one", false, ThemeOptions{Touch: touch})
+		tt := ui.NewTester(func() {
+			ApplyTheme(theme)
+			ui.Column().Style(s.Gap(0)).Children(func() {
+				ListRow(ListRowOpt{Group: true, Title: "Project", Buttons: []IconAction{{Icon: IconPlus, Label: "Add"}, {Icon: IconEllipsis, Label: "Group menu"}}})
+				ListRow(ListRowOpt{Title: "Chat", Leading: func() { StatusDot(theme.Colors.Accent) }, Buttons: []IconAction{{Icon: IconEllipsis, Label: "Chat menu"}}})
+			})
+		}, 390, 180)
+		defer tt.Close()
+		add, _ := tt.Find("Add")
+		a, _ := tt.Find("Group menu")
+		b, _ := tt.Find("Chat menu")
+		spec := theme.IconButtonStyle(IconButtonRow)
+		if add.H != spec.Target || a.W != spec.Target || a.X != b.X || a.H != b.H || a.Center().Y != add.Center().Y || b.Y-a.Y != theme.Metrics.RowHeight {
+			t.Fatalf("touch=%v: %v %v %v", touch, add, a, b)
+		}
+	}
+}
+
+// TestListRowActionGap 验证桌面操作保留四点间距，触控热区连续排列。
+func TestListRowActionGap(t *testing.T) {
+	for _, tc := range []struct {
+		touch bool
+		gap   float32
+	}{{false, 4}, {true, 0}} {
+		tt := ui.NewTester(func() {
+			theme, _ := BuildTheme("workbench", "one", false, ThemeOptions{Touch: tc.touch})
+			ApplyTheme(theme)
+			ListRow(ListRowOpt{Title: "Project", Selected: true, Buttons: []IconAction{{Icon: IconPlus, Label: "Add"}, {Icon: IconEllipsis, Label: "More"}}})
+		}, 320, 100)
+		a, ok := tt.Find("Add")
+		b, found := tt.Find("More")
+		if !ok || !found || b.X-a.X-a.W != tc.gap {
+			t.Errorf("touch=%v add=%v more=%v want gap=%v", tc.touch, a, b, tc.gap)
+		}
+		tt.Close()
+	}
+}
+
+// TestTouchPopupHighlight 验证自动聚焦和手指点选都不留下悬停底色。
+func TestTouchPopupHighlight(t *testing.T) {
+	for _, tap := range []bool{false, true} {
+		highlight := ui.NewSignal(ui.Element{})
+		tt := ui.NewTester(func() {
+			theme, _ := BuildTheme("workbench", "one", false, ThemeOptions{Touch: true})
+			ApplyTheme(theme)
+			ui.Column().Children(func() {
+				ListRow(ListRowOpt{Title: "First", PopoverHighlight: highlight}).AutoFocus()
+				ListRow(ListRowOpt{Title: "Second", PopoverHighlight: highlight})
+			})
+		}, 320, 140)
+		if tap {
+			r, _ := tt.Find("Second")
+			tt.FingerDown(r.Center())
+			tt.FingerUp(r.Center())
+		}
+		if highlight.Peek().Valid() {
+			t.Fatal("non-keyboard highlight")
+		}
+		tt.Close()
+	}
+}
+
+// TestRowActionsTouch 验证无悬停时触屏操作可直接点击，桌面悬停后才响应。
+func TestRowActionsTouch(t *testing.T) {
+	for _, touch := range []bool{false, true} {
+		calls := 0
+		tt := ui.NewTester(func() {
+			theme, _ := BuildTheme("workbench", "one", false, ThemeOptions{Touch: touch})
+			ApplyTheme(theme)
+			row := ui.Row()
+			row.Children(func() {
+				ui.Text("Pending")
+				RevealListRowActions(row, IconButton(IconX, "Remove").OnClick(func() { calls++ }))
+			})
+		}, 320, 100)
+		defer tt.Close()
+		r, _ := tt.Find("Remove")
+		tt.FingerDown(r.Center())
+		tt.FingerUp(r.Center())
+		if (calls == 1) != touch {
+			t.Errorf("touch=%v calls=%d", touch, calls)
+		}
+		if !touch {
+			tt.Hover("Remove")
+			tt.Click("Remove")
+			if calls != 1 {
+				t.Fatal(calls)
+			}
+		}
 	}
 }

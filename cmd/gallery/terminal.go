@@ -6,24 +6,25 @@ import (
 	"time"
 
 	kit "github.com/VaalaCat/mygo-kit"
-	"github.com/egoist/mygo/ui"
+	s "github.com/VaalaCat/mygo/style"
+	"github.com/VaalaCat/mygo/ui"
 )
 
 // terminalDemo 保存画廊终端页的状态：示例输出、进度行和本地回显。
 type terminalDemo struct {
 	state    *kit.TerminalState
 	progress int
-	lastTick time.Time
-	resizes  int
+
+	resizes *ui.Signal[int]
 	// mouse 表示示例程序已开启鼠标上报：点击、拖动和滚轮会作为转义序列回显。
-	mouse bool
+	mouse *ui.Signal[bool]
 }
 
 var terminalPage = newTerminalDemo()
 
 // newTerminalDemo 创建终端并写入带颜色、256 色、真彩色、样式和光标移动的示例。
 func newTerminalDemo() *terminalDemo {
-	d := &terminalDemo{state: kit.NewTerminalState(24, 80), progress: -1}
+	d := &terminalDemo{state: kit.NewTerminalState(24, 80), progress: -1, mouse: ui.NewSignal(false), resizes: ui.NewSignal(0)}
 	var b strings.Builder
 	b.WriteString("\x1b[1mkit.Terminal\x1b[0m  \x1b[2mvt emulator, theme ANSI palette\x1b[0m\r\n\r\n")
 	// 1. 十六色：前景一行，背景一行。
@@ -65,8 +66,8 @@ func (d *terminalDemo) restart() {
 
 // toggleMouse 开关鼠标上报：开启后点击、拖动和滚轮以 SGR 序列回显，按住 Shift 仍可选择文字和回看。
 func (d *terminalDemo) toggleMouse() {
-	d.mouse = !d.mouse
-	if d.mouse {
+	d.mouse.Set(!d.mouse.Peek())
+	if d.mouse.Peek() {
 		d.state.Write([]byte("\r\n\x1b[2mmouse reporting on: click, drag or scroll to see SGR reports; hold Shift to select\x1b[0m\r\n$ "))
 		d.state.Write([]byte("\x1b[?1002h\x1b[?1006h"))
 		return
@@ -111,35 +112,45 @@ func (d *terminalDemo) echo(data []byte) {
 }
 
 func init() {
-	register(page{name: "Terminal", order: 41, view: func(c *ui.Context) {
+	register(page{name: "Terminal", order: 41, view: func() {
+		c := ui.Current()
 		d := terminalPage
-		// 1. 进度行每 100ms 推进一次，结束后停止请求帧。
-		if d.progress >= 0 && c.Now().Sub(d.lastTick) >= 100*time.Millisecond {
-			d.lastTick = c.Now()
+		// 1. 只在进度演示期间定时推进，离开页面时取消下一次更新。
+		var cancel, tick func()
+		tick = func() {
 			d.tick()
+			if d.progress >= 0 {
+				cancel = c.After(100*time.Millisecond, tick)
+			}
 		}
 		if d.progress >= 0 {
-			c.After(100 * time.Millisecond)
+			tick()
 		}
-		// 2. 顶栏显示行列数，终端占满页面其余空间。
-		ui.Column(c).Grow(1).Children(func() {
-			rows, cols := d.state.Size()
-			kit.Header(c, fmt.Sprintf(t(c, "%d rows × %d cols · resized %d times"), rows, cols, d.resizes), func() {
-				if kit.Button(c, t(c, "Run progress")).Clicked() {
-					d.restart()
-				}
-				label := "Mouse reporting: off"
-				if d.mouse {
-					label = "Mouse reporting: on"
-				}
-				if kit.Button(c, t(c, label)).Clicked() {
-					d.toggleMouse()
-				}
+		ui.OnCleanup(func() {
+			if cancel != nil {
+				cancel()
+			}
+		})
+		// 2. 顶栏跟随终端尺寸和鼠标上报状态。
+		ui.Column().Style(s.Grow(1)).Children(func() {
+			ui.Dynamic(func() {
+				rows, cols := d.state.Size()
+				kit.Header(fmt.Sprintf(t("%d rows × %d cols · resized %d times"), rows, cols, d.resizes.Get()), func() {
+					kit.Button(t("Run progress")).OnClick(func() {
+						if cancel != nil {
+							cancel()
+						}
+						d.restart()
+						tick()
+					})
+					label := "Mouse reporting: off"
+					if d.mouse.Get() {
+						label = "Mouse reporting: on"
+					}
+					kit.Button(t(label)).OnClick(d.toggleMouse)
+				})
 			})
-			kit.Terminal(c, d.state, kit.TerminalOpt{
-				OnInput:  d.echo,
-				OnResize: func(int, int) { d.resizes++ },
-			})
+			kit.Terminal(d.state, kit.TerminalOpt{OnInput: d.echo, OnResize: func(int, int) { d.resizes.Set(d.resizes.Peek() + 1) }})
 		})
 	}})
 }

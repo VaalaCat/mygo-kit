@@ -10,10 +10,11 @@ import (
 	"sync"
 	"sync/atomic"
 
+	mygostyle "github.com/VaalaCat/mygo/style"
+	"github.com/VaalaCat/mygo/ui"
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/charmbracelet/x/vt"
-	"github.com/egoist/mygo/ui"
 )
 
 // 终端的固定参数：滚动历史行数与下划线、竖线光标的粗细。
@@ -55,6 +56,7 @@ type TerminalState struct {
 	bracketedPaste  bool
 	closed          bool
 	input           atomic.Pointer[func([]byte)]
+	outputChanged   func()
 	scrollOffset    int
 	scrollRemainder float32
 	selection       [2]terminalPoint
@@ -146,6 +148,9 @@ func (s *TerminalState) Write(data []byte) {
 		s.scrollOffset += s.emu.ScrollbackLen() - before
 	}
 	s.scrollOffset = min(s.scrollOffset, s.historyLines())
+	if s.outputChanged != nil {
+		s.outputChanged()
+	}
 }
 
 // Close 结束转发自动应答的 goroutine；之后的 Write 被忽略。
@@ -323,16 +328,16 @@ type terminalMetrics struct {
 	padX, padY            float32
 }
 
-// terminalCellMetrics 测量主题等宽字体的字符格，行高取 12/16。
-func terminalCellMetrics(c *ui.Context, t Theme) terminalMetrics {
+// terminalCellMetrics 测量主题等宽字体的字符格，行高至少为默认网格高度。
+func terminalCellMetrics(t Theme) terminalMetrics {
 	// 1. 十个字符取平均，避免小数前进宽度被取整。
 	const sample = 10
-	width, height := c.MeasureText(0, ui.Span{Text: strings.Repeat("M", sample), Font: t.Typography.MonoFont, Size: t.Typography.CodeSize})
-	cellHeight := t.Space(4)
+	layout := ui.ShapeText(strings.Repeat("M", sample), mygostyle.Of(mygostyle.Font(t.Typography.MonoFont), mygostyle.FontSize(t.Typography.TerminalSize)), 0)
+	cellHeight := max(t.Space(4), layout.Height)
 	return terminalMetrics{
-		cellWidth:  width / sample,
+		cellWidth:  layout.Width / sample,
 		cellHeight: cellHeight,
-		textOffset: float32(math.Floor(float64((cellHeight-height)/2 + .5))),
+		textOffset: float32(math.Floor(float64((cellHeight-layout.Height)/2 + .5))),
 		padX:       t.Space(3),
 		padY:       t.Space(1),
 	}
@@ -355,40 +360,141 @@ func (m terminalMetrics) cellRect(origin ui.Rect, row, col, cols int) ui.Rect {
 // Terminal 绘制终端：等宽 12/16（系统等宽字体），16 色用主题 ANSI，支持 256 色与真彩色、光标、滚动历史、选择复制（双击选词、三击选行）。
 // 程序开启鼠标上报（DEC 模式 9、1000-1003，SGR 编码）后，点击、拖动、移动和滚轮交给程序，按住 Shift 仍可本地选择和回看。
 // 元素默认填满父容器剩余空间，背景为编辑器色；点击获得焦点，焦点只体现在光标上。
-func Terminal(c *ui.Context, state *TerminalState, opt TerminalOpt) ui.Element {
+func Terminal(state *TerminalState, opt TerminalOpt) ui.Element {
 	// 1. 登记当前的输入回调，并测量字符格。
-	t := GetTheme(c)
-	m := terminalCellMetrics(c, t)
-	state.input.Store(&opt.OnInput)
-	services := c.Services()
-	root := ui.Box(c).Grow(1).MinWidth(0).MinHeight(0).Clip().Background(t.Colors.Editor).Focusable().FocusRing(false).Cursor(ui.CursorText)
-	// 屏幕文字作为无障碍值，读屏和自动化测试都能读到终端当前的内容。
-	root.Label(text(c, "terminal")).Value(state.Text())
-	// 2. 用上一帧的布局尺寸换算行列，变化时同步模拟器并通知应用。
-	if bounds := root.LayoutBounds(); bounds.W > 0 && bounds.H > 0 {
-		rows, cols := m.grid(bounds.W, bounds.H)
-		if state.resize(rows, cols) && opt.OnResize != nil {
-			opt.OnResize(rows, cols)
+	c := ui.Current()
+	t := GetTheme()
+	m := terminalCellMetrics(t)
+	root := ui.Box().Style(mygostyle.Grow(1), mygostyle.MinWidth(0), mygostyle.MinHeight(0), mygostyle.Overflow(mygostyle.Clip), mygostyle.Background(t.Colors.Canvas), mygostyle.Cursor(mygostyle.CursorText)).FocusRing(false)
+	client := &terminalClient{state: state, root: root, metrics: m, opt: opt}
+	var screen *ui.Signal[string]
+	// 2. 后台写入只提交一次待处理的刷新，卸载后解除回调。
+	var pending atomic.Bool
+	state.mu.Lock()
+	state.input.Store(&client.opt.OnInput)
+	state.outputChanged = func() {
+		if pending.Swap(true) {
+			return
 		}
+		c.Post(func() {
+			pending.Store(false)
+			if root.Valid() {
+				screen.Set(state.Text())
+				root.Repaint()
+			}
+		})
 	}
-	// 3. 输入法候选框跟随光标；绘制时若尺寸与状态不符，再请求一帧去同步。
-	caret := state.caretRect(m)
-	focused := root.Focused()
-	root.TextCaret(caret).HandleInput(func(ev ui.InputEvent) bool { return state.handleInput(services, ev, m, opt) })
-	root.Draw(func(p *ui.Painter, r ui.Rect) {
-		if rows, cols := m.grid(r.W, r.H); !state.hasSize(rows, cols) {
-			c.Invalidate()
+	state.mu.Unlock()
+	screen = ui.NewSignal(state.Text())
+	root.Label(text("terminal")).Value(screen).TextInputClient(client)
+	ui.OnCleanup(func() {
+		state.mu.Lock()
+		if state.input.CompareAndSwap(&client.opt.OnInput, nil) {
+			state.outputChanged = nil
+			state.preedit = ""
 		}
-		state.paint(p, r, t, m, focused)
+		state.mu.Unlock()
 	})
+	// 3. 布局变化后同步行列数和无障碍文本。
+	ui.Watch(root.Size().Get, func(size, _ ui.Size) {
+		if size.Width <= 0 || size.Height <= 0 {
+			return
+		}
+		rows, cols := m.grid(size.Width, size.Height)
+		if state.resize(rows, cols) {
+			screen.Set(state.Text())
+			root.Repaint()
+			if opt.OnResize != nil {
+				opt.OnResize(rows, cols)
+			}
+		}
+	})
+	// 4. 事件直接修改终端，焦点变化和输入都请求重画。
+	root.OnKey(func(ev ui.KeyEvent) bool {
+		handled := state.handleKeyDown(ev, opt)
+		if handled {
+			root.Repaint()
+		}
+		return handled
+	})
+	root.TouchScrollable(false, true).OnPointer(func(ev ui.PointerEvent) {
+		if state.handlePointer(ev, m) {
+			root.Repaint()
+		}
+	})
+	root.OnPointerMove(func(x, y float32) {
+		state.handlePointer(ui.PointerEvent{Kind: ui.PointerMove, Button: -1, X: x, Y: y, Mods: c.Modifiers()}, m)
+	})
+	root.OnScroll(func(ev ui.ScrollEvent) bool {
+		handled := state.handleScroll(ev, m)
+		if handled {
+			root.Repaint()
+		}
+		return handled
+	})
+	focused := ui.NewMemo(func() bool { return root.Focused() && c.WindowActive().Get() })
+	ui.Effect(func() { focused.Get(); root.Repaint() })
+	root.Draw(func(p *ui.Painter, r ui.Rect) { state.paint(p, r, t, m, focused.Peek()) })
 	return root
 }
 
-// hasSize 判断终端当前行列数是否等于 rows、cols。
-func (s *TerminalState) hasSize(rows, cols int) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.rows == rows && s.cols == cols
+// terminalClient 向输入法提供光标处的组字文本，提交后把文字交给终端程序。
+type terminalClient struct {
+	state     *TerminalState
+	root      ui.Element
+	metrics   terminalMetrics
+	opt       TerminalOpt
+	selection ui.TextInputRange
+}
+
+func (c *terminalClient) TextForRange(r ui.TextInputRange) (string, ui.TextInputRange) {
+	// 1. 系统范围用 UTF-16 表示，切片按 UTF-8 字节取值。
+	text := c.state.preedit
+	start := ui.UTF16ByteOffset(text, r.Start)
+	end := ui.UTF16ByteOffset(text, max(r.Start, r.End))
+	return text[start:end], ui.TextInputRange{Start: ui.UTF16Len(text[:start]), End: ui.UTF16Len(text[:end])}
+}
+
+func (c *terminalClient) Selection() ui.TextInputSelection {
+	return ui.TextInputSelection{Range: c.selection}
+}
+
+func (c *terminalClient) MarkedRange() (ui.TextInputRange, bool) {
+	return ui.TextInputRange{End: ui.UTF16Len(c.state.preedit)}, c.state.preedit != ""
+}
+
+func (c *terminalClient) ReplaceText(_ *ui.TextInputRange, text string) {
+	c.selection = ui.TextInputRange{}
+	c.state.handleText(text, c.opt)
+	c.root.Repaint()
+}
+
+func (c *terminalClient) SetMarkedText(_ *ui.TextInputRange, text string, selected ui.TextInputRange) {
+	c.selection = selected
+	c.state.preedit = text
+	c.root.Repaint()
+}
+
+func (c *terminalClient) UnmarkText() {
+	c.SetMarkedText(nil, "", ui.TextInputRange{})
+}
+
+func (c *terminalClient) BoundsForRange(r ui.TextInputRange) (ui.Rect, ui.TextInputRange, bool) {
+	return c.state.caretRect(c.metrics), r, true
+}
+
+func (c *terminalClient) IndexForPoint(ui.Point) (int, bool) { return c.selection.End, true }
+
+func (c *terminalClient) Command(name string, run bool) bool {
+	// 1. 菜单询问可用状态时不执行命令。
+	if !run {
+		return name == "copy" || name == "paste" || name == "selectAll"
+	}
+	handled := c.state.handleCommand(name, c.opt)
+	if handled {
+		c.root.Repaint()
+	}
+	return handled
 }
 
 // caretRect 返回光标格相对元素的矩形，供输入法定位候选框。
@@ -401,7 +507,7 @@ func (s *TerminalState) caretRect(m terminalMetrics) ui.Rect {
 
 // terminalStyle 是一个格子解析后的显示样式。
 type terminalStyle struct {
-	fg, bg                          ui.Color
+	fg, bg                          mygostyle.Color
 	bold, italic, underline, strike bool
 }
 
@@ -413,7 +519,7 @@ type terminalRun struct {
 }
 
 // terminalColor 把模拟器的颜色换成界面颜色：0-15 取主题，16-255 取标准色表，其余直接取 RGB。
-func terminalColor(value color.Color, t Theme) ui.Color {
+func terminalColor(value color.Color, t Theme) mygostyle.Color {
 	// 1. 索引色走主题与 256 色表，真彩色逐分量取高八位。
 	switch v := value.(type) {
 	case ansi.BasicColor:
@@ -422,13 +528,13 @@ func terminalColor(value color.Color, t Theme) ui.Color {
 		return ansiColor(int(v), t)
 	}
 	r, g, b, _ := value.RGBA()
-	return ui.RGB(uint8(r>>8), uint8(g>>8), uint8(b>>8))
+	return mygostyle.RGB(uint8(r>>8), uint8(g>>8), uint8(b>>8))
 }
 
 // resolveTerminalStyle 解析格子样式：默认前景取主题文字色，背景取透明；反色互换，弱化向背景靠拢。
 func resolveTerminalStyle(style uv.Style, t Theme) terminalStyle {
 	// 1. 默认色取主题，显式色按类型转换。
-	fg, bg := t.Colors.Text, ui.Transparent
+	fg, bg := t.Colors.Text, mygostyle.Transparent
 	if style.Fg != nil {
 		fg = terminalColor(style.Fg, t)
 	}
@@ -437,14 +543,14 @@ func resolveTerminalStyle(style uv.Style, t Theme) terminalStyle {
 	}
 	// 2. 反色时透明背景视为编辑器色。
 	if style.Attrs&uv.AttrReverse != 0 {
-		if bg == ui.Transparent {
-			bg = t.Colors.Editor
+		if bg == mygostyle.Transparent {
+			bg = t.Colors.Canvas
 		}
 		fg, bg = bg, fg
 	}
 	base := bg
-	if base == ui.Transparent {
-		base = t.Colors.Editor
+	if base == mygostyle.Transparent {
+		base = t.Colors.Canvas
 	}
 	if style.Attrs&uv.AttrFaint != 0 {
 		fg = fg.Mix(base, .5)
@@ -517,7 +623,7 @@ func (s *TerminalState) paint(p *ui.Painter, r ui.Rect, t Theme, m terminalMetri
 		runs := s.rowRuns(line, t)
 		// 2. 先画背景，再画选择，最后画文字。
 		for _, run := range runs {
-			if run.style.bg != ui.Transparent {
+			if run.style.bg != mygostyle.Transparent {
 				p.Fill(m.cellRect(origin, row, run.col, run.cols), run.style.bg, 0)
 			}
 		}
@@ -542,7 +648,7 @@ func (s *TerminalState) paintRun(p *ui.Painter, t Theme, m terminalMetrics, rect
 	if run.style.bold {
 		weight = 700
 	}
-	span := ui.Span{Text: run.text, Font: t.Typography.MonoFont, Size: t.Typography.CodeSize, Weight: weight, Italic: run.style.italic, Color: run.style.fg, Underline: run.style.underline, Strikethrough: run.style.strike}
+	span := ui.Span{Text: run.text, Style: mygostyle.Of(mygostyle.Font(t.Typography.MonoFont), mygostyle.FontSize(t.Typography.TerminalSize), mygostyle.FontWeight(mygostyle.Weight(weight)), mygostyle.Italic(run.style.italic), mygostyle.TextColor(run.style.fg), mygostyle.Underline(run.style.underline), mygostyle.Strikethrough(run.style.strike))}
 	p.RichText(rect.X, rect.Y+m.textOffset, 0, span)
 }
 
@@ -563,12 +669,12 @@ func (s *TerminalState) paintCursor(p *ui.Painter, t Theme, m terminalMetrics, o
 	// 2. 输入法组字中的文字盖在光标处并加下划线。
 	if s.preedit != "" {
 		width := float32(len([]rune(s.preedit)))
-		p.Fill(ui.Rect{X: rect.X, Y: rect.Y, W: width * m.cellWidth * 2, H: rect.H}, t.Colors.Editor, 0)
-		p.RichText(rect.X, rect.Y+m.textOffset, 0, ui.Span{Text: s.preedit, Font: t.Typography.MonoFont, Size: t.Typography.CodeSize, Color: t.Colors.Text, Underline: true})
+		p.Fill(ui.Rect{X: rect.X, Y: rect.Y, W: width * m.cellWidth * 2, H: rect.H}, t.Colors.Canvas, 0)
+		p.RichText(rect.X, rect.Y+m.textOffset, 0, ui.Span{Text: s.preedit, Style: mygostyle.Of(mygostyle.Font(t.Typography.MonoFont), mygostyle.FontSize(t.Typography.TerminalSize), mygostyle.TextColor(t.Colors.Text), mygostyle.Underline(true))})
 		return
 	}
 	if !focused {
-		p.Stroke(rect, t.Colors.Text, 0, 1)
+		p.Border(rect, t.Colors.Text, 1, 0)
 		return
 	}
 	switch s.cursorStyle {
@@ -579,7 +685,7 @@ func (s *TerminalState) paintCursor(p *ui.Painter, t Theme, m terminalMetrics, o
 	default:
 		p.Fill(rect, t.Colors.Text, 0)
 		if cell != nil && strings.TrimSpace(cell.Content) != "" {
-			p.RichText(rect.X, rect.Y+m.textOffset, 0, ui.Span{Text: cell.Content, Font: t.Typography.MonoFont, Size: t.Typography.CodeSize, Color: t.Colors.Editor})
+			p.RichText(rect.X, rect.Y+m.textOffset, 0, ui.Span{Text: cell.Content, Style: mygostyle.Of(mygostyle.Font(t.Typography.MonoFont), mygostyle.FontSize(t.Typography.TerminalSize), mygostyle.TextColor(t.Colors.Canvas))})
 		}
 	}
 }
@@ -596,30 +702,8 @@ func (s *TerminalState) send(opt TerminalOpt, data string) {
 	}
 }
 
-// handleInput 处理键盘、输入法、编辑命令、指针选择和滚轮；返回是否接管了事件。
-func (s *TerminalState) handleInput(services ui.Services, ev ui.InputEvent, m terminalMetrics, opt TerminalOpt) bool {
-	switch ev.Kind {
-	case ui.InputKeyDown:
-		return s.handleKeyDown(services, ev, opt)
-	case ui.InputText:
-		return s.handleText(ev.Text, opt)
-	case ui.InputCompose:
-		s.mu.Lock()
-		s.preedit = ev.Text
-		s.mu.Unlock()
-		return true
-	case ui.InputCommand:
-		return s.handleCommand(services, ev.Text, opt)
-	case ui.InputPointerDown, ui.InputPointerMove, ui.InputPointerUp:
-		return s.handlePointer(ev, m)
-	case ui.InputScroll:
-		return s.handleScroll(ev, m)
-	}
-	return false
-}
-
 // handleText 发送键盘输入或输入法上屏的文字；控制字符由按键编码负责，这里丢弃。
-func (s *TerminalState) handleText(text string, opt TerminalOpt) bool {
+func (s *TerminalState) handleText(text string, opt TerminalOpt) {
 	// 1. 上屏后组字文字消失。
 	s.mu.Lock()
 	s.preedit = ""
@@ -631,14 +715,13 @@ func (s *TerminalState) handleText(text string, opt TerminalOpt) bool {
 		return r
 	}, text)
 	s.send(opt, printable)
-	return true
 }
 
 // handleKeyDown 处理一次按键：复制粘贴、翻页滚动、转义序列；会输入文字的按键等待随后的文字事件。
-func (s *TerminalState) handleKeyDown(services ui.Services, ev ui.InputEvent, opt TerminalOpt) bool {
+func (s *TerminalState) handleKeyDown(ev ui.KeyEvent, opt TerminalOpt) bool {
 	// 1. 剪贴板快捷键。
 	if action := terminalClipboardAction(runtime.GOOS, ev.Mods, ev.Key); action != "" {
-		return s.handleCommand(services, action, opt)
+		return s.handleCommand(action, opt)
 	}
 	// 2. Shift+PageUp/PageDown 翻看历史，不发给程序。
 	if ev.Mods == ui.Shift && (ev.Key == ui.KeyPageUp || ev.Key == ui.KeyPageDown) {
@@ -664,17 +747,17 @@ func (s *TerminalState) handleKeyDown(services ui.Services, ev ui.InputEvent, op
 }
 
 // handleCommand 执行复制、粘贴和全选；复制与粘贴同时服务编辑菜单和快捷键。
-func (s *TerminalState) handleCommand(services ui.Services, name string, opt TerminalOpt) bool {
+func (s *TerminalState) handleCommand(name string, opt TerminalOpt) bool {
 	switch name {
 	case "copy":
 		s.mu.Lock()
 		text := s.selectedText()
 		s.mu.Unlock()
 		if text != "" {
-			services.WriteClipboard(text)
+			ui.Current().WriteClipboard(text)
 		}
 	case "paste":
-		text := services.ReadClipboard()
+		text := ui.Current().Clipboard().Text()
 		if text == "" {
 			return true
 		}
@@ -739,14 +822,14 @@ func (s *TerminalState) selectWord(point terminalPoint) {
 
 // handlePointer 处理指针：程序开启鼠标上报时交给程序（按住 Shift 除外）；否则左键拖动选择格子，
 // 双击选单词，三击选整行，拖到面板外时每个移动事件滚动一行。
-func (s *TerminalState) handlePointer(ev ui.InputEvent, m terminalMetrics) bool {
+func (s *TerminalState) handlePointer(ev ui.PointerEvent, m terminalMetrics) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.reportPointer(ev, m) {
 		return true
 	}
 	switch ev.Kind {
-	case ui.InputPointerDown:
+	case ui.PointerPress:
 		if ev.Button != 0 {
 			return false
 		}
@@ -762,7 +845,7 @@ func (s *TerminalState) handlePointer(ev ui.InputEvent, m terminalMetrics) bool 
 			s.hasSelection, s.selecting = true, false
 		}
 		return true
-	case ui.InputPointerMove:
+	case ui.PointerMove:
 		if !s.selecting {
 			return false
 		}
@@ -782,12 +865,12 @@ func (s *TerminalState) handlePointer(ev ui.InputEvent, m terminalMetrics) bool 
 }
 
 // reportPointer 把按下、移动和松开按鼠标上报模式交给程序，返回是否已上报；调用方持有 s.mu。
-func (s *TerminalState) reportPointer(ev ui.InputEvent, m terminalMetrics) bool {
+func (s *TerminalState) reportPointer(ev ui.PointerEvent, m terminalMetrics) bool {
 	// 1. 没有上报模式、按住 Shift（本地选择）或不认识的按键时，指针留给本地处理。
 	tracking := s.mouseTracking()
 	row, col := s.screenCell(ev.X, ev.Y, m)
 	switch ev.Kind {
-	case ui.InputPointerDown:
+	case ui.PointerPress:
 		button, ok := terminalMouseButton(ev.Button)
 		if tracking == terminalMouseOff || ev.Mods&ui.Shift != 0 || !ok {
 			return false
@@ -797,7 +880,7 @@ func (s *TerminalState) reportPointer(ev ui.InputEvent, m terminalMetrics) bool 
 		s.mouseReporting, s.mouseButton, s.mouseCell = true, button, [2]int{row, col}
 		s.emu.SendMouse(vt.MouseClick(uv.Mouse{X: col, Y: row, Button: button, Mod: terminalMouseMods(ev.Mods)}))
 		return true
-	case ui.InputPointerMove:
+	case ui.PointerMove:
 		// 3. 按住已上报的按键拖动需要拖动级别；没有按键的移动需要全移动级别；格子没变就不重复上报。
 		button := vt.MouseNone
 		switch {
@@ -815,7 +898,7 @@ func (s *TerminalState) reportPointer(ev ui.InputEvent, m terminalMetrics) bool 
 		s.mouseCell = [2]int{row, col}
 		s.emu.SendMouse(vt.MouseMotion(uv.Mouse{X: col, Y: row, Button: button, Mod: terminalMouseMods(ev.Mods)}))
 		return true
-	case ui.InputPointerUp:
+	case ui.PointerRelease, ui.PointerCancel:
 		// 4. 松开只在程序要求按下/松开级别时上报；X10 模式没有松开事件。
 		if !s.mouseReporting {
 			return false
@@ -858,7 +941,7 @@ func terminalMouseMods(mods ui.Modifiers) uv.KeyMod {
 }
 
 // handleScroll 用滚轮和触控板回看历史，不足一行的像素累积到下次；程序开启鼠标上报时改为上报滚轮（按住 Shift 除外）。
-func (s *TerminalState) handleScroll(ev ui.InputEvent, m terminalMetrics) bool {
+func (s *TerminalState) handleScroll(ev ui.ScrollEvent, m terminalMetrics) bool {
 	// 1. DY 向下为正，对应向最新输出滚动，所以取反。
 	s.mu.Lock()
 	s.scrollRemainder -= ev.DY
@@ -1042,3 +1125,28 @@ func encodeTerminalKey(goos string, applicationKeys, altScreen bool, mods ui.Mod
 	}
 	return "", false
 }
+
+// AccessoryKey 描述软键盘补充操作及其可选锁定状态。
+type AccessoryKey struct {
+	Label    string
+	Selected func() bool
+	OnClick  func()
+}
+
+// KeyboardAccessoryBar 将控制键等宽排布，按键时保留终端的输入焦点。
+func KeyboardAccessoryBar(keys []AccessoryKey) ui.Element {
+	t := GetTheme()
+	gap := t.Space(1)
+	return ui.Row().Style(mygostyle.Gap(gap), mygostyle.Padding(gap), mygostyle.NoShrink(true), mygostyle.Background(t.Colors.Panel)).Children(func() {
+		for _, key := range keys {
+			button := Button(key.Label).KeepFocus().Style(mygostyle.Grow(1), mygostyle.Width(0), mygostyle.MinWidth(0), mygostyle.Justify(mygostyle.Center), mygostyle.Padding(0, gap))
+			if key.Selected != nil {
+				button.Style(mygostyle.When(key.Selected, mygostyle.Background(t.Colors.Selected)))
+			}
+			button.OnClick(key.OnClick)
+		}
+	})
+}
+
+// KeyboardOnly 终端是否只需软键盘而不使用文档选区手柄？
+func (*terminalClient) KeyboardOnly() bool { return true }

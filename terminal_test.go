@@ -8,7 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/egoist/mygo/ui"
+	mygostyle "github.com/VaalaCat/mygo/style"
+	"github.com/VaalaCat/mygo/ui"
 )
 
 // terminalCell 返回显示行 row、列 col 的格子文字和解析后的样式，供断言使用。
@@ -36,20 +37,20 @@ func TestTerminalStateWrite(t *testing.T) {
 		cell  string
 		want  terminalStyle
 	}{
-		{"basic color uses theme ansi", "\x1b[31mred\x1b[0m plain", "red plain", 0, 0, "r", terminalStyle{fg: colors.ANSI[1]}},
-		{"reset returns default foreground", "\x1b[31mred\x1b[0m plain", "red plain", 0, 4, "p", terminalStyle{fg: colors.Text}},
-		{"bright color maps to upper palette", "\x1b[92mok", "ok", 0, 0, "o", terminalStyle{fg: colors.ANSI[10]}},
-		{"256 color uses xterm cube", "\x1b[38;5;196mX", "X", 0, 0, "X", terminalStyle{fg: ansiColor(196, theme)}},
-		{"256 color below 16 uses theme", "\x1b[38;5;9mX", "X", 0, 0, "X", terminalStyle{fg: colors.ANSI[9]}},
-		{"truecolor foreground and background", "\x1b[38;2;10;20;30;48;2;200;210;220mX", "X", 0, 0, "X", terminalStyle{fg: ui.RGB(10, 20, 30), bg: ui.RGB(200, 210, 220)}},
-		{"bold italic underline", "\x1b[1;3;4mX", "X", 0, 0, "X", terminalStyle{fg: colors.Text, bold: true, italic: true, underline: true}},
-		{"reverse swaps colors", "\x1b[7mX", "X", 0, 0, "X", terminalStyle{fg: colors.Editor, bg: colors.Text}},
-		{"faint blends toward background", "\x1b[2mX", "X", 0, 0, "X", terminalStyle{fg: colors.Text.Mix(colors.Editor, .5)}},
-		{"cursor forward then print", "abc\r\x1b[2Cx", "abx", 0, 2, "x", terminalStyle{fg: colors.Text}},
-		{"cursor position then print", "\x1b[3;5Hz", "\n\n    z", 2, 4, "z", terminalStyle{fg: colors.Text}},
-		{"carriage return overwrites progress", "50%\r100%", "100%", 0, 0, "1", terminalStyle{fg: colors.Text}},
-		{"erase line", "hello\r\x1b[2Kx", "x", 0, 0, "x", terminalStyle{fg: colors.Text}},
-		{"wide character takes two columns", "中a", "中a", 0, 2, "a", terminalStyle{fg: colors.Text}},
+		{"basic color uses theme ansi", "\x1b[31mred\x1b[0m plain", "red plain", 0, 0, "r", terminalStyle{bg: mygostyle.Transparent, fg: colors.ANSI[1]}},
+		{"reset returns default foreground", "\x1b[31mred\x1b[0m plain", "red plain", 0, 4, "p", terminalStyle{bg: mygostyle.Transparent, fg: colors.Text}},
+		{"bright color maps to upper palette", "\x1b[92mok", "ok", 0, 0, "o", terminalStyle{bg: mygostyle.Transparent, fg: colors.ANSI[10]}},
+		{"256 color uses xterm cube", "\x1b[38;5;196mX", "X", 0, 0, "X", terminalStyle{bg: mygostyle.Transparent, fg: ansiColor(196, theme)}},
+		{"256 color below 16 uses theme", "\x1b[38;5;9mX", "X", 0, 0, "X", terminalStyle{bg: mygostyle.Transparent, fg: colors.ANSI[9]}},
+		{"truecolor foreground and background", "\x1b[38;2;10;20;30;48;2;200;210;220mX", "X", 0, 0, "X", terminalStyle{fg: mygostyle.RGB(10, 20, 30), bg: mygostyle.RGB(200, 210, 220)}},
+		{"bold italic underline", "\x1b[1;3;4mX", "X", 0, 0, "X", terminalStyle{bg: mygostyle.Transparent, fg: colors.Text, bold: true, italic: true, underline: true}},
+		{"reverse swaps colors", "\x1b[7mX", "X", 0, 0, "X", terminalStyle{fg: colors.Canvas, bg: colors.Text}},
+		{"faint blends toward background", "\x1b[2mX", "X", 0, 0, "X", terminalStyle{bg: mygostyle.Transparent, fg: colors.Text.Mix(colors.Canvas, .5)}},
+		{"cursor forward then print", "abc\r\x1b[2Cx", "abx", 0, 2, "x", terminalStyle{bg: mygostyle.Transparent, fg: colors.Text}},
+		{"cursor position then print", "\x1b[3;5Hz", "\n\n    z", 2, 4, "z", terminalStyle{bg: mygostyle.Transparent, fg: colors.Text}},
+		{"carriage return overwrites progress", "50%\r100%", "100%", 0, 0, "1", terminalStyle{bg: mygostyle.Transparent, fg: colors.Text}},
+		{"erase line", "hello\r\x1b[2Kx", "x", 0, 0, "x", terminalStyle{bg: mygostyle.Transparent, fg: colors.Text}},
+		{"wide character takes two columns", "中a", "中a", 0, 2, "a", terminalStyle{bg: mygostyle.Transparent, fg: colors.Text}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -218,16 +219,17 @@ func newTerminalFixture(t *testing.T, width, height int) *terminalFixture {
 	}
 	f := &terminalFixture{state: NewTerminalState(24, 80)}
 	t.Cleanup(f.state.Close)
-	f.tester = ui.NewTester(func(c *ui.Context) {
+	f.tester = ui.NewTester(func() {
 		theme := OneLight()
-		ApplyTheme(c, theme)
-		f.metrics = terminalCellMetrics(c, theme)
-		Terminal(c, f.state, TerminalOpt{
+		ApplyTheme(theme)
+		f.metrics = terminalCellMetrics(theme)
+		Terminal(f.state, TerminalOpt{
 			OnInput:  func(data []byte) { f.mu.Lock(); f.inputs = append(f.inputs, string(data)); f.mu.Unlock() },
 			OnResize: func(rows, cols int) { f.resizes = append(f.resizes, [2]int{rows, cols}) },
 		})
-	}, width, height)
-	f.tester.ClickAt(float32(width)/2, float32(height)/2)
+	}, float32(width), float32(height))
+	t.Cleanup(f.tester.Close)
+	f.tester.ClickAt(ui.Point{X: float32(width) / 2, Y: float32(height) / 2})
 	return f
 }
 
@@ -255,7 +257,7 @@ func TestTerminalResize(t *testing.T) {
 			width, height := tc.width, tc.height
 			if tc.resizeTo != [2]int{} {
 				width, height = tc.resizeTo[0], tc.resizeTo[1]
-				f.tester.SetSize(width, height)
+				f.tester.Resize(float32(width), float32(height))
 			}
 			wantRows := int((float32(height) - 2*f.metrics.padY) / f.metrics.cellHeight)
 			wantCols := int((float32(width) - 2*f.metrics.padX) / f.metrics.cellWidth)
@@ -265,14 +267,14 @@ func TestTerminalResize(t *testing.T) {
 			if rows, cols := f.state.Size(); rows != wantRows || cols != wantCols {
 				t.Fatalf("state size = %d×%d want %d×%d", rows, cols, wantRows, wantCols)
 			}
-			if f.metrics.cellHeight != 16 {
+			if f.metrics.cellHeight != 17 {
 				t.Fatalf("cell height = %v", f.metrics.cellHeight)
 			}
 		})
 	}
-	// 一份初始 24×80 的状态在窗口 640×400 下得到 24 行，行数与字符格高度一致。
+	// 一份初始 24×80 的状态在窗口 640×400 下得到 23 行，行数与字符格高度一致。
 	f := newTerminalFixture(t, 640, 400)
-	if rows, _ := f.state.Size(); rows != 24 {
+	if rows, _ := f.state.Size(); rows != 23 {
 		t.Fatalf("rows = %d", rows)
 	}
 }
@@ -305,9 +307,9 @@ func TestTerminalResizeKeepsCursorVisible(t *testing.T) {
 			f.state.Write([]byte(tc.write))
 			f.tester.Frame()
 			if tc.scrollBack > 0 {
-				f.tester.Scroll(100, 100, 0, -float32(tc.scrollBack)*f.metrics.cellHeight)
+				f.tester.Scroll(ui.Point{X: 100, Y: 100}, 0, -float32(tc.scrollBack)*f.metrics.cellHeight)
 			}
-			f.tester.SetSize(640, 160)
+			f.tester.Resize(640, 160)
 			rows, _ := f.state.Size()
 			if rows >= 24 {
 				t.Fatalf("rows = %d, terminal did not shrink", rows)
@@ -349,7 +351,7 @@ func TestTerminalInput(t *testing.T) {
 		{"ctrl c", func(f *terminalFixture) { f.tester.Key(ui.Ctrl, ui.KeyC) }, "\x03"},
 		{"arrow up", func(f *terminalFixture) { f.tester.Key(0, ui.KeyUp) }, "\x1b[A"},
 		{"application cursor mode", func(f *terminalFixture) { f.state.Write([]byte("\x1b[?1h")); f.tester.Key(0, ui.KeyUp) }, "\x1bOA"},
-		{"typed key does not double send", func(f *terminalFixture) { f.tester.TypeKey(0, ui.KeyA, "a") }, "a"},
+		{"typed key does not double send", func(f *terminalFixture) { f.tester.Key(0, ui.KeyA); f.tester.Type("a") }, "a"},
 		{"paste normalizes newlines", func(f *terminalFixture) { f.tester.SetClipboard("a\nb"); f.tester.Key(ui.Ctrl|ui.Shift, ui.KeyV) }, "a\rb"},
 		{"bracketed paste", func(f *terminalFixture) {
 			f.state.Write([]byte("\x1b[?2004h"))
@@ -368,6 +370,31 @@ func TestTerminalInput(t *testing.T) {
 	}
 }
 
+// TestTerminalOutputCaret 验证后台输出推动输入法候选框移动，组字不提前发送。
+func TestTerminalOutputCaret(t *testing.T) {
+	// 1. 从后台写入宽字符和换行，检查输入法看到的光标位置。
+	f := newTerminalFixture(t, 640, 400)
+	for _, tc := range []struct {
+		output   string
+		row, col int
+	}{{"中", 0, 2}, {"\r\nabc", 1, 3}} {
+		done := make(chan struct{})
+		go func() { f.state.Write([]byte(tc.output)); close(done) }()
+		<-done
+		f.tester.Frame()
+		caret, ok := f.tester.TextCaret()
+		if !ok || caret.X != f.metrics.padX+float32(tc.col)*f.metrics.cellWidth || caret.Y != f.metrics.padY+float32(tc.row)*f.metrics.cellHeight {
+			t.Fatalf("%q: caret=%v active=%v", tc.output, caret, ok)
+		}
+	}
+	// 2. 组字取消不向程序发送文字。
+	f.tester.Compose("ni", 2)
+	f.tester.Compose("", 0)
+	if got := f.typed(); got != "" {
+		t.Fatalf("preedit sent %q", got)
+	}
+}
+
 // TestTerminalSelectionAndScroll 验证拖动选择后复制、回看历史时输入回到底部、取消选择。
 func TestTerminalSelectionAndScroll(t *testing.T) {
 	f := newTerminalFixture(t, 640, 400)
@@ -380,9 +407,9 @@ func TestTerminalSelectionAndScroll(t *testing.T) {
 	// 1. 从第一行第 7 列拖到第二行第 5 列，复制得到跨行文字。
 	x0, y0 := origin(0, 6)
 	x1, y1 := origin(1, 5)
-	f.tester.Press(x0, y0)
-	f.tester.Move(x1, y1)
-	f.tester.Release(x1, y1)
+	f.tester.Press(ui.Point{X: x0, Y: y0}, 0)
+	f.tester.MoveTo(ui.Point{X: x1, Y: y1})
+	f.tester.Release(ui.Point{X: x1, Y: y1})
 	f.tester.Key(ui.Ctrl|ui.Shift, ui.KeyC)
 	if got := f.tester.Clipboard(); got != "world\nsecond" {
 		t.Fatalf("clipboard = %q", got)
@@ -390,7 +417,7 @@ func TestTerminalSelectionAndScroll(t *testing.T) {
 	// 2. 单击取消选择，复制不覆盖剪贴板。
 	f.tester.SetClipboard("kept")
 	f.tester.Advance(time.Second)
-	f.tester.ClickAt(x0, y0)
+	f.tester.ClickAt(ui.Point{X: x0, Y: y0})
 	f.tester.Key(ui.Ctrl|ui.Shift, ui.KeyC)
 	if got := f.tester.Clipboard(); got != "kept" {
 		t.Fatalf("clipboard after click = %q", got)
@@ -400,7 +427,7 @@ func TestTerminalSelectionAndScroll(t *testing.T) {
 		f.state.Write([]byte("history\r\n"))
 	}
 	f.tester.Frame()
-	f.tester.Scroll(100, 100, 0, -5*m.cellHeight)
+	f.tester.Scroll(ui.Point{X: 100, Y: 100}, 0, -5*m.cellHeight)
 	f.state.mu.Lock()
 	offset := f.state.scrollOffset
 	f.state.mu.Unlock()
@@ -454,61 +481,63 @@ func TestTerminalMouse(t *testing.T) {
 	}{
 		{"no mouse mode sends nothing", "", func(f *terminalFixture) {
 			x, y := f.cellCenter(2, 3)
-			f.tester.ClickAt(x, y)
-			f.tester.Scroll(x, y, 0, -f.metrics.cellHeight)
+			f.tester.ClickAt(ui.Point{X: x, Y: y})
+			f.tester.Scroll(ui.Point{X: x, Y: y}, 0, -f.metrics.cellHeight)
 		}, ""},
 		{"click and release", "\x1b[?1000h\x1b[?1006h", func(f *terminalFixture) {
 			x, y := f.cellCenter(2, 3)
-			f.tester.ClickAt(x, y)
+			f.tester.ClickAt(ui.Point{X: x, Y: y})
 		}, "\x1b[<0;4;3M\x1b[<0;4;3m"},
 		{"secondary button", "\x1b[?1000h\x1b[?1006h", func(f *terminalFixture) {
 			x, y := f.cellCenter(2, 3)
-			f.tester.RightClickAt(x, y)
+			f.tester.RightClickAt(ui.Point{X: x, Y: y})
 		}, "\x1b[<2;4;3M\x1b[<2;4;3m"},
 		{"x10 reports press only", "\x1b[?9h\x1b[?1006h", func(f *terminalFixture) {
 			x, y := f.cellCenter(2, 3)
-			f.tester.ClickAt(x, y)
+			f.tester.ClickAt(ui.Point{X: x, Y: y})
 		}, "\x1b[<0;4;3M"},
 		{"ctrl modifier", "\x1b[?1000h\x1b[?1006h", func(f *terminalFixture) {
 			x, y := f.cellCenter(2, 3)
-			f.tester.ClickAtWith(ui.Ctrl, x, y)
+			f.tester.Press(ui.Point{X: x, Y: y}, ui.Ctrl)
+			f.tester.Release(ui.Point{X: x, Y: y})
 		}, "\x1b[<16;4;3M\x1b[<16;4;3m"},
 		{"wheel up and down", "\x1b[?1000h\x1b[?1006h", func(f *terminalFixture) {
 			x, y := f.cellCenter(2, 3)
-			f.tester.Scroll(x, y, 0, -f.metrics.cellHeight)
-			f.tester.Scroll(x, y, 0, 2*f.metrics.cellHeight)
+			f.tester.Scroll(ui.Point{X: x, Y: y}, 0, -f.metrics.cellHeight)
+			f.tester.Scroll(ui.Point{X: x, Y: y}, 0, 2*f.metrics.cellHeight)
 		}, "\x1b[<64;4;3M\x1b[<65;4;3M\x1b[<65;4;3M"},
 		{"drag reports motion in button event mode", "\x1b[?1002h\x1b[?1006h", func(f *terminalFixture) {
 			x0, y0 := f.cellCenter(2, 3)
 			x1, y1 := f.cellCenter(2, 5)
-			f.tester.Press(x0, y0)
-			f.tester.Move(x1, y1)
-			f.tester.Move(x1+1, y1)
-			f.tester.Release(x1, y1)
+			f.tester.Press(ui.Point{X: x0, Y: y0}, 0)
+			f.tester.MoveTo(ui.Point{X: x1, Y: y1})
+			f.tester.MoveTo(ui.Point{X: x1 + 1, Y: y1})
+			f.tester.Release(ui.Point{X: x1, Y: y1})
 		}, "\x1b[<0;4;3M\x1b[<32;6;3M\x1b[<0;6;3m"},
 		{"drag is not reported in normal mode", "\x1b[?1000h\x1b[?1006h", func(f *terminalFixture) {
 			x0, y0 := f.cellCenter(2, 3)
 			x1, y1 := f.cellCenter(2, 5)
-			f.tester.Press(x0, y0)
-			f.tester.Move(x1, y1)
-			f.tester.Release(x1, y1)
+			f.tester.Press(ui.Point{X: x0, Y: y0}, 0)
+			f.tester.MoveTo(ui.Point{X: x1, Y: y1})
+			f.tester.Release(ui.Point{X: x1, Y: y1})
 		}, "\x1b[<0;4;3M\x1b[<0;6;3m"},
 		{"plain motion needs any event mode", "\x1b[?1002h\x1b[?1006h", func(f *terminalFixture) {
 			x, y := f.cellCenter(2, 3)
-			f.tester.Move(x, y)
+			f.tester.MoveTo(ui.Point{X: x, Y: y})
 		}, ""},
 		{"plain motion in any event mode", "\x1b[?1003h\x1b[?1006h", func(f *terminalFixture) {
 			x, y := f.cellCenter(2, 3)
-			f.tester.Move(x, y)
-			f.tester.Move(x+1, y)
+			f.tester.MoveTo(ui.Point{X: x, Y: y})
+			f.tester.MoveTo(ui.Point{X: x + 1, Y: y})
 		}, "\x1b[<35;4;3M"},
 		{"mouse mode reset stops reporting", "\x1b[?1000h\x1b[?1006h\x1b[?1000l", func(f *terminalFixture) {
 			x, y := f.cellCenter(2, 3)
-			f.tester.ClickAt(x, y)
+			f.tester.ClickAt(ui.Point{X: x, Y: y})
 		}, ""},
 		{"shift click stays local", "\x1b[?1000h\x1b[?1006h", func(f *terminalFixture) {
 			x, y := f.cellCenter(2, 3)
-			f.tester.ClickAtWith(ui.Shift, x, y)
+			f.tester.Press(ui.Point{X: x, Y: y}, ui.Shift)
+			f.tester.Release(ui.Point{X: x, Y: y})
 		}, ""},
 	}
 	for _, tc := range tests {
@@ -533,20 +562,14 @@ func TestTerminalMouseKeepsLocalActionsWithShift(t *testing.T) {
 	}
 	f.state.Write([]byte("\x1b[2J\x1b[Hhello world\x1b[?1000h\x1b[?1006h"))
 	f.tester.Frame()
-	// 测试器的 Press 不带修饰键，直接把带 Shift 的指针和滚轮事件交给终端。
+	// 1. 按住 Shift 在程序开启鼠标上报时选择并滚动。
 	x0, y0 := f.cellCenter(0, 6)
 	x1, y1 := f.cellCenter(0, 10)
 	f.drainInput(t)
-	for _, ev := range []ui.InputEvent{
-		{Kind: ui.InputPointerDown, Mods: ui.Shift, X: x0, Y: y0, Clicks: 1},
-		{Kind: ui.InputPointerMove, Mods: ui.Shift, X: x1, Y: y1},
-		{Kind: ui.InputPointerUp, Mods: ui.Shift, X: x1, Y: y1},
-	} {
-		if !f.state.handlePointer(ev, f.metrics) {
-			t.Fatalf("pointer %v not taken", ev.Kind)
-		}
-	}
-	f.state.handleScroll(ui.InputEvent{Kind: ui.InputScroll, Mods: ui.Shift, X: x0, Y: y0, DY: -3 * f.metrics.cellHeight}, f.metrics)
+	f.tester.Press(ui.Point{X: x0, Y: y0}, ui.Shift)
+	f.tester.MoveTo(ui.Point{X: x1, Y: y1})
+	f.tester.Release(ui.Point{X: x1, Y: y1})
+	f.tester.Wheel(ui.Point{X: x0, Y: y0}, 0, -3*f.metrics.cellHeight, true, ui.Shift)
 	f.tester.Key(ui.Ctrl|ui.Shift, ui.KeyC)
 	if got := f.tester.Clipboard(); got != "world" {
 		t.Fatalf("clipboard = %q", got)
@@ -585,9 +608,7 @@ func TestTerminalWordAndLineSelection(t *testing.T) {
 			f.tester.Frame()
 			f.tester.SetClipboard("kept")
 			x, y := f.cellCenter(tc.row, tc.col)
-			for range tc.clicks {
-				f.tester.ClickAt(x, y)
-			}
+			f.tester.ClickCount(ui.Point{X: x, Y: y}, tc.clicks)
 			f.tester.Key(ui.Ctrl|ui.Shift, ui.KeyC)
 			if got := f.tester.Clipboard(); got != tc.want {
 				t.Fatalf("clipboard = %q want %q", got, tc.want)
@@ -619,13 +640,13 @@ func TestTerminalPaint(t *testing.T) {
 			}
 		}},
 		{"unfocused cursor is hollow", "", false, func(m terminalMetrics) (int, int) { return int(m.padX + m.cellWidth/2), int(m.padY + 8) }, func(t *testing.T, got [4]uint8) {
-			want := theme.Colors.Editor
+			want := theme.Colors.Canvas
 			if got != [4]uint8{want.R, want.G, want.B, 255} {
 				t.Fatalf("hollow cursor center = %v want %v", got, want)
 			}
 		}},
 		{"hidden cursor draws nothing", "\x1b[?25l", true, func(m terminalMetrics) (int, int) { return int(m.padX + 1), int(m.padY + 8) }, func(t *testing.T, got [4]uint8) {
-			want := theme.Colors.Editor
+			want := theme.Colors.Canvas
 			if got != [4]uint8{want.R, want.G, want.B, 255} {
 				t.Fatalf("hidden cursor pixel = %v want %v", got, want)
 			}
@@ -651,26 +672,132 @@ func TestTerminalThemeSwitch(t *testing.T) {
 	state := NewTerminalState(24, 80)
 	t.Cleanup(state.Close)
 	theme := OneLight()
+	selected := ui.NewSignal(theme)
 	var metrics terminalMetrics
-	tt := ui.NewTester(func(c *ui.Context) {
-		ApplyTheme(c, theme)
-		metrics = terminalCellMetrics(c, theme)
-		Terminal(c, state, TerminalOpt{}).Fill()
+	tt := ui.NewTester(func() {
+		Themed(selected.Get, func() {
+			metrics = terminalCellMetrics(GetTheme())
+			Terminal(state, TerminalOpt{}).Style(mygostyle.Width(mygostyle.Fill), mygostyle.Height(mygostyle.Fill))
+		})
 	}, 240, 100)
+	defer tt.Close()
 	state.Write([]byte("\x1b[44m \x1b[0m\x1b[?25l"))
 	for _, tc := range []struct {
 		id, palette string
 		dark        bool
 	}{{"workbench", "one", false}, {"workbench", "gruvbox", false}, {"workbench", "tokyo-night", true}} {
 		theme, _ = BuildTheme(tc.id, tc.palette, tc.dark)
+		selected.Set(theme)
 		tt.Frame()
 		for _, point := range []struct {
 			x    float32
-			want ui.Color
-		}{{metrics.padX + metrics.cellWidth/2, theme.Colors.ANSI[4]}, {metrics.padX + 2*metrics.cellWidth, theme.Colors.Editor}} {
+			want mygostyle.Color
+		}{{metrics.padX + metrics.cellWidth/2, theme.Colors.ANSI[4]}, {metrics.padX + 2*metrics.cellWidth, theme.Colors.Canvas}} {
 			if !pixelNear(tt, point.x, metrics.padY+3, point.want, 0) {
 				t.Errorf("%s pixel (%v,%v) = %v, want %v", tc.id, point.x, metrics.padY+3, tt.Image().RGBAAt(int(point.x), int(metrics.padY+3)), point.want)
 			}
 		}
+	}
+}
+
+// TestKeyboardAccessoryBar 验证辅助键等宽、按下后回调可以改变选中状态。
+func TestKeyboardAccessoryBar(t *testing.T) {
+	ctrl := ui.NewSignal(false)
+	tt := ui.NewTester(func() {
+		theme, _ := BuildTheme("workbench", "one", false, ThemeOptions{Touch: true})
+		ApplyTheme(theme)
+		KeyboardAccessoryBar([]AccessoryKey{{Label: "Esc", OnClick: func() {}}, {Label: "Ctrl", Selected: ctrl.Get, OnClick: func() { ctrl.Set(!ctrl.Peek()) }}})
+	}, 390, 100)
+	defer tt.Close()
+	esc, _ := tt.Find("Esc")
+	key, _ := tt.Find("Ctrl")
+	if err := tt.Click("Ctrl"); err != nil || !ctrl.Peek() || esc.W != key.W {
+		t.Fatalf("ctrl=%v esc=%v err=%v", key, esc, err)
+	}
+}
+
+// TestTerminalFingerScroll 验证单指下拉回看历史，不拖选终端文字。
+func TestTerminalFingerScroll(t *testing.T) {
+	for _, width := range []int{390, 640} {
+		f := newTerminalFixture(t, width, 400)
+		f.state.Write([]byte(strings.Repeat("terminal history\r\n", 80)))
+		f.tester.Frame()
+		p := ui.Point{X: 60, Y: 70}
+		f.tester.FingerDown(p)
+		p.Y += 20
+		f.tester.FingerMove(p)
+		p.Y += 100
+		f.tester.FingerMove(p)
+		f.tester.FingerUp(p)
+		f.state.mu.Lock()
+		offset, selected := f.state.scrollOffset, f.state.hasSelection
+		f.state.mu.Unlock()
+		if offset <= 0 || selected {
+			t.Errorf("width=%d offset=%d selected=%v", width, offset, selected)
+		}
+	}
+}
+
+// TestTerminalKeyboardOnly 验证终端只请求软键盘。
+func TestTerminalKeyboardOnly(t *testing.T) {
+	if !(&terminalClient{}).KeyboardOnly() {
+		t.Fatal("terminal exposes document controls")
+	}
+}
+
+// TestRegisteredMono 验证实际注册的字体按等宽字格排版。
+func TestRegisteredMono(t *testing.T) {
+	if err := RegisterFonts(); err != nil {
+		t.Fatal(err)
+	}
+	for _, touch := range []bool{false, true} {
+		for _, weight := range []mygostyle.Weight{400, 700} {
+			tt := ui.NewTester(func() {
+				theme, _ := BuildTheme("workbench", "one", false, ThemeOptions{Touch: touch})
+				ApplyTheme(theme)
+				for _, str := range []string{"iiii", "MMMM"} {
+					theme.TextRole(ui.Text(str).Style(mygostyle.AlignSelf(mygostyle.Start)), TextCode).Style(mygostyle.FontWeight(weight))
+				}
+			}, 390, 200)
+			tt.Frame()
+			a, _ := tt.Find("iiii")
+			b, _ := tt.Find("MMMM")
+			t.Log(touch, weight, FontMono, a, b)
+			if a.W == 0 || a.W != b.W || a.H != 20 {
+				t.Fatal("not fixed pitch")
+			}
+			tt.Close()
+		}
+	}
+	f := newTerminalFixture(t, 640, 400)
+	f.state.Write([]byte("=== RUN   TestParse\r\n--- PASS: TestParse\r\n~ $"))
+	f.tester.Frame()
+	im := f.tester.Image()
+	m := f.metrics
+	firstInk := func(row int) int {
+		for x := int(m.padX + 9*m.cellWidth); x < 220; x++ {
+			for y := int(m.padY) + row*int(m.cellHeight); y < int(m.padY)+(row+1)*int(m.cellHeight); y++ {
+				if im.RGBAAt(x, y).R < 128 {
+					return x
+				}
+			}
+		}
+		return -1
+	}
+	a, b := firstInk(0), firstInk(1)
+	if a < 0 || a != b {
+		t.Fatal("TestParse misaligned", a, b)
+	}
+	y := int(m.padY + 2*m.cellHeight)
+	cursor := -1
+	for x := int(m.padX); x < 120; x++ {
+		if im.RGBAAt(x, y+1).R < 128 && im.RGBAAt(x, y+int(m.cellHeight)-2).R < 128 {
+			cursor = x
+			break
+		}
+	}
+	t.Log("TestParse", a, b, "cursor", cursor, "cell", m.cellWidth)
+	if abs(cursor-int(m.padX+3*m.cellWidth)) > 1 {
+		t.Fatal("cursor not after prompt")
 	}
 }

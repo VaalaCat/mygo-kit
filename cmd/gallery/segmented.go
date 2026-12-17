@@ -2,29 +2,31 @@ package main
 
 import (
 	kit "github.com/VaalaCat/mygo-kit"
-	"github.com/egoist/mygo/ui"
+	s "github.com/VaalaCat/mygo/style"
+	"github.com/VaalaCat/mygo/ui"
 )
 
-var segmentedAppearance, segmentedView, segmentedSections, segmentedFull, segmentedDisabled = 0, 1, 0, 1, 0
+var segmentedAppearance, segmentedView, segmentedSections, segmentedFull, segmentedDisabled = ui.NewSignal(0), ui.NewSignal(1), ui.NewSignal(0), ui.NewSignal(1), ui.NewSignal(0)
 
 func init() {
-	register(page{name: "Segmented", order: 51, view: func(c *ui.Context) {
-		pageBody(c, func() {
-			sectionTitle(c, t(c, "Text only, hugging content (arrows move the choice)"))
-			kit.Segmented(c.Key("appearance"), &segmentedAppearance, []string{t(c, "System"), t(c, "Light"), t(c, "Dark")}).Label(t(c, "Appearance")).AlignSelf(ui.Start)
-			sectionTitle(c, t(c, "Two segments, second selected"))
-			kit.Segmented(c.Key("view"), &segmentedView, []string{t(c, "Conversations"), t(c, "Archive")}).Label(t(c, "View")).AlignSelf(ui.Start)
-			sectionTitle(c, t(c, "With icons and tooltips"))
+	register(page{name: "Segmented", order: 51, view: func() {
+		pageBody(func() {
+			sectionTitle(t("Text only, hugging content (arrows move the choice)"))
+
+			kit.Segmented(segmentedAppearance, []string{t("System"), t("Light"), t("Dark")}).Label(t("Appearance")).Style(s.AlignSelf(s.Start))
+			sectionTitle(t("Two segments, second selected"))
+			kit.Segmented(segmentedView, []string{t("Conversations"), t("Archive")}).Label(t("View")).Style(s.AlignSelf(s.Start))
+			sectionTitle(t("With icons and tooltips"))
 			sections := []kit.SegmentedItem{
-				{Icon: kit.IconFolder, Label: t(c, "Workspace"), Tooltip: t(c, "Executor and directory")},
-				{Icon: kit.IconServerCog, Label: "MCP", Tooltip: t(c, "Connected MCP servers")},
-				{Icon: kit.IconBookOpen, Label: t(c, "Skill"), Tooltip: t(c, "Skills this conversation can use")},
+				{Icon: kit.IconFolder, Label: t("Workspace"), Tooltip: t("Executor and directory")},
+				{Icon: kit.IconServerCog, Label: "MCP", Tooltip: t("Connected MCP servers")},
+				{Icon: kit.IconBookOpen, Label: t("Skill"), Tooltip: t("Skills this conversation can use")},
 			}
-			kit.SegmentedWith(c.Key("sections"), &segmentedSections, sections, kit.SegmentedOpt{}).Label(t(c, "Sections")).AlignSelf(ui.Start)
-			sectionTitle(c, t(c, "Full width, equal segments"))
-			kit.SegmentedWith(c.Key("full"), &segmentedFull, sections, kit.SegmentedOpt{FullWidth: true}).Label(t(c, "Full width"))
-			sectionTitle(c, t(c, "Disabled"))
-			kit.Segmented(c.Key("disabled"), &segmentedDisabled, []string{t(c, "One"), t(c, "Two"), t(c, "Three")}).Label(t(c, "Disabled")).Disabled(true).AlignSelf(ui.Start)
+			kit.SegmentedWith(segmentedSections, sections, kit.SegmentedOpt{}).Label(t("Sections")).Style(s.AlignSelf(s.Start))
+			sectionTitle(t("Full width, equal segments"))
+			kit.SegmentedWith(segmentedFull, sections, kit.SegmentedOpt{FullWidth: true}).Label(t("Full width"))
+			sectionTitle(t("Disabled"))
+			kit.Segmented(segmentedDisabled, []string{t("One"), t("Two"), t("Three")}).Label(t("Disabled")).Disabled(true).Style(s.AlignSelf(s.Start))
 		})
 	}})
 }

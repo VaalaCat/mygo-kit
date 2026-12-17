@@ -2,16 +2,17 @@ package main
 
 import (
 	kit "github.com/VaalaCat/mygo-kit"
-	"github.com/egoist/mygo/ui"
+	"github.com/VaalaCat/mygo/ui"
 )
 
-var checkboxChecked bool
+var checkboxChecked = ui.NewSignal(false)
 
 func init() {
-	register(page{name: "Checkbox", order: 13, view: func(c *ui.Context) {
-		pageBody(c, func() {
-			kit.Checkbox(c, &checkboxChecked, t(c, "Auto-save"))
-			kit.Checkbox(c.Key("disabled"), &checkboxChecked, t(c, "Disabled")).Disabled(true)
+	register(page{name: "Checkbox", order: 13, view: func() {
+		pageBody(func() {
+			kit.Checkbox(checkboxChecked, t("Auto-save"))
+
+			kit.Checkbox(checkboxChecked, t("Disabled")).Disabled(true)
 		})
 	}})
 }

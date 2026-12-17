@@ -1,9 +1,10 @@
 package kit
 
 import (
+	"math"
 	"time"
 
-	"github.com/egoist/mygo/ui"
+	"github.com/VaalaCat/mygo/style"
 )
 
 // StylePreset 保存布局和控件外观的稳定 ID 与展示名称。
@@ -34,8 +35,18 @@ func PalettePresets() []PalettePreset {
 	return presets
 }
 
+// ThemeOptions 指定与窗口布局无关的控件密度。
+type ThemeOptions struct {
+	LineSpacing float32 // 阅读行距倍率；零保留主题行距。
+	RowDensity  int     // 列表行密度：-1 紧凑，0 主题默认，1 宽松。
+	// 字号为零时保留对应密度的默认值，三个字号独立调节。
+	BodySize, CodeSize, TerminalSize float32
+	// Touch 为触摸操作设置独立的图标、点击区和正文排版。
+	Touch bool
+}
+
 // BuildTheme 先选取明暗配色，再应用样式；任一 ID 未知时返回空主题与 false。
-func BuildTheme(styleID, paletteID string, dark bool) (Theme, bool) {
+func BuildTheme(styleID, paletteID string, dark bool, options ...ThemeOptions) (Theme, bool) {
 	// 1. 从配色目录选取当前模式的颜色与语法角色。
 	var theme Theme
 	if paletteID == "one" {
@@ -66,19 +77,218 @@ func BuildTheme(styleID, paletteID string, dark bool) (Theme, bool) {
 			WorkspaceStyle: WorkspaceStyleIsland, ChromeStyle: ChromeStyleMinimal,
 			ComposerStyle: ComposerStyleFloating, MessageStyle: MessageStyleBubble,
 			ButtonChrome: ButtonChromeSurface, TabStyle: TabStyleUnderline, FocusOutside: true,
-			PopupShadow:  Shadow{Y: 4, Blur: 16, Color: ui.Hex("#00000022")},
-			DialogShadow: Shadow{Y: 10, Blur: 30, Color: ui.Hex("#00000036")},
+			PopupShadow:  Shadow{Y: 4, Blur: 16, Color: style.Hex("#00000022")},
+			DialogShadow: Shadow{Y: 10, Blur: 30, Color: style.Hex("#00000036")},
 		}
-		theme.Metrics.Radius, theme.Metrics.RadiusLarge, theme.Metrics.PanelListRadius, theme.Metrics.ControlHeight = 8, 12, 8, 30
-		if theme.isOne && dark {
-			// 暗色 One 的浮卡窗底比编辑器略暗。
-			theme.Colors.Background = ui.Hex("#21252c")
+		theme.Metrics.Radius, theme.Metrics.RadiusLarge, theme.Metrics.PanelListRadius, theme.Metrics.ControlHeight = 8, 12, 8, 32
+		alpha := float32(0.10)
+		if dark {
+			alpha = 0.22
 		}
+		theme.Style.IslandShadow = Shadow{Y: 2, Blur: 4, Color: style.RGBA(0, 0, 0, alpha)}
+		theme.Metrics.TabActionSize, theme.Metrics.TabCloseSize, theme.Metrics.TabActionInset = 24, 20, 8
 	case "sharp":
 		theme.Metrics.Radius, theme.Metrics.RadiusLarge, theme.Metrics.PanelListRadius = 0, 0, 0
-		theme.Motion = Motion{Fade: 60 * time.Millisecond, DisclosureOpen: 80 * time.Millisecond, DisclosureClose: 60 * time.Millisecond}
+		theme.Motion.Fade, theme.Motion.DisclosureOpen, theme.Motion.DisclosureClose = 60*time.Millisecond, 80*time.Millisecond, 60*time.Millisecond
 	default:
 		return Theme{}, false
+	}
+	// 默认界面使用中性灰阶；语法、终端和强调色保留原配色。
+	c := &theme.Colors
+	c.UserBubble = c.Inset
+	touch := len(options) > 0 && options[0].Touch
+	if theme.isOne || touch {
+		h := style.Hex
+		if dark {
+			c.Canvas = h("#171717")
+			if touch {
+				c.Canvas = h("#000000")
+			}
+			c.Panel, c.Raised, c.Inset = h("#171717"), h("#262626"), h("#262626")
+			c.Hover, c.Active, c.UserBubble = h("#2f2f2f"), h("#383838"), h("#2f2f2f")
+			c.Text, c.TextSecondary, c.TextMetadata = h("#ececec"), h("#a3a3a3"), h("#8a8a8a")
+			c.Border, c.BorderVariant = style.RGBA(255, 255, 255, .08), style.RGBA(255, 255, 255, .05)
+		} else {
+			c.Canvas, c.Panel, c.Raised, c.Inset = h("#ffffff"), h("#f9f9f9"), h("#ffffff"), h("#f4f4f4")
+			c.Hover, c.Active, c.UserBubble = h("#ececec"), h("#e0e0e0"), c.Inset
+			c.Text, c.TextSecondary, c.TextMetadata = h("#0d0d0d"), h("#5d5d5d"), h("#737373")
+			c.Border, c.BorderVariant = style.RGBA(0, 0, 0, .08), style.RGBA(0, 0, 0, .05)
+		}
+		c.Window, c.TabBar, c.TabInactive, c.TabActive = c.Canvas, c.Panel, c.Panel, c.Canvas
+		if !touch && styleID == "floating" {
+			c.Window = h("#e8e8e8")
+			if dark {
+				c.Window = h("#090909")
+			}
+		}
+		c.TextSupporting, c.TextTertiary = c.TextSecondary, c.TextMetadata
+		c.Selected, c.Input = c.Active, c.Inset
+		if touch {
+			c.HoverOverlay, c.ActiveOverlay = c.Text.Alpha(.06), c.Text.Alpha(.10)
+		}
+	}
+	// 3. 先计算桌面档位，再按触控密度替换。
+	m, ty := &theme.Metrics, &theme.Typography
+	theme.Style.BrowserAlign = style.Center
+	theme.Colors.Composer = theme.Colors.Canvas
+	theme.Colors.Conversation = theme.Colors.Panel
+	theme.Colors.Grouped, theme.Colors.Scrim = theme.Colors.Canvas, style.RGBA(0, 0, 0, .4)
+	m.TabCloseSlot, m.PrimaryRadius = 14, m.Radius
+	m.IconNav, m.IconRow, m.IconInline, m.IconSlot, m.SegmentIcon = 16, 14, 12, 16, 12
+	m.RowHeight, m.DoubleRowHeight, m.PopupRowHeight, m.PopupDoubleHeight, m.RowIndent = m.ControlHeight, 44, 24, 40, 16
+	m.MinTargetSize, m.RowActionSize, m.PillHeight, m.PillInset = m.CompactHeight, m.CompactHeight, m.ControlHeight, 8
+	m.SolidButtonSize, m.SolidIconSize, m.SectionTop, m.FieldGap = m.ControlHeight, m.IconNav, 16, 8
+	m.NavInset, m.RowActionInset, m.TreeInset, m.FrameHeaderHeight, m.JumpInset = 12, 8, 6, m.HeaderHeight, 12
+	if theme.Style.WorkspaceStyle == WorkspaceStyleIsland {
+		m.TreeInset = 8
+	}
+	m.CodeInset, m.CodeTopInset = 8, 8
+	m.ComposerGap, m.ComposerContentWidth, m.ComposerInputHeight, m.ComposerInputPadding = 4, 808, textAreaMinHeight, 4
+	m.ComposerMinLines, m.ComposerMaxLines = 2, 8
+	m.SheetInset, m.HighlightInset, m.RowHighlightInset = theme.Space(4), theme.Space(2), theme.Space(1)
+	m.MessageMaxWidth, m.MessageInset, m.FormControlWidth, m.ComposerRadius = 800, MessageColumnInset, 200, m.RadiusLarge
+	m.BubbleMaxWidth, m.BubbleWidthPercent, m.BubbleInset = 620, 78, 8
+	m.ComposerMinHeight, m.ComposerInset, m.ComposerTop, m.ComposerBottom = textAreaMinHeight+m.ControlHeight+theme.Space(5), 12, 8, 8
+	if theme.Style.ComposerStyle == ComposerStyleFloating {
+		theme.Colors.Composer = theme.Colors.Inset
+		if dark {
+			theme.Colors.Composer = theme.Colors.Raised
+		}
+		m.ComposerInset = 4
+		m.ComposerEdge, m.ComposerFoot, m.ComposerWideEdge, m.ComposerWideFoot = 8, 8, 8, 8
+		m.ComposerRadius = m.Radius
+	}
+	m.ThumbnailSize, m.ThumbnailGridSize = 40, 40
+	ty.ProseLineHeight, ty.UILineHeight, ty.CaptionLineHeight, ty.TokenLineHeight, ty.CodeLineHeight, ty.CodeLabelLineHeight, ty.TitleLineHeight = 24, 20, 16, 20, 20, 16, 24
+	ty.LargeTitle, ty.NavTitle = TextStyle{24, 32, 600}, TextStyle{14, 20, 600}
+	ty.Headings = [3]TextStyle{{20, 28, 600}, {16, 24, 600}, {14, 22, 600}}
+	ty.CountSize, ty.CountWeight = m.IconNav*10/24, style.Medium
+	// 4. 触控模式给按钮和列表留出独立的间距，不显示桌面状态栏。
+	if len(options) > 0 && options[0].Touch {
+		theme.Touch = true
+		theme.Style.TopBarEdge = TopBarEdgeFade
+		theme.Style.ComposerStyle = ComposerStyleFloating
+		m.MessageMaxWidth, m.FormControlWidth = 680, 0
+		m.ComposerGap, m.ComposerContentWidth, m.ComposerInputHeight, m.ComposerInputPadding = 8, 648, 24, 0
+		m.ComposerEdge, m.ComposerFoot, m.ComposerWideEdge, m.ComposerWideFoot = 16, 10, 24, 16
+		m.ComposerMinLines, m.ComposerMaxLines = 1, 5
+		ty.Font = "system-ui, PingFang SC, Noto Sans CJK SC"
+		theme.Style.ChromeStyle = ChromeStyleMinimal
+		theme.Style.MessageStyle = MessageStyleBubble
+		theme.Typography.BodySize, theme.Typography.ProseLineHeight = 15, 26
+		theme.Typography.CodeSize, theme.Typography.CodeLineHeight = 13, 20
+		ty.CaptionSize, ty.CaptionLineHeight, ty.CountSize, ty.CountWeight = 13, 18, 11.5, style.Semibold
+		ty.LargeTitle, ty.NavTitle = TextStyle{28, 34, 600}, TextStyle{17, 22, 600}
+		ty.Headings = [3]TextStyle{{22, 30, 600}, {18, 26, 600}, {16, 24, 600}}
+		theme.Style.DrawerShadow = Shadow{X: 4, Blur: 16, Color: style.RGBA(0, 0, 0, .08)}
+		m.IconNav, m.IconRow, m.IconInline, m.IconSlot, m.SegmentIcon = 20, 20, 14, 18, 14
+		m.SectionTop = 18
+		m.TabCloseSlot, m.PrimaryRadius = 44, RadiusFull
+		m.NavInset, m.RowActionInset, m.TreeInset, m.FrameHeaderHeight, m.JumpInset = 16, 12, 12, 44, 12
+		m.RowHeight, m.DoubleRowHeight, m.PopupRowHeight, m.PopupDoubleHeight, m.RowIndent = 44, 56, 44, 56, m.IconSlot+theme.Space(2)
+		m.CodeInset, m.CodeTopInset = 12, 4
+		m.BubbleWidthPercent, m.BubbleInset = 80, 12
+		m.ComposerMinHeight, m.ComposerInset = 96, 16
+		m.ThumbnailSize, m.ThumbnailGridSize = 56, 56
+		m.FieldGap, m.RowActionSize = 6, 32
+		m.ControlHeight, m.HeaderHeight = 36, 56
+		m.MinTargetSize, m.TabActionSize, m.TabCloseSize = 44, 44, 44
+		m.PillHeight, m.PillInset = 36, 10
+		m.SolidButtonSize, m.SolidIconSize = m.PillHeight, 20
+		m.ComposerToolGap = 18
+
+		m.TabBarHeight, m.PaneToolbarHeight = 48, 48
+		m.Radius, m.RadiusLarge = 12, 20
+
+		// 4. 阅读画布、卡片和系统浮层按明暗模式分层，保留各配色的强调色。
+		c := &theme.Colors
+		if dark {
+			c.Added, c.Deleted = c.Success.Alpha(.22), c.Danger.Alpha(.22)
+			theme.Style.IslandShadow = Shadow{Y: 4, Blur: 18, Color: style.RGBA(0, 0, 0, .18)}
+		} else {
+			theme.Style.IslandShadow = Shadow{Y: 4, Blur: 18, Color: style.RGBA(0, 0, 0, .07)}
+		}
+		theme.Style.BrowserAlign = style.Start
+		theme.Style.FitBubbleContent = true
+		m.ComposerStroke = 1
+		m.ComposerRadius = theme.ConcentricRadius(m.SolidButtonSize/2, theme.Space(2))
+		m.ComposerBottom = m.ComposerRadius - m.MinTargetSize/2 - m.ComposerStroke
+		m.ComposerToolbarOutset = m.ComposerInset - m.ComposerBottom
+		m.ComposerTop = m.ComposerMinHeight - 2*m.ComposerStroke - m.ComposerBottom - m.MinTargetSize - m.ComposerGap - m.ComposerInputHeight
+		m.RadiusMin, m.HighlightInset, m.RowHighlightInset, m.CompletionInset = theme.Space(1), theme.Space(3), 0, theme.Space(3)
+		c.Composer = c.Raised
+		c.Conversation = c.Canvas
+		c.Grouped = c.Canvas
+		if !dark {
+			c.Grouped = style.Hex("#f4f4f4")
+		}
+		c.Input = c.Inset
+		c.Selected = c.Text.Alpha(.06)
+		if dark {
+			c.Selected = c.Text.Alpha(.10)
+		}
+		theme.Style.PopupShadow, theme.Style.DialogShadow = theme.Style.IslandShadow, theme.Style.IslandShadow
+	}
+	c.MenuDimmed = style.Hex("#f0f0f0")
+	if dark {
+		c.MenuDimmed = style.Hex("#131313")
+	}
+	c.ComposerControl, c.ComposerControlHover, c.ComposerControlActive = c.Inset, c.Hover, c.Active
+	if dark && (theme.isOne || touch) {
+		c.ComposerControl, c.ComposerControlHover, c.ComposerControlActive = c.Hover, c.Active, style.Hex("#424242")
+	}
+	m.CompletionRadius = theme.NestedRadius(m.RadiusLarge, 1+theme.Space(1))
+	m.CodeCopyRadius = m.CompletionRadius
+	m.GroupHighlightRadius = m.PanelListRadius
+	m.GroupHighlightOutset = theme.Space(2)
+	m.ActionGap, m.DrawerEndInset, m.SidebarFooterHeight, m.SidebarFooterStart = theme.Space(1), theme.Space(1), m.HeaderHeight, theme.Space(2)
+	theme.disabledPrimaryBG, theme.disabledPrimaryFG, theme.disabledPrimaryOpacity = theme.Colors.Accent, theme.Colors.AccentText, .5
+	theme.countFrame = countIconFrame
+	if theme.Touch {
+		theme.disabledPrimaryBG, theme.disabledPrimaryFG, theme.disabledPrimaryOpacity = theme.Colors.Inset, theme.Colors.TextTertiary, 1
+		m.ActionGap, m.NavEndInset, m.DrawerEndInset, m.SidebarFooterHeight, m.SidebarFooterStart = 0, m.RowActionInset, m.RowActionInset, m.RowHeight, m.NavInset
+		m.GroupHighlightRadius = 0
+		m.GroupHighlightOutset = theme.Space(4)
+		theme.countFrame = touchCountIconFrame
+	}
+	// 5. 按钮使用四个公开档位，标签关闭只在标签组件内部使用。
+	set := func(size IconButtonSize, glyph, surface, target float32) {
+		radius := m.Radius
+		if theme.Touch {
+			radius = surface / 2
+		}
+		theme.iconButtons[size] = IconButtonStyle{Glyph: glyph, Surface: surface, Target: target, Radius: radius}
+	}
+	set(IconButtonNav, m.IconNav, m.ControlHeight, max(m.ControlHeight, m.MinTargetSize))
+	set(IconButtonRow, m.IconRow, m.RowActionSize, m.MinTargetSize)
+	if theme.Touch {
+		theme.iconButtons[IconButtonToolbar] = theme.iconButtons[IconButtonNav]
+		set(IconButtonInline, m.IconInline, 30, m.MinTargetSize)
+		theme.iconButtons[iconButtonTabClose] = theme.iconButtons[IconButtonInline]
+	} else {
+		set(IconButtonToolbar, m.IconRow, m.TabActionSize, m.TabActionSize)
+		set(IconButtonInline, m.IconRow, 18, 18)
+		set(iconButtonTabClose, m.IconRow, m.TabCloseSize, m.TabCloseSize)
+	}
+	ty.TerminalSize = ty.CodeSize
+	if len(options) > 0 {
+		opt := options[0]
+		ty.applySizes(opt)
+		if opt.LineSpacing != 0 {
+			spacing := min(float32(1.5), max(float32(.8), opt.LineSpacing))
+			ty.ProseLineHeight = float32(math.Round(float64(ty.ProseLineHeight * spacing)))
+			ty.CodeLineHeight = float32(math.Round(float64(ty.CodeLineHeight * spacing)))
+		}
+		if opt.RowDensity != 0 {
+			density := float32(min(1, max(-1, opt.RowDensity)))
+			height := 28 + 4*density
+			if theme.Touch {
+				height = 44 + 6*density
+			}
+			m.DoubleRowHeight += height - m.RowHeight
+			m.PopupDoubleHeight += height - m.PopupRowHeight
+			m.RowHeight, m.PopupRowHeight = height, height
+		}
 	}
 	return theme, true
 }
@@ -96,13 +306,13 @@ type themePalette struct {
 // colors 将配色映射到语义表面、交互状态、语法和 ANSI 色。
 func (palette themePalette) colors() (Colors, SyntaxColors) {
 	// 1. 设置表面、文字、强调和状态色。
-	h := ui.Hex
+	h := style.Hex
 	var colors Colors
 	c := &colors
-	c.Background, c.Panel, c.Editor, c.Elevated = h(palette.background), h(palette.panel), h(palette.editor), h(palette.elevated)
-	c.CodeBackground, c.InsetControl, c.Input = h(palette.code), h(palette.inset), h(palette.inset)
-	c.Text, c.TextSupporting, c.Muted, c.TextMetadata = h(palette.text), h(palette.supporting), h(palette.muted), h(palette.metadata)
-	c.Placeholder, c.Disabled = h(palette.placeholder), h(palette.placeholder)
+	c.Window, c.Panel, c.Canvas, c.Raised = h(palette.background), h(palette.panel), h(palette.editor), h(palette.elevated)
+	c.CodeSurface, c.Inset, c.Input = h(palette.code), h(palette.inset), h(palette.inset)
+	c.Text, c.TextSupporting, c.TextSecondary, c.TextMetadata = h(palette.text), h(palette.supporting), h(palette.muted), h(palette.metadata)
+	c.TextTertiary = h(palette.placeholder)
 	c.Accent, c.AccentText, c.BorderFocused = h(palette.accent), h(palette.accentText), h(palette.focus)
 	c.Danger, c.Warning, c.Success = h(palette.danger), h(palette.warning), h(palette.success)
 	c.GitCreated, c.GitModified, c.GitDeleted = c.Success, c.Warning, c.Danger
@@ -125,7 +335,7 @@ func (palette themePalette) colors() (Colors, SyntaxColors) {
 	c.Selected = c.AccentSubtle.Over(c.Panel)
 	c.BorderSelected = c.Accent.Alpha(.38).Over(c.Panel)
 	c.Added, c.Deleted = c.Success.Alpha(.12), c.Danger.Alpha(.12)
-	c.TabBar, c.TabInactive, c.TabActive = c.Panel, c.Panel, c.Editor
+	c.TabBar, c.TabInactive, c.TabActive = c.Panel, c.Panel, c.Canvas
 	// 3. 映射代码语法角色与 ANSI 索引。
 	s := palette.syntax
 	syntax := SyntaxColors{
@@ -143,7 +353,7 @@ var palettePresets = [...]struct {
 	PalettePreset
 	light, dark themePalette
 }{
-	{PalettePreset: PalettePreset{"one", "Zed One"}},
+	{PalettePreset: PalettePreset{"one", "One"}},
 	{
 		PalettePreset: PalettePreset{"neutral", "Neutral"},
 		light: themePalette{
@@ -258,4 +468,29 @@ var palettePresets = [...]struct {
 			ansi:   [16]string{"#121326", "#f385a6", "#a5cb80", "#dfbd7d", "#87a5fc", "#ba98f0", "#7bc9e1", "#c8d7f8", "#969dc6", "#ffa0bb", "#b9df95", "#f7d59a", "#a3baff", "#d7b3ff", "#9bdef3", "#eff1ff"},
 		},
 	},
+}
+
+// applySizes 按当前密度的排版比例缩放界面与代码行距。
+func (ty *Typography) applySizes(opt ThemeOptions) {
+	clamp := func(v float32) float32 { return min(24, max(10, v)) }
+	if opt.BodySize != 0 {
+		size := clamp(opt.BodySize)
+		scale := size / ty.BodySize
+		ty.BodySize = size
+		for _, v := range []*float32{&ty.CaptionSize, &ty.HeadingSize, &ty.ProseLineHeight, &ty.UILineHeight, &ty.CaptionLineHeight, &ty.TitleLineHeight, &ty.TokenLineHeight, &ty.CodeLabelLineHeight} {
+			*v *= scale
+		}
+		for _, spec := range []*TextStyle{&ty.LargeTitle, &ty.NavTitle, &ty.Headings[0], &ty.Headings[1], &ty.Headings[2]} {
+			spec.Size *= scale
+			spec.LineHeight *= scale
+		}
+	}
+	if opt.CodeSize != 0 {
+		size := clamp(opt.CodeSize)
+		ty.CodeLineHeight *= size / ty.CodeSize
+		ty.CodeSize = size
+	}
+	if opt.TerminalSize != 0 {
+		ty.TerminalSize = clamp(opt.TerminalSize)
+	}
 }

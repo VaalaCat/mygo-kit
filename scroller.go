@@ -3,75 +3,352 @@ package kit
 import (
 	"time"
 
-	"github.com/egoist/mygo/ui"
+	s "github.com/VaalaCat/mygo/style"
+	"github.com/VaalaCat/mygo/ui"
 )
 
-// MessageScrollerOpt 指定消息滚动区的可选通知。
-type MessageScrollerOpt struct {
-	// OnReachTop 在滚轮、触控板或键盘向上翻到页首附近时通知一次；内容不足一屏也可继续翻页。
+// MessageColumnInset 是消息正文和输入文字共享的最小水平留白。
+const MessageColumnInset = 16
+
+// MessageRowRole 决定相邻消息在阅读流中的留白。
+type MessageRowRole uint8
+
+const (
+	MessageRowDefault MessageRowRole = iota
+	MessageRowUser
+	MessageRowTurnStart // 上一轮结束后的新提问。
+	MessageRowActivity
+	MessageRowAssistant
+	MessageRowTurnTail
+)
+
+// MessageScrollerOpt 配置消息滚动区的留白、行角色和历史补页。
+type MessageScrollerOpt[T any, K comparable] struct {
+	// ComposerInset 读取悬浮输入区的实时高度；停靠或没有悬浮输入区时留空。
+	ComposerInset func() float32
+	// PinnedKey 为指定消息保留滚至视口顶部的空间；使用 ScrollTo(index, s.Start, *t.Motion.Panel) 定位。
+	PinnedKey func() (K, bool)
+	RowRole   func(T) MessageRowRole // 仅提供行角色，留白由主题按前后行计算。
+	// HasEarlier 和 LoadingEarlier 提供上一页的可用性和读取进度。
+	HasEarlier     func() bool
+	LoadingEarlier func() bool
+	// OnReachTop 在滑到页首或拉过短页时请求上一页。
 	OnReachTop func()
 }
 
-type scrollerKey struct{}
-type scrollerState struct {
-	scroll    ui.ScrollState
-	lastWheel time.Time
-	requested bool
-}
-
-// 同方向的滚轮事件间隔超过此值时，视为下一次手势。
-const wheelBurstGap = 150 * time.Millisecond
-
-// MessageScroller 创建跟随最新消息的虚拟列表；用户上滚后右下角浮出「回到底部」按钮，opt 指定滚到顶部的通知。
-// state 由调用方持有，建议设置 Key 以便前插历史时保持位置。
-func MessageScroller(c *ui.Context, state *ui.ListState, count int, opt MessageScrollerOpt, row func(int)) ui.Element {
-	// 1. 列表跟随尾部；允许动画时新增内容从下方滑入。
-	t := GetTheme(c)
-	state.FollowEnd = true
-	if state.FollowAnimation == nil && !t.Motion.Reduced {
-		follow := ui.Smooth
-		state.FollowAnimation = &follow
+// MessageScroller 创建跟随最新消息的虚拟列表；用户上滚后浮出「回到底部」按钮，opt 指定滚到顶部的通知。
+func MessageScroller[T any, K comparable, V ui.ListValue[T]](items V, key func(T) K, opt MessageScrollerOpt[T, K], row func(T, ui.ListRow)) *ui.ListElement[T, K] {
+	// 1. 保持列表尾部和消息行的稳定键。
+	c := ui.Current()
+	t := GetTheme()
+	composerInset := opt.ComposerInset
+	if composerInset == nil {
+		composerInset = func() float32 { return 0 }
 	}
-	root := ui.Column(c).Grow(1).MinHeight(0)
+	var list *ui.ListElement[T, K]
+	root := ui.Column().Style(s.Grow(1), s.MinHeight(0))
+	top := func() float32 { return float32(0) }
+	if t.Touch {
+		slot := root
+		var margin func() float32
+		margin, top = floatingBarInset(slot)
+		slot.Children(func() {
+			root = ui.Column().Style(s.Grow(1), s.MinHeight(0), s.MarginTop(margin), s.Overflow(s.Clip), s.Background(t.Colors.Canvas))
+		})
+	}
 	root.Children(func() {
-		list := ui.List(c, state, count, row).Grow(1).Gap(t.Space(3)).Padding(t.Space(4)).Radius(0)
-		// 2. 在滚动发生前检查用户向上的输入；原生列表继续处理滚动和锚点。
+		bottom := t.Space(4)
+
+		// 只在旧末行之后有新键时进场，虚拟列表重挂和向上补页不播放。
+		var tail K
+		count := 0
+		arrivals := map[K]time.Time{}
+		readRows := func() []T {
+			var rows []T
+			switch v := any(items).(type) {
+			case []T:
+				rows = v
+			case func() []T:
+				rows = v()
+			case interface{ Get() []T }:
+				rows = v.Get()
+			}
+			return rows
+		}
+		gap := t.Space(3)
+		if opt.RowRole != nil {
+			gap = 0
+			readRows = ui.NewMemoFunc(readRows, nil).Get
+		}
+		source := func() []T {
+			rows := readRows()
+			if len(rows) == 0 {
+				clear(arrivals)
+			}
+			if count > 0 && len(rows) > count && key(rows[len(rows)-1]) != tail {
+				clear(arrivals)
+				for i := len(rows) - 2; i >= 0; i-- {
+					if key(rows[i]) == tail {
+						for _, item := range rows[i+1:] {
+							arrivals[key(item)] = c.Now()
+						}
+						break
+					}
+				}
+			}
+			count = len(rows)
+			if count > 0 {
+				tail = key(rows[count-1])
+			}
+			return rows
+		}
+		list = ui.List(source, key, func(item T, r ui.ListRow) {
+			line := ui.Row().Style(s.Justify(s.Center))
+			if opt.RowRole != nil {
+				// 行首与正文起点重合，前插历史时虚拟列表保留的锚点不随上一行改变。
+				line.Style(s.PaddingBottom(func() float32 {
+					i := r.Index()
+					rows := readRows()
+					if i < 0 || i+1 >= len(rows) {
+						return 0
+					}
+					prev, next := opt.RowRole(rows[i]), opt.RowRole(rows[i+1])
+					switch {
+					case next == MessageRowTurnStart || prev == MessageRowTurnTail && next == MessageRowUser:
+						return t.Space(8)
+					case (prev == MessageRowUser || prev == MessageRowTurnStart) && (next == MessageRowAssistant || next == MessageRowActivity):
+						return t.Space(4)
+					case prev == MessageRowAssistant && next == MessageRowTurnTail || prev == MessageRowActivity && next == MessageRowAssistant:
+						return t.Space(2)
+					}
+					return t.Space(3)
+				}))
+			}
+			if at, ok := arrivals[key(item)]; ok {
+				delete(arrivals, key(item))
+				if c.Now().Sub(at) < t.Motion.Fade {
+					line.Style(ui.Animate(&ui.Transition{Animation: t.Motion.micro(), Opacity: true, Pose: true}), s.Enter(s.Opacity(0), s.Y(t.Space(1))))
+				}
+			}
+			line.Children(func() {
+				ui.Column().Style(s.Grow(1), s.Shrink(1), s.MinWidth(0), s.MaxWidth(t.Metrics.MessageMaxWidth), s.Gap(0)).Children(func() { row(item, r) })
+			})
+		}).FollowEnd().Style(s.Grow(1), s.Gap(gap), s.Padding(t.Space(4), t.Metrics.MessageInset, bottom), s.PaddingTop(func() float32 { return t.Space(4) + top() }), s.PaddingBottom(func() float32 { return bottom + composerInset() }), s.Radius(0))
+		if !t.Motion.Reduced {
+			list.FollowAnimation(*t.Motion.Follow)
+		}
+		if opt.PinnedKey != nil {
+			list.PinStart(opt.PinnedKey)
+		}
+		// 2. 观察原生列表的实际位移，不覆盖其触控滚动和惯性处理。
+		scroll := ui.NewScrollState()
+		list.TrackScroll(scroll)
+
+		if t.Touch || opt.OnReachTop != nil {
+			list.Focusable()
+		}
+		if t.Touch {
+			// 手指开始纵向拖动消息列表时收起键盘。
+			list.OnPanStart(func(axis s.Axis) {
+				if axis == s.Vertical && c.FocusTakesText() {
+					list.Focus(ui.FocusOptions{PreventScroll: true})
+				}
+			})
+		}
 		if opt.OnReachTop != nil {
-			history := ui.Local(root, scrollerKey{}, func() scrollerState { return scrollerState{} })
-			nearTop := t.Space(8)
-			list.TrackScroll(&history.scroll)
-			root.Focusable().HandleInput(func(ev ui.InputEvent) bool {
-				if ev.Kind != ui.InputScroll || ev.Mods != 0 || ev.DY == 0 {
-					return false
-				}
-				if ev.DY > 0 || !ev.Momentum && ev.Time.Sub(history.lastWheel) > wheelBurstGap {
-					history.requested = false
-				}
-				history.lastWheel = ev.Time
-				if ev.DY < 0 && !history.requested && history.scroll.Y+ev.DY <= nearTop {
-					history.requested = true
+			load := func() {
+				if opt.HasEarlier == nil || opt.HasEarlier() {
 					opt.OnReachTop()
+				}
+			}
+			nearTop := t.Space(8)
+			if t.Touch {
+				// 短页从底端补入更早的消息；本轮置顶仍由列表的预留空间决定。
+				if opt.HasEarlier != nil && ui.Untrack(opt.HasEarlier) {
+					list.Style(s.Justify(s.End))
+				}
+				nearTop = 0
+				refreshing := ui.NewSignal(false)
+				if opt.LoadingEarlier != nil {
+					ui.Watch(func() bool { return opt.LoadingEarlier() && scroll.Y() <= 0 }, func(show, _ bool) {
+						refreshing.Set(show)
+					})
+				}
+				list.PullToRefresh(refreshing, func() {
+					load()
+					if opt.LoadingEarlier == nil || !opt.LoadingEarlier() {
+						refreshing.Set(false)
+					}
+				}, opt.HasEarlier).PullToRefreshIndicator(pullRefreshSpinner(t)).Busy(refreshing)
+			}
+			ui.Watch(scroll.Y, func(y, previous float32) {
+				if y < previous && y <= nearTop && (previous > nearTop || previous == scroll.MaxY()) {
+					load()
+				}
+			})
+			// 短页没有位移，外层只观察向上的滚轮，不消费列表滚动。
+			var lastWheel time.Time
+			root.OnScroll(func(ev ui.ScrollEvent) bool {
+				if ev.Mods == 0 && ev.DY < 0 && scroll.MaxY() == 0 {
+					now := c.Now()
+					if !ev.Momentum && (lastWheel.IsZero() || now.Sub(lastWheel) > t.Motion.DisclosureClose) {
+						load()
+					}
+					lastWheel = now
 				}
 				return false
 			})
-			if history.scroll.Y <= nearTop && (root.Shortcut(0, ui.KeyUp) || root.Shortcut(0, ui.KeyPageUp) || root.Shortcut(0, ui.KeyHome)) {
-				if history.scroll.Y > 0 {
-					state.ScrollTo(0, ui.Start)
+			list.OnKey(func(ev ui.KeyEvent) bool {
+				if ev.Mods != 0 || scroll.Y() > nearTop {
+					return false
 				}
-				opt.OnReachTop()
-			}
-		}
-		first, last := state.Visible()
-		laidOut := last >= first
-		// 3. 不在尾部时浮出回到底部按钮，点击回到底部。
-		if laidOut && count > 0 && !state.AtEnd() {
-			holder := ui.Box(c).Absolute().Right(t.Space(4)).Bottom(t.Space(4)).Size(t.Metrics.ControlHeight, t.Metrics.ControlHeight).Radius(t.Metrics.Radius).Clip().Background(t.Colors.InsetControl).Border(1, t.Colors.Border)
-			holder.Center().Children(IconButtonGroup(c, IconButtonCompact, func() {
-				if IconButton(c, IconArrowDown, text(c, "jumpToLatest")).Clicked() {
-					state.ScrollToEnd()
+				switch ev.Key {
+				case ui.KeyUp, ui.KeyPageUp, ui.KeyHome:
+					list.ScrollTo(0, s.Start)
+					load()
+					return true
 				}
-			}))
+				return false
+			})
 		}
+		// 3. 只有离开末尾才提供跳转按钮。
+		hidden := func() bool { return scroll.MaxY() <= 0 || list.AtEnd() }
+		progress, _ := motionProgress(func() bool { return !hidden() }, t.Motion.micro())
+		holder := ui.Box().Style(s.Position(s.Absolute), s.Bottom(func() float32 { return t.Metrics.JumpInset + composerInset() }), ui.LiveOpacity(progress), ui.LivePose(func() s.Transform { return s.Transform{Y: t.Space(1) * (1 - progress.Get())} })).PassThrough(hidden).IgnoreInput(hidden).AccessHidden(hidden)
+		if t.Touch {
+			holder.KeepFocus()
+		}
+		const diameter = 40
+		hit := max(float32(diameter), t.Metrics.MinTargetSize)
+		holder.Style(s.Width(hit), s.Height(hit), s.Left(s.Percent(50)), s.TranslatePercent(-50, 0)).Children(func() {
+			ui.ButtonBase().Label(text("jumpToLatest")).Style(s.Width(hit), s.Height(hit), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+				ui.Box().Style(s.Width(diameter), s.Height(diameter), s.Radius(diameter/2), s.Background(t.Colors.Hover.Alpha(.9)), s.BorderWidth(1), s.BorderColor(t.Colors.Border), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+					ui.Icon(IconArrowDown).Style(s.Width(IconSizeLarge), s.Height(IconSizeLarge), s.TextColor(t.Colors.Text))
+				})
+			}).OnClick(func() {
+				list.ScrollToEnd(*t.Motion.Scroll)
+			})
+		})
 	})
-	return root
+	return list
+}
+
+// ClampedTextOpt 设置消息预览行数、渐隐底色、展开状态和超长消息的替代正文。
+type ClampedTextOpt struct {
+	Lines    int
+	Surface  s.Color
+	Open     *ui.Signal[bool]
+	Expanded func() ui.Element
+}
+
+// ClampedText 只在末行右端覆盖渐隐按钮，正文仍可选择。
+func ClampedText(content string, opt ClampedTextOpt) ui.Element {
+	t := GetTheme()
+	line := t.Typography.ProseLineHeight
+	if opt.Lines <= 0 {
+		opt.Lines = 4
+	}
+	if opt.Open == nil {
+		opt.Open = ui.NewSignal(false)
+	}
+	if !opt.Surface.IsSet() {
+		opt.Surface = t.Colors.Panel
+	}
+	const diameter = 28
+	hit := max(float32(diameter), t.Metrics.MinTargetSize)
+	limit := float32(opt.Lines) * line
+	root := ui.Column().Style(s.MinWidth(0), s.NoShrink(true), s.Gap(0))
+	size := root.Size()
+	width := ui.NewMemo(func() float32 { return size.Get().Width })
+	progress := DisclosureProgress(opt.Open, false)
+	turn := ui.AnimateTo(func() float32 {
+		if opt.Open.Get() {
+			return 1
+		}
+		return 0
+	}, t.Motion.micro())
+	// 1. 按字符边界截取预览，折叠时测量和渲染共用同一前缀。
+	const previewRunes = 2000
+	prefix := content
+	n := 0
+	for i := range content {
+		if n == previewRunes {
+			prefix = content[:i]
+			break
+		}
+		n++
+	}
+	displayed := ui.NewMemo(func() string {
+		if opt.Expanded == nil && (opt.Open.Get() || progress.Get() > 0) {
+			return content
+		}
+		return prefix
+	})
+	attrs := s.Of(s.Font(t.Typography.Font), s.FontSize(t.Typography.BodySize), s.FixedLineHeight(line))
+	if opt.Expanded != nil {
+		attrs = s.Of(attrs, s.MaxLines(opt.Lines+1))
+	}
+	layout := ui.NewMemo(func() *ui.TextLayout {
+		if width.Get() <= 0 {
+			return nil
+		}
+		return ui.ShapeText(displayed.Get(), attrs, width.Get())
+	})
+	long := func() bool {
+		l := layout.Get()
+		return l != nil && (len(prefix) < len(content) || len(l.Lines) > opt.Lines)
+	}
+	customHeight := ui.NewSignal(float32(0))
+	height := func() float32 {
+		l := layout.Get()
+		if l == nil {
+			return limit
+		}
+		if !long() {
+			return l.Height
+		}
+		full := l.Height
+		if opt.Expanded != nil {
+			full = max(limit, customHeight.Get()+line)
+		} else if width.Get()-l.Lines[len(l.Lines)-1].Width < diameter+t.Space(2) {
+			full += line
+		}
+		return limit + (full-limit)*progress.Get()
+	}
+	root.Style(s.Height(height))
+	return root.Children(func() {
+		clip := ui.Column().Style(s.Height(s.Fill), s.Overflow(s.Clip), s.MinWidth(0)).Selectable()
+		clip.Children(func() {
+			preview := func() { t.TextRole(ui.Text(displayed).Style(s.NoShrink(true), s.MinWidth(0)), TextProse).Style(attrs) }
+			if opt.Expanded == nil {
+				preview()
+				return
+			}
+			ui.Show(func() bool { return opt.Open.Get() || progress.Get() > 0 }, func() {
+				v := opt.Expanded()
+				measured := v.Size()
+				ui.Watch(measured.Get, func(z, _ ui.Size) { customHeight.Set(z.Height) })
+			}, preview)
+		})
+		// 2. 圆形底框和图标各自绘制，额外热区不参与布局。
+		ui.Show(long, func() {
+			const fadeSteps = 12
+			fade := t.Space(fadeSteps)
+			ui.Box().Style(s.Position(s.Absolute), s.Bottom(0), s.Right(0), s.Width(fade+diameter), s.Height(line), ui.LiveOpacity(func() float32 { return 1 - turn.Get() })).PassThrough(true).Draw(func(p *ui.Painter, r ui.Rect) {
+				p.FillGradient(ui.Rect{X: r.X, Y: r.Y, W: fade, H: r.H}, ui.LinearGradient{From: opt.Surface.Alpha(0), To: opt.Surface, Angle: 90}, 0)
+				p.Fill(ui.Rect{X: r.X + fade, Y: r.Y, W: diameter, H: r.H}, opt.Surface, 0)
+			})
+			button := ui.ButtonBase().Expanded(opt.Open).Label(func() string {
+				if opt.Open.Get() {
+					return text("collapse")
+				}
+				return text("expand")
+			}).Style(s.Position(s.Absolute), s.Right((diameter-hit)/2), s.Bottom((line-hit)/2), s.Width(hit), s.Height(hit), s.Align(s.Center), s.Justify(s.Center)).OnClick(func() { opt.Open.Set(!opt.Open.Peek()) })
+			button.Children(func() {
+				ui.Box().Style(s.Width(diameter), s.Height(diameter), s.Radius(diameter/2), s.Background(t.Colors.Hover), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+					ui.Icon(IconChevronDown).Style(s.Width(IconSizeDefault), s.Height(IconSizeDefault), s.TextColor(t.Colors.Text), ui.LivePose(func() s.Transform { return s.Transform{Rotate: 180 * turn.Get()} }))
+				})
+			})
+		})
+	})
 }

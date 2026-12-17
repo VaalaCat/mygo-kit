@@ -1,7 +1,7 @@
 package kit
 
 import (
-	"github.com/egoist/mygo/ui"
+	"github.com/VaalaCat/mygo/ui"
 	"testing"
 )
 
@@ -13,14 +13,14 @@ func TestCheckbox(t *testing.T) {
 		run  func(*testing.T)
 	}{
 		{"checkbox", func(t *testing.T) {
-			on := false
-			tt := ui.NewTester(func(c *ui.Context) { ApplyTheme(c, OneDark()); Checkbox(c, &on, "Enable") }, 300, 120)
+			on := ui.NewSignal(false)
+			tt := ui.NewTester(func() { ApplyTheme(OneDark()); Checkbox(on, "Enable") }, 300, 120)
 			tt.Click("Enable")
-			if !on {
+			if !on.Peek() {
 				t.Fatal("not checked")
 			}
 			tt.Key(0, ui.KeySpace)
-			if on {
+			if on.Peek() {
 				t.Fatal("Space did not toggle")
 			}
 		}},
@@ -38,25 +38,24 @@ func TestCheckboxDisabled(t *testing.T) {
 		run  func(*testing.T)
 	}{
 		{"checkbox", func(t *testing.T) {
-			on := false
-			disabled := false
+			on := ui.NewSignal(false)
+			disabled := ui.NewSignal(false)
 			changes := 0
-			tt := ui.NewTester(func(c *ui.Context) {
-				ApplyTheme(c, OneLight())
-				if Checkbox(c, &on, "Check").Disabled(disabled).Changed() {
-					changes++
-				}
+			tt := ui.NewTester(func() {
+				ApplyTheme(OneLight())
+
+				Checkbox(on, "Check").Disabled(disabled).OnChange(func() { changes++ })
 			}, 400, 200)
 			tt.Click("Check")
-			if !on {
+			if !on.Peek() {
 				t.Fatal("setup")
 			}
-			disabled = true
+			disabled.Set(true)
 			tt.Frame()
 			before := changes
 			tt.Key(0, ui.KeySpace)
 			tt.Click("Check")
-			if !on || changes != before {
+			if !on.Peek() || changes != before {
 				t.Fatalf("disabled change: value=%v changes=%d before=%d", on, changes, before)
 			}
 		}},

@@ -1,16 +1,17 @@
 package kit
 
 import (
-	"github.com/egoist/mygo/ui"
+	s "github.com/VaalaCat/mygo/style"
+	"github.com/VaalaCat/mygo/ui"
 	"time"
 )
 
 // TextWithMutedSuffix 在名称后紧接次要色后缀，继承调用处的字体和名称颜色。
-func TextWithMutedSuffix(c *ui.Context, name, suffix string) ui.Element {
+func TextWithMutedSuffix(name, suffix string) ui.Element {
 	if suffix == "" {
-		return ui.Text(c, name)
+		return ui.Text(name)
 	}
-	return ui.RichText(c, ui.Span{Text: name}, ui.Span{Text: suffix, Color: GetTheme(c).Colors.Muted})
+	return ui.RichText(func() { ui.Text(name); ui.Text(suffix).Style(s.TextColor(GetTheme().Colors.TextSecondary)) })
 }
 
 // HeaderOpt 设置标题栏的左内边距和左侧内容。
@@ -23,28 +24,33 @@ type HeaderOpt struct {
 }
 
 // Header 创建紧凑面板标题栏，标题距左缘 12。
-func Header(c *ui.Context, title string, actions func()) ui.Element {
+func Header(title string, actions func()) ui.Element {
 	// 1. 左内边距取侧栏和 Dock 的 12。
-	return HeaderWith(c, title, HeaderOpt{}, actions)
+	return HeaderWith(title, HeaderOpt{}, actions)
 }
 
 // HeaderWith 创建紧凑面板标题栏，左内边距和左侧内容由 opt 决定。
-func HeaderWith(c *ui.Context, title string, opt HeaderOpt, actions func()) ui.Element {
-	// 1. 标题与工具按钮共用连续背景，右侧给图标按钮留出 4 像素。
-	t := GetTheme(c)
+func HeaderWith(title string, opt HeaderOpt, actions func()) ui.Element {
+	// 1. 标题与工具按钮共用连续背景，浮卡操作区沿用标签栏的右边距。
+	t := GetTheme()
 	inset := opt.Inset
 	if inset == 0 {
 		inset = t.Space(3)
 	}
-	row := ui.Row(c).Height(t.Metrics.HeaderHeight).Shrink(0).Padding(0, t.Space(1), 0, inset).Gap(t.Space(1)).AlignItems(ui.Center).Background(t.Colors.Panel)
+	right := t.Space(1)
+	if t.Style.WorkspaceStyle == WorkspaceStyleIsland {
+		right = t.Metrics.TabActionInset
+	}
+
+	row := ui.Row().Style(s.Height(t.Metrics.HeaderHeight), s.NoShrink(true), s.Padding(0, right, 0, inset), s.Gap(t.Space(1)), s.Align(s.Center), s.Background(t.Colors.Panel))
 	row.Children(func() {
 		// 2. 左侧是自定义内容或标题文字，其后撑开空白，工具按钮靠右。
 		if opt.Leading != nil {
 			opt.Leading()
 		} else {
-			t.TextRole(TextWithMutedSuffix(c, title, opt.TitleSuffix).SingleLine().Shrink(1).Ellipsis("…"), TextUI)
+			t.TextRole(TextWithMutedSuffix(title, opt.TitleSuffix).Style(s.SingleLine(true), s.Shrink(1), s.Ellipsis("…")), TextUI)
 		}
-		ui.Spacer(c)
+		ui.Spacer()
 		if actions != nil {
 			actions()
 		}
@@ -53,27 +59,42 @@ func HeaderWith(c *ui.Context, title string, opt HeaderOpt, actions func()) ui.E
 }
 
 // PanelTopBar 摆放工作台面板的第一行，整栏与标签栏等高，底线计入栏高。
-func PanelTopBar(c *ui.Context, content func() ui.Element) ui.Element {
+func PanelTopBar(content func() ui.Element) ui.Element {
 	// 1. 子行铺满顶栏，父布局统一画底线。
-	bar := ui.Column(c).Gap(0).Children(func() { content().Fill().Background(GetTheme(c).Colors.TabBar) })
-	return stylePanelTopBar(c, bar, ui.Element{}, ui.Element{}, nil)
+	bar := ui.Column().Style(s.Gap(0)).Children(func() { content().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(GetTheme().Colors.TabBar)) })
+	return stylePanelTopBar(bar, ui.Element{}, nil, nil)
 }
 
 // PageTopBar 将页面标题与正文起点对齐；content 绘制标题和右侧操作。
-func PageTopBar(c *ui.Context, content func()) ui.Element {
+func PageTopBar(content func()) ui.Element {
 	// 1. 普通页面标题从 16pt 内边距起排，操作贴右。
-	t := GetTheme(c)
-	return PanelTopBar(c, func() ui.Element {
-		return ui.Row(c).Padding(0, t.Space(1), 0, t.Space(4)).Gap(t.Space(1)).AlignItems(ui.Center).Children(content)
+	t := GetTheme()
+	return PanelTopBar(func() ui.Element {
+		return ui.Row().Style(s.Padding(0, t.Space(1), 0, t.Space(4)), s.Gap(t.Space(1)), s.Align(s.Center)).Children(content)
 	})
 }
 
+// PaneToolbarDivider 在桌面顶栏下分隔正文，渐隐主题把边缘交给滚动视口。
+func PaneToolbarDivider() {
+	t := GetTheme()
+	if t.Style.TopBarEdge == TopBarEdgeLine {
+		Divider(DividerHorizontal).Style(s.Background(t.PaneToolbarDividerColor()))
+	}
+}
+
 // stylePanelTopBar 统一工作台顶栏高度与底线，只在可见的选中标签下方留空。
-func stylePanelTopBar(c *ui.Context, bar, viewport, selected ui.Element, seams func(*ui.Painter, ui.Rect)) ui.Element {
-	t := GetTheme(c)
-	return bar.Height(t.Metrics.TabBarHeight).Shrink(0).DrawOver(func(p *ui.Painter, r ui.Rect) {
+func stylePanelTopBar(bar, viewport ui.Element, selected func() ui.Element, seams func(*ui.Painter, ui.Rect)) ui.Element {
+	t := GetTheme()
+
+	return bar.Style(s.Height(t.Metrics.TabBarHeight), s.NoShrink(true)).DrawOver(func(p *ui.Painter, r ui.Rect) {
+		if t.Style.TopBarEdge == TopBarEdgeFade {
+			return
+		}
 		// 1. 底线与栏底对齐；有选中标签时扣除它在滚动视口内的部分。
-		bounds, clip := selected.Bounds(), viewport.Bounds()
+		var bounds, clip ui.Rect
+		if selected != nil {
+			bounds, clip = selected().Bounds(), viewport.Bounds()
+		}
 		offset := r.X - bar.Bounds().X
 		start, end := max(bounds.X, clip.X)+offset, min(bounds.X+bounds.W, clip.X+clip.W)+offset
 		if start < end {
@@ -96,29 +117,32 @@ type EmptyStateOpt struct {
 }
 
 // EmptyState 在区域中央显示一行提示，可附带一行次要说明。
-func EmptyState(c *ui.Context, title, detail string) ui.Element {
-	return EmptyStateWith(c, title, detail, EmptyStateOpt{})
+func EmptyState(title, detail string) ui.Element {
+	return EmptyStateWith(title, detail, EmptyStateOpt{})
 }
 
 // EmptyStateWith 同 EmptyState，可在文字下方带一个主操作按钮。
-func EmptyStateWith(c *ui.Context, title, detail string, opt EmptyStateOpt) ui.Element {
+func EmptyStateWith(title, detail string, opt EmptyStateOpt) ui.Element {
 	// 1. 标题用次要色，说明用占位色，两者居中。
-	t := GetTheme(c)
-	return emptyStateArea(c, t).Children(func() {
-		t.TextRole(ui.Text(c, title), TextUI).TextColor(t.Colors.Muted).TextAlign(ui.Center)
+	t := GetTheme()
+	return emptyStateArea(t).Children(func() {
+		t.TextRole(ui.Text(title), TextUI).Style(s.TextColor(t.Colors.TextSecondary), s.TextAlign(s.Center))
 		if detail != "" {
-			t.TextRole(ui.Text(c, detail), TextCaption).TextColor(t.Colors.Placeholder).TextAlign(ui.Center)
+			t.TextRole(ui.Text(detail), TextCaption).Style(s.TextColor(t.Colors.TextTertiary), s.TextAlign(s.Center))
 		}
 		// 2. 主操作在文字下方居中。
-		if opt.ActionLabel != "" && PrimaryButton(c, opt.ActionLabel).AlignSelf(ui.Center).Margin(t.Space(2), 0, 0, 0).Clicked() && opt.OnAction != nil {
-			opt.OnAction()
+		if opt.ActionLabel != "" {
+			button := PrimaryButton(opt.ActionLabel).Style(s.AlignSelf(s.Center), s.Margin(t.Space(2), 0, 0, 0))
+			if opt.OnAction != nil {
+				button.OnClick(opt.OnAction)
+			}
 		}
 	})
 }
 
 // emptyStateArea 将提示放在标题与工具栏之间剩余空间的中央。
-func emptyStateArea(c *ui.Context, t Theme) ui.Element {
-	return ui.Column(c).Grow(1).Center().Gap(t.Space(1)).Padding(t.Space(6))
+func emptyStateArea(t Theme) ui.Element {
+	return ui.Column().Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Gap(t.Space(1)), s.Padding(t.Space(6)))
 }
 
 // LoadingStateOpt 设置列表内的进度行或失败后的重试操作。
@@ -129,66 +153,102 @@ type LoadingStateOpt struct {
 }
 
 // LoadingState 在空区域中央或列表的一行内显示加载进度，失败时以重试替换转圈。
-func LoadingState(c *ui.Context, message string, opt LoadingStateOpt) ui.Element {
-	t := GetTheme(c)
+func LoadingState(message string, opt LoadingStateOpt) ui.Element {
+	t := GetTheme()
 	content := func(row ui.Element, role TextRole) ui.Element {
-		return row.Unselectable().Center().Gap(t.Space(2)).Children(func() {
+		return row.Unselectable().Style(s.Align(s.Center), s.Justify(s.Center), s.Gap(t.Space(2))).Children(func() {
 			if opt.OnRetry == nil {
-				Spinner(c, IconSizeDefault)
+				Spinner(IconSizeDefault)
 			}
-			label := t.TextRole(ui.Text(c, message).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0), role).TextColor(t.Colors.Muted)
+
+			label := t.TextRole(ui.Text(message).Style(s.SingleLine(true), s.Ellipsis("…"), s.Shrink(1), s.MinWidth(0)), role).Style(s.TextColor(t.Colors.TextSecondary))
 			if opt.OnRetry != nil {
-				Tooltip(c, label, message)
-				if Link(c, opt.RetryLabel).Shrink(0).Clicked() {
+				Tooltip(label, message)
+				Link(opt.RetryLabel).Style(s.NoShrink(true)).OnClick(func() {
 					opt.OnRetry()
-				}
+				})
 			}
 		})
 	}
 	if opt.Inline {
-		return content(ui.Row(c).Height(t.Metrics.ControlHeight).Shrink(0), TextCaption)
+		return content(ui.Row().Style(s.Height(t.Metrics.ControlHeight), s.NoShrink(true)), TextCaption)
 	}
-	return emptyStateArea(c, t).Children(func() { content(ui.Row(c).MaxWidthPercent(100), TextUI) })
+	return emptyStateArea(t).Children(func() { content(ui.Row().Style(s.MaxWidth(s.Percent(100))), TextUI) })
 }
 
-// copiedFeedbackDuration 是复制成功后按钮显示「已复制」的时长。
-const copiedFeedbackDuration = 2 * time.Second
-
-type frameCopiedKey struct{}
+// CopiedFeedbackDuration 是复制成功后按钮显示「已复制」的时长。
+const CopiedFeedbackDuration = 2 * time.Second
 
 // frameHeader 绘制输出或补丁的标题与复制按钮。
-func frameHeader(c *ui.Context, frame ui.Element, title, copyLabel string, copyDisabled bool, copy func()) {
-	t := GetTheme(c)
-	row := ui.Row(c).Unselectable().Height(t.Metrics.HeaderHeight).Shrink(0).Padding(0, t.Space(1), 0, t.Space(2)).Gap(t.Space(1)).AlignItems(ui.Center)
+func frameHeader(frame ui.Element, embedded bool, title, copyLabel string, copyDisabled bool, copy func()) {
+	t := GetTheme()
+
+	if embedded && title == "" {
+		target := t.IconButtonStyle(IconButtonInline).Target
+		minimum := max(t.Typography.CodeLineHeight, target-2*t.Space(2))
+		frame.Style(s.PaddingEnd(target), s.MinHeight(minimum))
+		frameCopyButton(frame, copyLabel, copyDisabled, copy).Style(s.Position(s.Absolute), s.Top(-t.Space(2)), s.InsetEnd(-t.Space(2))).Unselectable()
+		return
+	}
+	height := t.Metrics.FrameHeaderHeight
+	row := ui.Row().Unselectable().Style(s.Height(height), s.NoShrink(true), s.Padding(0, t.Space(1), 0, t.Space(2)), s.Gap(t.Space(1)), s.Align(s.Center))
 	row.Children(func() {
-		t.TextRole(ui.Text(c, title).SingleLine().Shrink(1), TextCodeLabel).TextColor(t.Colors.Muted)
-		ui.Spacer(c)
-		frameCopyButton(c, frame, copyLabel, copyDisabled, copy)
+		t.TextRole(ui.Text(title).Style(s.SingleLine(true), s.Shrink(1)), TextCodeLabel).Style(s.TextColor(t.Colors.TextSecondary))
+		ui.Spacer()
+		frameCopyButton(frame, copyLabel, copyDisabled, copy)
 	})
 }
 
+// CopyButton 在原位显示复制反馈，提示浮层以 frame 为定位边界。
+func CopyButton[V ui.BoolValue](frame ui.Element, label string, disabled V, copy func()) ui.Element {
+	return frameCopyButton(frame, label, disabled, copy)
+}
+
 // frameCopyButton 点击后复制正文，在原位显示两秒「已复制」。
-func frameCopyButton(c *ui.Context, frame ui.Element, label string, disabled bool, copy func()) ui.Element {
-	copiedAt := ui.Local(frame, frameCopiedKey{}, func() time.Time { return time.Time{} })
-	icon := IconCopy
-	if remaining := copiedFeedbackDuration - c.Now().Sub(*copiedAt); !copiedAt.IsZero() && remaining > 0 {
-		icon, label = IconCheck, text(c, "copied")
-		c.After(remaining)
+func frameCopyButton[V ui.BoolValue](frame ui.Element, label string, disabled V, copy func(), radius ...float32) ui.Element {
+	// 1. 保留按钮及其焦点，仅切换图标和名称。
+	c := ui.Current()
+	copied := ui.NewSignal(false)
+	t := GetTheme()
+	title := func() string {
+		if copied.Get() {
+			return text("copied")
+		}
+		return label
 	}
-	button := IconButton(c, icon, label).Disabled(disabled)
-	Tooltip(c, button, label).AttachTo(frame, ui.AnchorTopEnd, ui.AnchorBottomEnd).Margin(0, 0, GetTheme(c).Space(1), 0)
-	if button.Clicked() {
+	var nested *float32
+	if len(radius) > 0 {
+		nested = &radius[0]
+	}
+	button := IconButtonWith(nil, label, IconButtonOpt{nestedRadius: nested, Size: IconButtonInline, IconFunc: func() *ui.SVG {
+		if copied.Get() {
+			return IconCheck
+		}
+		return IconCopy
+	}}).Label(title).Disabled(disabled)
+	var cancel func()
+	ui.OnCleanup(func() {
+		if cancel != nil {
+			cancel()
+		}
+	})
+	button.OnClick(func() {
 		copy()
-		*copiedAt = c.Now()
-		c.After(copiedFeedbackDuration)
-	}
+		copied.Set(true)
+		if cancel != nil {
+			cancel()
+		}
+		cancel = c.After(CopiedFeedbackDuration, func() { copied.Set(false) })
+	})
+	tooltip(button, frame, title, ui.Placement{Side: ui.SideTop, Align: s.End, Offset: t.Space(1)})
 	return button
 }
 
 // contentFrame 设置嵌入阅读组件的底色和裁剪范围。
-func contentFrame(c *ui.Context, e ui.Element) ui.Element {
-	t := GetTheme(c)
-	return e.Radius(t.Metrics.RadiusLarge).Clip().Background(t.Colors.CodeBackground).Border(1, t.Colors.BorderVariant)
+func contentFrame(e ui.Element) ui.Element {
+	t := GetTheme()
+
+	return e.Style(s.Radius(t.Metrics.RadiusLarge), s.Overflow(s.Clip), s.Background(t.Colors.CodeSurface), s.BorderWidth(1), s.BorderColor(t.Colors.BorderVariant))
 }
 
 // dividerEdge 表示分隔线紧贴容器的哪一边。
@@ -201,7 +261,7 @@ const (
 	dividerRight
 )
 
-func paintDivider(p *ui.Painter, r ui.Rect, edge dividerEdge, color ui.Color) {
+func paintDivider(p *ui.Painter, r ui.Rect, edge dividerEdge, color s.Color) {
 	const line float32 = 1
 	switch edge {
 	case dividerBottom:
@@ -227,62 +287,49 @@ const (
 )
 
 // Divider 在两个相邻区域之间绘制贯穿父内容区的1pt 分隔线。
-func Divider(c *ui.Context, direction DividerDirection) ui.Element {
-	return divider(c, direction, GetTheme(c).Colors.Border)
+func Divider(direction DividerDirection) ui.Element {
+	return divider(direction, GetTheme().Colors.Border)
 }
 
 // ContentDivider 在内容区内部画次级分隔线。
-func ContentDivider(c *ui.Context, direction DividerDirection) ui.Element {
-	return divider(c, direction, GetTheme(c).Colors.BorderVariant)
+func ContentDivider(direction DividerDirection) ui.Element {
+	return divider(direction, GetTheme().Colors.BorderVariant)
 }
 
-func divider(c *ui.Context, direction DividerDirection, color ui.Color) ui.Element {
-	line := ui.Box(c).Shrink(0).AlignSelf(ui.Stretch).Background(color)
+func divider(direction DividerDirection, color s.Color) ui.Element {
+	line := ui.Box().Style(s.NoShrink(true), s.AlignSelf(s.Stretch), s.Background(color))
 	if direction == DividerVertical {
-		return line.Width(1)
+		return line.Style(s.Width(1))
 	}
-	return line.Height(1)
+
+	return line.Style(s.Height(1))
 }
 
 // WithListSeparators 为等列或等行的内容容器加 1pt 行间线，不在容器首尾补线。
-func WithListSeparators(c *ui.Context, e ui.Element) ui.Element {
-	return e.Dividers(1, GetTheme(c).Colors.BorderVariant)
-}
-
-type popoverRowsKey struct{}
-type popoverNavigationKey struct{}
-
-// popoverChoices 记录本帧弹层行的编号和键鼠位置。
-type popoverChoices struct {
-	count, focused, hovered, highlighted int
-}
-
-// popoverNavigation 保留上帧的键鼠位置和高亮来源。
-type popoverNavigation struct {
-	focused, hovered int
-	usePointer       bool
+func WithListSeparators(e ui.Element) ui.Element {
+	return e.Dividers(s.Rule{Width: 1, Color: GetTheme().Colors.BorderVariant})
 }
 
 // MenuPadding 返回直角菜单从边框外沿到内容的默认距离。
 func (t Theme) MenuPadding() float32 { return t.Space(1) }
 
 // StyleMenuPanel 设置菜单面板的同心内缩、圆角、底色与边框，不添加阴影。
-func StyleMenuPanel(c *ui.Context, panel ui.Element) ui.Element {
+func StyleMenuPanel(panel ui.Element) ui.Element {
 	// 1. 圆角菜单按内外半径差内缩，直角菜单使用默认内缩。
-	t := GetTheme(c)
+	t := GetTheme()
 	const borderWidth float32 = 1
 	inset := t.MenuPadding()
 	if t.Metrics.RadiusLarge > 0 {
 		inset = t.Metrics.RadiusLarge - t.Metrics.Radius
 	}
-	return panel.Column().Gap(0).Padding(max(0, inset-borderWidth)).Margin(t.Space(1), 0, 0, 0).
-		Radius(t.Metrics.RadiusLarge).Background(t.Colors.Elevated).Border(borderWidth, t.Colors.Border)
+
+	return panel.Style(s.Direction(s.Vertical), s.Gap(0), s.Padding(max(0, inset-borderWidth)), s.Margin(t.Space(1), 0, 0, 0), s.Radius(t.Metrics.RadiusLarge), s.Background(t.Colors.Raised), s.BorderWidth(borderWidth), s.BorderColor(t.Colors.Border))
 }
 
 // StylePopupPanel 设置菜单浮层的面板样式与主题阴影。
-func StylePopupPanel(c *ui.Context, panel ui.Element) ui.Element {
+func StylePopupPanel(panel ui.Element) ui.Element {
 	// 1. 给真实浮层应用菜单面板样式和阴影。
-	applyPanelShadow(StyleMenuPanel(c, panel), GetTheme(c).Style.PopupShadow)
+	applyPanelShadow(StyleMenuPanel(panel), GetTheme().Style.PopupShadow)
 	return panel
 }
 
@@ -290,86 +337,82 @@ func StylePopupPanel(c *ui.Context, panel ui.Element) ui.Element {
 func applyPanelShadow(panel ui.Element, shadow Shadow) {
 	// 1. 只追加需要绘制的阴影。
 	if shadow.Color.A > 0 {
-		panel.Shadow(shadow.X, shadow.Y, shadow.Blur, shadow.Spread, shadow.Color)
+		panel.Style(s.Shadow(s.BoxShadow{X: shadow.X, Y: shadow.Y, Blur: shadow.Blur, Spread: shadow.Spread, Color: shadow.Color}))
 	}
 }
 
 // MenuSeparator 绘制菜单内的分组线，上下各留 4 点。
-func MenuSeparator(c *ui.Context) ui.Element {
-	return ContentDivider(c, DividerHorizontal).Margin(GetTheme(c).Space(1), 0)
+func MenuSeparator() ui.Element {
+	return ContentDivider(DividerHorizontal).Style(s.Margin(GetTheme().Space(1), 0))
 }
 
 // Popover 创建圆角浮层并复用框架的定位、关闭和焦点处理。
-func Popover(c *ui.Context, anchor ui.Element, open *bool, content func()) ui.Element {
-	// 1. 仅为现有浮层添加外观。
-	return ui.PopoverBase(c, anchor, open, func(panel ui.Element) {
-		StylePopupPanel(c, panel)
-		choices := &popoverChoices{focused: -1, hovered: -1, highlighted: -1}
-		rows := ui.Local(c.Root(), popoverRowsKey{}, func() *popoverChoices { return nil })
-		previous := *rows
-		*rows = choices
-		panel.Children(content)
-		*rows = previous
+func Popover(anchor ui.Element, open *ui.Signal[bool], content func(panel ui.Element, highlight *ui.Signal[ui.Element])) {
+	PopoverWith(anchor, open, ui.Placement{}, content)
+}
 
-		navigation := ui.Local(panel, popoverNavigationKey{}, func() popoverNavigation { return popoverNavigation{focused: -1, hovered: -1} })
-		if choices.focused != navigation.focused {
-			navigation.usePointer = false
-		}
-		if choices.hovered != navigation.hovered {
-			navigation.usePointer = choices.hovered >= 0
-		}
-		navigation.focused, navigation.hovered = choices.focused, choices.hovered
-		choices.highlighted = choices.focused
-		if navigation.usePointer {
-			choices.highlighted = choices.hovered
-		}
-	})
+// PopoverWith 按指定方向和对齐方式挂载浮层，每次打开重新创建行高亮状态。
+func PopoverWith(anchor ui.Element, open *ui.Signal[bool], placement ui.Placement, content func(panel ui.Element, highlight *ui.Signal[ui.Element])) {
+	ui.PopoverBase(anchor, open, func(panel ui.Element) {
+		StylePopupPanel(panel).Style(microTransition(GetTheme(), true))
+		content(panel, ui.NewSignal(ui.Element{}))
+	}, placement)
 }
 
 // tooltipMaxWidth 是宽窗口里的提示宽度上限。
-const tooltipMaxWidth float32 = 288
+const tooltipMaxWidth float32 = 360
 
-type tooltipHoverKey struct{}
-type tooltipHover struct {
-	since   time.Time
-	hovered bool
+// Tooltip 在指针停留 600ms 后显示提示。
+func Tooltip(anchor ui.Element, label string) {
+	// 1. 提示默认放在锚点下方。
+	if label != "" {
+		tooltip(anchor, anchor, func() string { return label }, ui.Placement{Side: ui.SideBottom, Align: s.Center, Offset: GetTheme().Space(1)})
+	}
 }
 
-// Tooltip 在悬停后显示，说明文字仍交给辅助技术。
-func Tooltip(c *ui.Context, anchor ui.Element, text string) ui.Element {
-	if text == "" {
-		return ui.Element{}
+func tooltip(anchor, target ui.Element, label func() string, place ui.Placement) {
+	// 1. 各提示独立计时，移出时取消。
+	c := ui.Current()
+	t := GetTheme()
+	shown := ui.NewSignal(false)
+	var cancel func()
+	anchor.Description(label)
+	if t.Touch {
+		return
 	}
-	t := GetTheme(c)
-	width, height := c.Size()
-	gap := t.Space(1)
-	anchor.Description(text)
-	hover := ui.Local(anchor, tooltipHoverKey{}, func() tooltipHover { return tooltipHover{} })
-	hovered := anchor.Hovered()
-	if hovered && !hover.hovered {
-		hover.since = c.Now()
-	}
-	hover.hovered = hovered
-	const delay = 600 * time.Millisecond
-	remaining := delay - c.Now().Sub(hover.since)
-	if hovered && remaining > 0 {
-		c.After(remaining)
-	}
-	return ui.TooltipBase(c, anchor, func(tip ui.Element) {
-		bounds := anchor.Bounds()
-		maxHeight := max(0, max(bounds.Y, height-bounds.Y-bounds.H)-2*gap)
-		maxWidth := min(tooltipMaxWidth, max(0, width-2*gap))
-		tip.Hidden(!hovered || remaining > 0).MaxWidth(maxWidth).MaxHeight(maxHeight).Clip().
-			AttachTo(anchor, ui.AnchorBottom, ui.AnchorTop).Margin(gap, 0, 0, 0).Radius(t.Metrics.RadiusLarge).Padding(gap, t.Space(2)).Background(t.Colors.Elevated).Border(1, t.Colors.Border)
-		tip.Children(func() {
-			t.TextRole(ui.Text(c, text).MinWidth(0).MaxLines(max(1, int((maxHeight-2*gap-2)/t.Space(4)))).Ellipsis("…"), TextCaption)
+	anchor.OnHover(func(in bool) {
+		if cancel != nil {
+			cancel()
+		}
+		if !in {
+			shown.Set(false)
+			return
+		}
+		cancel = c.After(t.Motion.TooltipDelay, func() { shown.Set(true) })
+	})
+	ui.OnCleanup(func() {
+		if cancel != nil {
+			cancel()
+		}
+	})
+	ui.Show(shown, func() {
+		ui.AttachTo(target, place, func(tip ui.Element) {
+			gap := t.Space(1)
+			windowGap := 2 * gap
+			size := c.Size()
+			height := func() float32 {
+				bounds := target.Bounds()
+				return max(0, max(bounds.Y, size.Get().Height-bounds.Y-bounds.H)-2*gap)
+			}
+			tip.PassThrough(true).Style(microTransition(t, false), s.MaxWidth(func() s.Length { return s.Px(min(tooltipMaxWidth, max(0, size.Get().Width-windowGap))) }), s.MaxHeight(func() s.Length { return s.Px(height()) }), s.Overflow(s.Clip), s.Radius(t.Metrics.RadiusLarge), s.Padding(gap, t.Space(2)), s.Background(t.Colors.Raised), s.BorderWidth(1), s.BorderColor(t.Colors.Border))
+			t.TextRole(ui.Text(label).Style(s.MinWidth(0), s.Dynamic(func() s.Attr { return s.MaxLines(max(1, int((height()-2*gap-2)/t.Space(4)))) }), s.Ellipsis("…")), TextCaption)
 		})
 	})
 }
 
 // Split 并排放置两个可调整宽度的面板，分隔线不占面板宽度。
-func Split(c *ui.Context, size *float32, first, second func()) ui.Element {
-	view, _ := splitPanels(c, size, SplitRow, false, defaultSplitMinimum, 0, first, second)
+func Split(size *ui.Signal[float32], first, second func()) ui.Element {
+	view := splitPanels(size, SplitRow, splitLeading, defaultSplitMinimum, 0, first, second)
 	return view
 }
 
@@ -382,40 +425,57 @@ const (
 )
 
 // SplitPercent 以百分比排列可调整的两块，首块在前或在上，比例范围为 0–100。
-func SplitPercent(c *ui.Context, direction SplitDirection, percent *float32, first, second func()) ui.Element {
-	// 1. 使用与固定尺寸分屏相同的交界和交互。
-	return SplitPercentMin(c, direction, percent, defaultSplitMinimum, first, second)
+func SplitPercent(direction SplitDirection, percent *ui.Signal[float32], first, second func()) ui.Element {
+	// 1. 浮卡分屏使用工作区的拖动槽，普通分屏共享接缝。
+	var gap float32
+	if GetTheme().Style.WorkspaceStyle == WorkspaceStyleIsland {
+		gap = workspaceIslandGap
+	}
+	view := splitPanels(percent, direction, splitPercent, defaultSplitMinimum, gap, first, second)
+	return view
 }
 
 const defaultSplitMinimum float32 = 40
 
 // SplitPercentMin 在两侧各保留 minPane 点；容器不足两倍最小尺寸时平分。
-func SplitPercentMin(c *ui.Context, direction SplitDirection, percent *float32, minPane float32, first, second func()) ui.Element {
-	view, _ := splitPanels(c, percent, direction, true, minPane, 0, first, second)
+func SplitPercentMin(direction SplitDirection, percent *ui.Signal[float32], minPane float32, first, second func()) ui.Element {
+	view := splitPanels(percent, direction, splitPercent, minPane, 0, first, second)
 	return view
 }
 
+type splitSizing int
+
+const (
+	splitLeading splitSizing = iota
+	splitTrailing
+	splitPercent
+)
+
 // splitPanels 布局两个面板和可拖动分隔柄；gap 为零时柄覆盖接缝。
-func splitPanels(c *ui.Context, size *float32, direction SplitDirection, percent bool, minPane, gap float32, first, second func()) (ui.Element, bool) {
-	// 1. 首块尺寸受可用宽度或高度约束；窗口变窄不覆盖保存的偏好。
-	t := GetTheme(c)
+func splitPanels(size *ui.Signal[float32], direction SplitDirection, sizing splitSizing, minPane, gap float32, first, second func()) ui.Element {
+	// 1. 指定面板的尺寸受可用宽度或高度约束；窗口变窄不覆盖保存的偏好。
+	c := ui.Current()
+	t := GetTheme()
 	vertical := direction == SplitColumn
 	var view ui.Element
 	if vertical {
-		view = ui.Column(c)
+		view = ui.Column()
 	} else {
-		view = ui.Row(c)
+		view = ui.Row()
 	}
-	view.Fill().Gap(gap).AlignItems(ui.Stretch)
+
+	view.Style(s.Width(s.Fill), s.Height(s.Fill), s.Gap(gap), s.Align(s.Stretch))
 	if gap == 0 {
-		view.Background(t.Colors.Editor)
+		view.Style(s.Background(t.Colors.Canvas))
 	}
-	bounds := view.LayoutBounds()
-	limit := bounds.W
-	if vertical {
-		limit = bounds.H
-	}
-	limit = max(0, limit-gap)
+	extent := view.Size()
+	limit := ui.NewMemo(func() float32 {
+		bounds := extent.Get()
+		if vertical {
+			return max(0, bounds.Height-gap)
+		}
+		return max(0, bounds.Width-gap)
+	})
 	fit := func(value, limit float32) float32 {
 		if limit <= 0 {
 			return max(value, 0)
@@ -423,73 +483,113 @@ func splitPanels(c *ui.Context, size *float32, direction SplitDirection, percent
 		least := min(minPane, limit/2)
 		return min(max(value, least), limit-least)
 	}
-	paneSize := func(length float32) float32 {
-		value := *size
-		if percent {
+	shownSize := ui.NewMemo(func() float32 {
+		length := limit.Get()
+		value := size.Get()
+		if sizing == splitPercent {
 			value = value * length / 100
 		}
 		return fit(value, length)
-	}
-	shown, changed := paneSize(limit), false
-	rtl := !vertical && c.Direction() == ui.RightToLeft
+	})
+	rtl := ui.NewMemo(func() bool { return !vertical && c.Direction() == ui.RightToLeft })
 	view.Children(func() {
-		// 2. 可聚焦的拖动区留在两个面板的键盘顺序之间。
-		pane := ui.Box(c).Shrink(0)
-		if gap == 0 {
-			pane.Clip()
+		// 2. 固定指定面板，另一个面板从首帧起就占据剩余空间。
+		paneStyle := func(fixed bool) s.Attr {
+			length := func() s.Length { return s.Px(shownSize.Get()) }
+			if !fixed {
+				return s.Of(s.Grow(1), s.Shrink(1), s.Basis(0))
+			}
+			if vertical {
+				return s.Of(s.NoShrink(true), s.Height(length))
+			}
+			return s.Of(s.NoShrink(true), s.Width(length))
 		}
-		if vertical {
-			pane.Height(shown).MinHeight(0)
-		} else {
-			pane.Width(shown).MinWidth(0)
+		trailing := sizing == splitTrailing
+		pane := ui.Box().Style(s.MinWidth(0), s.MinHeight(0), paneStyle(!trailing))
+		if gap == 0 {
+			pane.Style(s.Overflow(s.Clip))
 		}
 		pane.Children(first)
 		grip := t.Space(3)
 		if gap > 0 {
 			grip = gap
 		}
-		handle := ui.Box(c).Absolute().Focusable().Role(ui.RoleSplitter).Label(text(c, "splitter")).FocusRing(false)
+		handle := ui.Box().Style(s.Position(s.Absolute)).Focusable().Role(ui.RoleSplitter).Label(text("splitter")).FocusRing(false)
+		position := func() s.Length { return s.Offset(shownSize.Get() + (gap-grip)/2) }
+		back, forth := ui.KeyLeft, ui.KeyRight
 		if vertical {
-			handle.Left(0).Right(0).Top(shown + (gap-grip)/2).Height(grip).Cursor(ui.CursorResizeNS)
+			handle.Style(s.Left(0), s.Right(0), s.Height(grip), s.Cursor(s.CursorResizeNS))
+			if trailing {
+				handle.Style(s.Bottom(position))
+			} else {
+				handle.Style(s.Top(position))
+			}
+			back, forth = ui.KeyUp, ui.KeyDown
 		} else {
-			handle.Top(0).Bottom(0).Start(shown + (gap-grip)/2).Width(grip).Cursor(ui.CursorResizeEW)
+			handle.Style(s.Top(0), s.Bottom(0), s.Width(grip), s.Cursor(s.CursorResizeEW))
+			if trailing {
+				handle.Style(s.InsetEnd(position))
+			} else {
+				handle.Style(s.InsetStart(position))
+			}
+
 		}
 		step := t.Space(2)
-		handle.Range(float64(min(minPane, limit/2)), float64(max(limit-minPane, limit/2)), float64(shown)).Step(float64(step))
-		dx, dy, held := handle.Dragged()
-		delta, back, forth := dx, ui.KeyLeft, ui.KeyRight
-		if vertical {
-			delta, back, forth = dy, ui.KeyUp, ui.KeyDown
-		} else if rtl {
-			delta, back, forth = -dx, ui.KeyRight, ui.KeyLeft
-		}
-		if handle.Shortcut(0, back) {
-			delta -= step
-		}
-		if handle.Shortcut(0, forth) {
-			delta += step
-		}
-		if delta != 0 {
-			value := fit(shown+delta, limit)
-			if percent && limit > 0 {
-				value = value * 100 / limit
+		ui.Effect(func() {
+			length := limit.Get()
+			handle.Range(float64(min(minPane, length/2)), float64(max(length-minPane, length/2)), float64(shownSize.Get())).Step(float64(step))
+		})
+		resize := func(value float32) {
+			length := limit.Peek()
+			value = fit(value, length)
+			if sizing == splitPercent && length > 0 {
+				value = value * 100 / length
 			}
-			if value != *size {
-				*size, changed = value, true
-				c.AnimationFrame()
-			}
+			size.Set(value)
 		}
-		// 3. 面板画完后在接缝画线，按下、悬停和键盘焦点沿用调整提示。
-		view.DrawOver(func(p *ui.Painter, r ui.Rect) {
-			length := r.W
+		move := func(delta float32) {
+			if rtl.Peek() != trailing {
+				delta = -delta
+			}
+			resize(shownSize.Peek() + delta)
+		}
+		handle.OnShortcut(0, back, func() { move(-step) }).OnShortcut(0, forth, func() { move(step) })
+		hover, held := ui.NewSignal(false), ui.NewSignal(false)
+		handle.OnHover(hover.Set)
+		var origin float32
+		handle.OnPointer(func(ev ui.PointerEvent) {
+			at := ev.Window.X
 			if vertical {
-				length = r.H
+				at = ev.Window.Y
+			} else if rtl.Peek() {
+				at = -at
 			}
-			length = max(0, length-gap)
-			if length != limit && shown != paneSize(length) {
-				p.AnimationFrame()
+			if trailing {
+				at = -at
 			}
-			engaged := held || handle.Hovered() || handle.FocusVisible()
+			switch ev.Kind {
+			case ui.PointerPress:
+				held.Set(true)
+				origin = at - shownSize.Peek()
+			case ui.PointerMove:
+				if held.Peek() {
+					resize(at - origin)
+				}
+			case ui.PointerCancel, ui.PointerRelease:
+				held.Set(false)
+			}
+		})
+		engagedState := ui.NewMemo(func() bool { return held.Get() || hover.Get() || handle.FocusVisible() })
+		ui.Effect(func() { rtl.Get(); shownSize.Get(); engagedState.Get(); view.Repaint() })
+		view.DrawOver(func(p *ui.Painter, r ui.Rect) {
+			shown, engaged := shownSize.Peek(), engagedState.Peek()
+			if trailing {
+				extent := r.W
+				if vertical {
+					extent = r.H
+				}
+				shown = extent - gap - shown
+			}
 			if gap > 0 {
 				if engaged {
 					// 4. 在透明槽的中心画短拖动条。
@@ -499,7 +599,7 @@ func splitPanels(c *ui.Context, size *float32, direction SplitDirection, percent
 						length := min(gripLength, r.W)
 						p.Fill(ui.Rect{X: r.X + (r.W-length)/2, Y: r.Y + position - thickness/2, W: length, H: thickness}, t.Colors.BorderFocused, thickness/2)
 					} else {
-						if rtl {
+						if rtl.Peek() {
 							position = r.W - position
 						}
 						length := min(gripLength, r.H)
@@ -516,7 +616,7 @@ func splitPanels(c *ui.Context, size *float32, direction SplitDirection, percent
 				r.Y += shown
 				paintDivider(p, r, dividerTop, color)
 			} else {
-				if rtl {
+				if rtl.Peek() {
 					r.X += r.W - shown
 				} else {
 					r.X += shown
@@ -524,29 +624,39 @@ func splitPanels(c *ui.Context, size *float32, direction SplitDirection, percent
 				paintDivider(p, r, dividerLeft, color)
 			}
 		})
-		tail := ui.Box(c).Grow(1).Shrink(1).MinWidth(0).MinHeight(0)
+		tail := ui.Box().Style(s.MinWidth(0), s.MinHeight(0), paneStyle(trailing))
 		if gap == 0 {
-			tail.Clip()
-		}
-		if vertical {
-			tail.Height(0)
-		} else {
-			tail.Width(0)
+			tail.Style(s.Overflow(s.Clip))
 		}
 		tail.Children(second)
 	})
-	return view, changed
+	return view
 }
 
-// List 创建紧凑虚拟列表，行位置和稳定 Key 由调用方的 ListState 管理。
-func List(c *ui.Context, state *ui.ListState, count int, row func(int)) ui.Element {
-	// 1. 长列表沿用框架的可见行构建与滚动锚点。
-	return ui.List(c, state, count, row).Gap(0).Padding(0).Radius(0).Background(GetTheme(c).Colors.Editor)
+// List 创建紧凑虚拟列表，按业务键保留行。
+func List[T any, K comparable, V ui.ListValue[T]](items V, key func(T) K, row func(T, ui.ListRow)) *ui.ListElement[T, K] {
+	// 1. 使用工作台背景和紧凑间距。
+	return ui.List(items, key, row).Style(s.Gap(0), s.Padding(0), s.Radius(0), s.Background(GetTheme().Colors.Canvas))
 }
 
-// Tree 显示紧凑虚拟树，沿用框架的稳定键、展开与方向键导航。
-func Tree[K comparable](c *ui.Context, state *ui.OutlineState[K], roots []K, children func(K) []K, row func(K)) ui.Element {
-	// 1. 只增加通用工作台外观，不复制树和滚动状态。
-	t := GetTheme(c)
-	return ui.Outline(c, state, roots, children, row).Gap(0).Radius(0).Background(t.Colors.Editor).TextColor(t.Colors.Text)
+// Tree 显示紧凑虚拟树，展开状态和方向键导航由框架管理。
+func Tree[T any, K comparable, V ui.ListValue[T]](roots V, key func(T) K, children func(T) []T, row func(T, ui.TreeRow)) *ui.TreeElement[T, K] {
+	// 1. 应用树的背景和文字颜色。
+	t := GetTheme()
+	return ui.Tree(roots, key, children, row).Style(s.Gap(0), s.Radius(0), s.Background(t.Colors.Canvas), s.TextColor(t.Colors.Text))
+}
+
+// OutputHeight 按 ANSI 输出行数计算视口高度，工具内嵌时仅预留复制热区。
+func (t Theme) OutputHeight(lines int, maxHeight float32) float32 {
+	height := float32(lines)*t.Typography.CodeLineHeight + 2*t.Space(1)
+
+	return min(maxHeight, height+t.Metrics.FrameHeaderHeight+2)
+}
+
+// PatchHeight 返回带文件名与复制栏的补丁高度。
+func PatchHeight(lines int, maxHeight float32) float32 {
+	t := GetTheme()
+	height := float32(lines)*t.Typography.CodeLineHeight + t.Metrics.FrameHeaderHeight
+	height += 2
+	return min(maxHeight, height)
 }

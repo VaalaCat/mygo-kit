@@ -2,7 +2,8 @@ package kit
 
 import (
 	"fmt"
-	"github.com/egoist/mygo/ui"
+	s "github.com/VaalaCat/mygo/style"
+	"github.com/VaalaCat/mygo/ui"
 	"image/color"
 	"image/png"
 	"math"
@@ -16,20 +17,21 @@ import (
 func TestLayouts(t *testing.T) {
 	// 1. 对话框使用原生焦点陷阱并响应 Escape。
 	t.Run("dialog-focus", func(t *testing.T) {
-		open := false
-		tt := ui.NewTester(func(c *ui.Context) {
-			ApplyTheme(c, OneLight())
-			if Button(c, "Open").Clicked() {
-				open = true
-			}
-			Dialog(c, &open, "Confirm", func() { Button(c, "Accept").AutoFocus(); Button(c, "Cancel") })
+		open := ui.NewSignal(false)
+		tt := ui.NewTester(func() {
+			ApplyTheme(OneLight())
+
+			Button("Open").OnClick(func() {
+				open.Set(true)
+			})
+			Dialog(open, "Confirm", func() { Button("Accept").AutoFocus(); Button("Cancel") })
 		}, 600, 400)
 		tt.Click("Open")
 		if !tt.HasText("Accept") {
 			t.Fatal("dialog missing")
 		}
 		tt.Key(0, ui.KeyEscape)
-		if open {
+		if open.Peek() {
 			t.Fatal("Escape did not close")
 		}
 	})
@@ -39,13 +41,16 @@ func TestLayouts(t *testing.T) {
 		for i := range items {
 			items[i] = i + 100
 		}
-		state := ui.ListState{FollowEnd: true}
-		state.Key = func(i int) any { return items[i] }
-		tt := ui.NewTester(func(c *ui.Context) {
-			ApplyTheme(c, OneLight())
-			List(c, &state, len(items), func(i int) { ui.Text(c, fmt.Sprintf("row-%d", items[i])).Height(float32(24 + items[i]%3*8)) }).Fill()
+
+		rows := ui.NewSignalFunc(items, nil)
+		tt := ui.NewTester(func() {
+			ApplyTheme(OneLight())
+			List(rows, func(i int) int { return i }, func(i int, _ ui.ListRow) {
+
+				ui.Textf("row-%d", i).Style(s.Height(float32(24 + i%3*8)))
+			}).FollowEnd().Style(s.Width(s.Fill), s.Height(s.Fill))
 		}, 400, 300)
-		tt.Scroll(100, 100, 0, -180)
+		tt.Scroll(ui.Point{X: 100, Y: 100}, 0, -180)
 		anchor := ""
 		var before ui.Rect
 		for _, label := range tt.Texts() {
@@ -61,7 +66,7 @@ func TestLayouts(t *testing.T) {
 		for i := range history {
 			history[i] = i + 50
 		}
-		items = append(history, items...)
+		rows.Set(append(history, items...))
 		tt.Frame()
 		after, ok := tt.Find(anchor)
 		if !ok || math.Abs(float64(after.Y-before.Y)) > .1 {
@@ -73,13 +78,13 @@ func TestLayouts(t *testing.T) {
 // TestTooltipDelay 验证不同锚点均等待 600ms，不继承上一提示的热启动。
 func TestTooltipDelay(t *testing.T) {
 	// 1. 第一个提示等待完整延迟。
-	tt := ui.NewTester(func(c *ui.Context) {
-		ApplyTheme(c, OneLight())
-		ui.Row(c).Padding(40).Gap(8).Children(func() {
-			a := Button(c, "First")
-			Tooltip(c, a, "First hint")
-			b := Button(c, "Second")
-			Tooltip(c, b, "Second hint")
+	tt := ui.NewTester(func() {
+		ApplyTheme(OneLight())
+		ui.Row().Style(s.Padding(40), s.Gap(8)).Children(func() {
+			a := Button("First")
+			Tooltip(a, "First hint")
+			b := Button("Second")
+			Tooltip(b, "Second hint")
 		})
 	}, 400, 200)
 	tt.Key(0, ui.KeyTab)
@@ -87,8 +92,9 @@ func TestTooltipDelay(t *testing.T) {
 		t.Fatal("Tab showed a tooltip")
 	}
 	a, _ := tt.Find("First")
-	tt.Move(a.X+a.W/2, a.Y+a.H/2)
-	tt.Advance(599 * time.Millisecond)
+	tt.MoveTo(ui.Point{X: a.X + a.W/2, Y: a.Y + a.H/2})
+	// MoveTo 和 Advance 分别提交一帧，合计推进 32ms。
+	tt.Advance((599 - 32) * time.Millisecond)
 	if tt.HasText("First hint") {
 		t.Fatal("early first tooltip")
 	}
@@ -98,7 +104,7 @@ func TestTooltipDelay(t *testing.T) {
 	}
 	// 2. 第二个锚点独立计时。
 	b, _ := tt.Find("Second")
-	tt.Move(b.X+b.W/2, b.Y+b.H/2)
+	tt.MoveTo(ui.Point{X: b.X + b.W/2, Y: b.Y + b.H/2})
 	tt.Advance(200 * time.Millisecond)
 	if tt.HasText("Second hint") {
 		t.Fatal("warm tooltip shown early")
@@ -115,21 +121,22 @@ func TestTooltipWindowBounds(t *testing.T) {
 	const hint = "Full name of the truncated conversation"
 	for _, tc := range []struct {
 		name           string
-		justify, align ui.Align
+		justify, align s.Alignment
 	}{
-		{"top left", ui.Start, ui.Start},
-		{"bottom right", ui.End, ui.End},
+		{"top left", s.Start, s.Start},
+		{"bottom right", s.End, s.End},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			theme := OneLight()
-			tt := ui.NewTester(func(c *ui.Context) {
-				ApplyTheme(c, theme)
-				ui.Column(c).Fill().Justify(tc.justify).AlignItems(tc.align).Children(func() {
-					Tooltip(c, Button(c, "Row"), hint)
+			tt := ui.NewTester(func() {
+				ApplyTheme(theme)
+
+				ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Justify(tc.justify), s.Align(tc.align)).Children(func() {
+					Tooltip(Button("Row"), hint)
 				})
 			}, width, height)
 			row, _ := tt.Find("Row")
-			tt.Move(row.X+row.W/2, row.Y+row.H/2)
+			tt.MoveTo(ui.Point{X: row.X + row.W/2, Y: row.Y + row.H/2})
 			tt.Advance(700 * time.Millisecond)
 			bounds, ok := tt.Find(hint)
 			margin := theme.Space(1)
@@ -146,17 +153,17 @@ func TestPhysicalDividerPixels(t *testing.T) {
 	for _, scale := range []float32{1, 1.25, 1.5, 2} {
 		t.Run(fmt.Sprint(scale), func(t *testing.T) {
 			theme := OneLight()
-			theme.Colors.Panel = ui.RGB(255, 255, 255)
-			theme.Colors.Editor = ui.RGB(255, 255, 255)
-			theme.Colors.Border = ui.RGB(0, 0, 0)
+			theme.Colors.Panel = s.RGB(255, 255, 255)
+			theme.Colors.Canvas = s.RGB(255, 255, 255)
+			theme.Colors.Border = s.RGB(0, 0, 0)
 			theme.Colors.BorderVariant = theme.Colors.Border
 			width := float32(80)
-			tt := ui.NewTester(func(c *ui.Context) {
-				ApplyTheme(c, theme)
-				ui.Column(c).Fill().Gap(0).Children(func() {
-					Header(c, "", nil)
-					Divider(c, DividerHorizontal)
-					Split(c, &width, func() { ui.Box(c).Fill() }, func() { ui.Box(c).Fill() }).Grow(1)
+			tt := ui.NewTester(func() {
+				ApplyTheme(theme)
+				ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Gap(0)).Children(func() {
+					Header("", nil)
+					Divider(DividerHorizontal)
+					Split(ui.NewSignal(width), func() { ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill)) }, func() { ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill)) }).Style(s.Grow(1))
 				})
 			}, 240, 180)
 			tt.SetScale(scale)
@@ -176,6 +183,7 @@ func TestPhysicalDividerPixels(t *testing.T) {
 				for i := 0; i < limit; i++ {
 					var pixel color.RGBA
 					if axis == "horizontal" {
+
 						pixel = img.RGBAAt(int(180*scale), i)
 					} else {
 						pixel = img.RGBAAt(i, int(100*scale))
@@ -228,16 +236,17 @@ func TestHeader(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			var bounds ui.Rect
-			tt := ui.NewTester(func(c *ui.Context) {
-				ApplyTheme(c, OneLight())
+			var boundsElement ui.Element
+			tt := ui.NewTester(func() {
+				ApplyTheme(OneLight())
 				if test.opt == nil {
-					bounds = Header(c, "Title", nil).Bounds()
+					boundsElement = Header("Title", nil)
 					return
 				}
-				bounds = HeaderWith(c, "Title", *test.opt, nil).Bounds()
+				boundsElement = HeaderWith("Title", *test.opt, nil)
 			}, 300, 100)
 			tt.Frame()
+			bounds := boundsElement.Bounds()
 			title, ok := tt.Find("Title")
 			if !ok || title.X != test.wantX || bounds.H != 36 {
 				t.Fatalf("title=%v ok=%v header=%v", title, ok, bounds)
@@ -251,26 +260,27 @@ func TestHeaderLeading(t *testing.T) {
 	// 1. 有 Leading 时标题文字不显示；没有时显示标题。
 	tests := []struct {
 		name      string
-		leading   func(c *ui.Context)
+		leading   func()
 		wantTitle bool
 		wantX     float32
 		wantText  string
 	}{
 		{"title-when-no-leading", nil, true, 16, "Title"},
-		{"leading-replaces-title", func(c *ui.Context) { ui.Text(c, "Leading") }, false, 16, "Leading"},
+		{"leading-replaces-title", func() { ui.Text("Leading") }, false, 16, "Leading"},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			var bounds ui.Rect
-			tt := ui.NewTester(func(c *ui.Context) {
-				ApplyTheme(c, OneLight())
+			var boundsElement ui.Element
+			tt := ui.NewTester(func() {
+				ApplyTheme(OneLight())
 				opt := HeaderOpt{Inset: 16}
 				if test.leading != nil {
-					opt.Leading = func() { test.leading(c) }
+					opt.Leading = func() { test.leading() }
 				}
-				bounds = HeaderWith(c, "Title", opt, func() { ui.Text(c, "Action") }).Bounds()
+				boundsElement = HeaderWith("Title", opt, func() { ui.Text("Action") })
 			}, 300, 100)
 			tt.Frame()
+			bounds := boundsElement.Bounds()
 			text, ok := tt.Find(test.wantText)
 			if !ok || text.X != test.wantX || bounds.H != 36 || tt.HasText("Title") != test.wantTitle || !tt.HasText("Action") {
 				t.Fatalf("text=%v ok=%v header=%v texts=%v", text, ok, bounds, tt.Texts())
@@ -279,20 +289,20 @@ func TestHeaderLeading(t *testing.T) {
 	}
 }
 
-// TestFrameHeaderCopy 验证内容框的复制按钮：复制按钮是 28 见方的纯图标按钮，复制后 2 秒内显示「已复制」，随后恢复，语言跟随窗口；禁用时不复制。
+// TestFrameHeaderCopy 验证内容框的复制按钮：复制按钮是 18 见方的纯图标按钮，复制后 2 秒内显示「已复制」，随后恢复，语言跟随窗口；禁用时不复制。
 func TestFrameHeaderCopy(t *testing.T) {
 	// 1. 每个场景用真实离屏输入驱动共用内容框的标题行。
 	tests := []struct {
 		name string
 		run  func(*testing.T, *ui.Tester)
 	}{
-		{"copy-button-is-icon-only-28-square", func(t *testing.T, tt *ui.Tester) {
+		{"copy-button-is-icon-only-18-square", func(t *testing.T, tt *ui.Tester) {
 			button, ok := tt.Find("Copy JSON")
-			if !ok || button.W != 28 || button.H != 28 {
+			if !ok || button.W != 18 || button.H != 18 {
 				t.Fatalf("button %v ok=%v texts=%v", button, ok, tt.Texts())
 			}
 			// 悬停停留后提示出现，文字就是复制标签；按钮本身不再显示文字。
-			tt.Move(button.X+button.W/2, button.Y+button.H/2)
+			tt.MoveTo(ui.Point{X: button.X + button.W/2, Y: button.Y + button.H/2})
 			tt.Advance(700 * time.Millisecond)
 			shown := 0
 			for _, text := range tt.Texts() {
@@ -329,10 +339,10 @@ func TestFrameHeaderCopy(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			var copyScroll ui.ListState
-			tt := ui.NewTester(func(c *ui.Context) {
-				ApplyTheme(c, OneLight())
-				ANSIOutput(c, "null", &copyScroll, ANSIOutputOpt{CopyLabel: "Copy JSON"}).Fill()
+
+			tt := ui.NewTester(func() {
+				ApplyTheme(OneLight())
+				ANSIOutput("null", ANSIOutputOpt{CopyLabel: "Copy JSON"}).Style(s.Width(s.Fill), s.Height(s.Fill))
 			}, 400, 240)
 			test.run(t, tt)
 		})
@@ -352,14 +362,14 @@ func TestEmptyState(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			clicked := false
-			tt := ui.NewTester(func(c *ui.Context) {
-				ApplyTheme(c, OneLight())
-				ui.Column(c).Fill().Children(func() {
+			tt := ui.NewTester(func() {
+				ApplyTheme(OneLight())
+				ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
 					opt := EmptyStateOpt{}
 					if test.action {
 						opt = EmptyStateOpt{ActionLabel: "Add provider", OnAction: func() { clicked = true }}
 					}
-					EmptyStateWith(c, "Nothing here", "Detail", opt)
+					EmptyStateWith("Nothing here", "Detail", opt)
 				})
 			}, 400, 300)
 			tt.Frame()
@@ -379,7 +389,7 @@ func TestEmptyState(t *testing.T) {
 			if !ok || button.Y < detail.Y+detail.H || !centered(button) {
 				t.Fatalf("action misplaced: %v detail=%v", button, detail)
 			}
-			tt.ClickAt(button.X+button.W/2, button.Y+button.H/2)
+			tt.ClickAt(ui.Point{X: button.X + button.W/2, Y: button.Y + button.H/2})
 			if !clicked {
 				t.Fatal("OnAction was not called")
 			}
@@ -392,22 +402,27 @@ func TestReadingSurfaces(t *testing.T) {
 	for _, theme := range []Theme{OneLight(), OneDark()} {
 		for _, tc := range []struct {
 			name   string
-			draw   func(*ui.Context) ui.Element
+			draw   func() ui.Element
 			header float32
 		}{
-			{"json", func(c *ui.Context) ui.Element { return JSONView(c, `{"result":true}`, JSONOpt{Title: "Result"}) }, theme.Metrics.ControlHeight},
-			{"ansi", func(c *ui.Context) ui.Element { return ANSIOutput(c, "done", &ui.ListState{}, ANSIOutputOpt{}) }, theme.Metrics.HeaderHeight},
-			{"patch", func(c *ui.Context) ui.Element {
-				return PatchLines(c, &ui.ListState{}, []PatchLine{{Kind: PatchContext, Text: "keep"}}, PatchOpt{})
+			{"json", func() ui.Element { return JSONView(`{"result":true}`, JSONOpt{Title: "Result"}) }, theme.Metrics.ControlHeight},
+			{"ansi", func() ui.Element {
+
+				return ANSIOutput("done", ANSIOutputOpt{})
+			}, theme.Metrics.HeaderHeight},
+			{"patch", func() ui.Element {
+				return PatchLines([]PatchLine{{Kind: PatchContext, Text: "keep"}}, PatchOpt{})
 			}, theme.Metrics.HeaderHeight},
 		} {
 			t.Run(fmt.Sprintf("%s/dark=%t", tc.name, theme.Dark), func(t *testing.T) {
 				// 1. 在正文页面中放置实际的阅读组件。
-				tt := ui.NewTester(func(c *ui.Context) {
-					ApplyTheme(c, theme)
-					ui.Column(c).Fill().Padding(12).Background(theme.Colors.Panel).Children(func() { tc.draw(c).Height(100) })
+				tt := ui.NewTester(func() {
+					ApplyTheme(theme)
+
+					ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(12), s.Background(theme.Colors.Panel)).Children(func() { tc.draw().Style(s.Height(100)) })
 				}, 360, 150)
 				img := tt.Image()
+
 				page, header := img.RGBAAt(0, 50), img.RGBAAt(180, 18)
 				border := img.RGBAAt(180, 12)
 				lighter := func(r, g, b uint8, than color.RGBA) bool { return r > than.R && g > than.G && b > than.B }
@@ -437,8 +452,10 @@ func TestSplitTabBarJunctions(t *testing.T) {
 			for _, which := range []string{"first", "middle", "last", "clipped"} {
 				t.Run(fmt.Sprintf("%g/%s/%s", scale, dir, which), func(t *testing.T) {
 					theme := OneLight()
+					// 用不透明测试色单独检测连接处的线宽，避免底色差异影响判定。
+					theme.Colors.Border = theme.Colors.Border.Over(theme.Colors.Canvas)
 					percent := float32(50)
-					var r, b, end, button ui.Rect
+					var barElement, tailElement, actionElement ui.Element
 					var selected ui.Element
 					index := map[string]int{"first": 0, "middle": 1, "last": 3, "clipped": 0}[which]
 					count := 4
@@ -446,46 +463,53 @@ func TestSplitTabBarJunctions(t *testing.T) {
 						count = 12
 					}
 					// 1. 第二块真实布局一条标签栏，使用固定宽的页签和操作按钮。
-					tt := ui.NewTester(func(c *ui.Context) {
-						ApplyTheme(c, theme)
-						SplitPercent(c, dir, &percent, func() { ui.Box(c).Fill().Background(theme.Colors.Editor) }, func() {
-							bar := ui.Column(c).Fill().Gap(0).Background(theme.Colors.Editor).Children(func() {
-								tail := TabStrip(c, func() ([]ui.Element, int) {
+					tt := ui.NewTester(func() {
+						ApplyTheme(theme)
+						SplitPercent(dir, ui.NewSignal(percent), func() {
+
+							ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(theme.Colors.Canvas))
+						}, func() {
+
+							bar := ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Gap(0), s.Background(theme.Colors.Canvas)).Children(func() {
+								tail := TabStrip(func() ([]ui.Element, int) {
 									var elements []ui.Element
 									for i := range count {
-										tab, _, _ := Tab(c.Key(i), TabOpt{Title: fmt.Sprint(i), Selected: i == index})
-										tab.Width(64)
+
+										tab := Tab(TabOpt{Title: fmt.Sprint(i), Selected: i == index})
+										tab.Style(s.Width(64))
 										elements = append(elements, tab)
 										if i == index {
 											selected = tab
 										}
 									}
 									return elements, index
-								}, func() { button = ui.Box(c).Size(24, 24).Bounds() })
-								end = tail.Bounds()
-								b = selected.Bounds()
+								}, TabStripOpt{Actions: func() { actionElement = ui.Box().Style(s.Width(24), s.Height(24)) }})
+								tailElement = tail
+
 							})
-							r = bar.Bounds()
-						}).Fill()
+							barElement = bar
+						}).Style(s.Width(s.Fill), s.Height(s.Fill))
 					}, 640, 320)
 					tt.SetScale(scale)
 					tt.Frame()
 					tt.Frame()
+					r := barElement.Bounds()
 					if which == "clipped" {
-
-						tt.Wheel(r.X+20, r.Y+10, 0, 24)
+						tt.Wheel(ui.Point{X: r.X + 20, Y: r.Y + 10}, 0, 24, false, 0)
 						tt.Advance(time.Second)
 					}
 					tt.Frame()
 					img := tt.Image()
 					px := func(v float32) int { return int(math.Round(float64(v * scale))) }
 
+					b, end, button := selected.Bounds(), tailElement.Bounds(), actionElement.Bounds()
 					actionX := px(button.X - theme.Metrics.TabActionInset)
 					x0, x1 := px(r.X), px(r.X+r.W)
 					y0, y1 := px(r.Y), px(r.Y+theme.Metrics.TabBarHeight)
 					left, right := px(b.X), px(b.X+b.W)
 					// 2. 底线只在可见选中项下断开；栏内每根竖线恰占 1pt，裁剪处不补线。
-					border := color.RGBA{theme.Colors.Border.R, theme.Colors.Border.G, theme.Colors.Border.B, 255}
+					edgeColor := theme.Colors.Border.Over(theme.Colors.Canvas)
+					border := color.RGBA{edgeColor.R, edgeColor.G, edgeColor.B, 255}
 					if which == "clipped" && !(left < x0 && right > x0) {
 						t.Fatalf("未滚到半截标签：%v %v", r, b)
 					}
@@ -506,7 +530,9 @@ func TestSplitTabBarJunctions(t *testing.T) {
 							y    int
 							want bool
 						}{{y0 + 3, line}, {y1 - 1, line || x < left || x >= min(right, px(end.X))}, {y1, line && seam}} {
-							if got := img.RGBAAt(x, row.y) == border; got != row.want {
+
+							pixel := img.RGBAAt(x, row.y)
+							if got := pixel == border; got != row.want {
 								t.Fatalf("%d,%d border=%v want=%v pane=%v tab=%v tail=%v", x, row.y, got, row.want, r, b, end)
 							}
 						}
@@ -537,15 +563,18 @@ func TestMenuPanelShadow(t *testing.T) {
 	} {
 		t.Run(fmt.Sprintf("%s/popup=%v", tc.palette, tc.popup), func(t *testing.T) {
 			theme, _ := BuildTheme(tc.style, tc.palette, false)
-			open := true
-			tt := ui.NewTester(func(c *ui.Context) {
-				ApplyTheme(c, theme)
-				ui.Column(c).Fill().Background(ui.Hex("#ffffff")).Padding(48).AlignItems(ui.Start).Children(func() {
+			open := ui.NewSignal(true)
+			tt := ui.NewTester(func() {
+				ApplyTheme(theme)
+				ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.Hex("#ffffff")), s.Padding(48), s.Align(s.Start)).Children(func() {
 					if tc.popup {
-						anchor := Button(c, "Anchor")
-						Popover(c, anchor, &open, func() { ui.Box(c).Size(120, 32) }).Label("Panel")
+						anchor := Button("Anchor")
+						Popover(anchor, open, func(panel ui.Element, _ *ui.Signal[ui.Element]) {
+							panel.Label("Panel")
+							ui.Box().Style(s.Width(120), s.Height(32))
+						})
 					} else {
-						StyleMenuPanel(c, ui.Column(c)).Label("Panel").Children(func() { ui.Box(c).Size(120, 32) })
+						StyleMenuPanel(ui.Column()).Label("Panel").Children(func() { ui.Box().Style(s.Width(120), s.Height(32)) })
 					}
 				})
 			}, 360, 240)
@@ -555,9 +584,131 @@ func TestMenuPanelShadow(t *testing.T) {
 			}
 			pixels := tt.Image()
 			x, y := int(panel.X+panel.W/2), int(panel.Y+panel.H)+2
+
 			if shaded := pixels.RGBAAt(x, y) != pixels.RGBAAt(10, y); shaded != tc.wantShadow {
 				t.Fatalf("shadow=%v want %v; sample=%v background=%v", shaded, tc.wantShadow, pixels.RGBAAt(x, y), pixels.RGBAAt(10, y))
 			}
 		})
+	}
+}
+
+// TestMenuCornerCenters 验证下拉面板的实际边距与内外圆角差一致。
+func TestMenuCornerCenters(t *testing.T) {
+	for _, tc := range []struct {
+		style string
+		touch bool
+	}{{"workbench", false}, {"floating", false}, {"workbench", true}} {
+		theme, _ := BuildTheme(tc.style, "one", false, ThemeOptions{Touch: tc.touch})
+		var panel, row ui.Element
+		tt := ui.NewTester(func() {
+			ApplyTheme(theme)
+			panel = StyleMenuPanel(ui.Column()).Children(func() { row = ui.Box().Style(s.Height(40)) })
+		}, 320, 140)
+		a, b := panel.Bounds(), row.Bounds()
+		d := b.X - a.X
+		m := theme.Metrics
+		if d != b.Y-a.Y || d+m.Radius != m.RadiusLarge || m.Radius < m.RadiusMin {
+			t.Errorf("%+v panel=%v row=%v", tc, a, b)
+		}
+		tt.Close()
+	}
+}
+
+// TestPopoverMotion 验证普通弹层出现时缩放、离场时保留淡出快照。
+func TestPopoverMotion(t *testing.T) {
+	for _, id := range []string{"workbench", "floating"} {
+		theme, _ := BuildTheme(id, "one", false)
+		open := ui.NewSignal(false)
+		tt := ui.NewTester(func() {
+			ApplyTheme(theme)
+			a := Button("anchor")
+			Popover(a, open, func(panel ui.Element, _ *ui.Signal[ui.Element]) {
+				panel.Label("popup").Style(s.Width(160), s.Height(80), s.Background(s.Hex("#111111")))
+			})
+		}, 420, 300)
+		open.Set(true)
+		tt.Frame()
+		first, _ := tt.Find("popup")
+		tt.Advance(time.Second)
+		full, _ := tt.Find("popup")
+		open.Set(false)
+		tt.Frame()
+		x, y := int(full.Center().X), int(full.Center().Y)
+		exit := tt.Image().RGBAAt(x, y).R
+		tt.Advance(time.Second)
+		end := tt.Image().RGBAAt(x, y).R
+		tt.Close()
+		if first.W >= full.W || exit >= end {
+			t.Errorf("%s first=%v full=%v exit=%d end=%d", id, first, full, exit, end)
+		}
+	}
+}
+
+// TestCopyButtonFeedback 验证公开复制按钮的禁用态和反馈复位时间。
+func TestCopyButtonFeedback(t *testing.T) {
+	for _, disabled := range []bool{false, true} {
+		calls := 0
+		tt := ui.NewTester(func() {
+			ApplyTheme(OneLight())
+			frame := ui.Column()
+			frame.Children(func() { CopyButton(frame, "Copy line", disabled, func() { calls++ }) })
+		}, 320, 200)
+		tt.Click("Copy line")
+		if (calls == 1) == disabled || tt.HasText("Copied") == disabled {
+			t.Errorf("disabled=%v calls=%d text=%v", disabled, calls, tt.Texts())
+		}
+		tt.Advance(CopiedFeedbackDuration)
+		if !tt.HasText("Copy line") {
+			t.Fatal(tt.Texts())
+		}
+		tt.Close()
+	}
+}
+
+// TestPopoverWith 验证浮层跟随调用方指定的方向和对齐。
+func TestPopoverWith(t *testing.T) {
+	for _, side := range []ui.Side{ui.SideTop, ui.SideBottom} {
+		open := ui.NewSignal(false)
+		tt := ui.NewTester(func() {
+			ApplyTheme(OneLight())
+			ui.Column().Style(s.Padding(120, 100)).Children(func() {
+				anchor := Button("Anchor")
+				PopoverWith(anchor, open, ui.Placement{Side: side, Align: s.End}, func(panel ui.Element, _ *ui.Signal[ui.Element]) {
+					panel.Label("Popup").Style(s.Width(90), s.Height(48))
+				})
+			})
+		}, 400, 320)
+		open.Set(true)
+		tt.Advance(time.Second)
+		tt.Frame()
+		a, _ := tt.Find("Anchor")
+		p, ok := tt.Find("Popup")
+		if !ok || p.X+p.W != a.X+a.W || (p.Y < a.Y) != (side == ui.SideTop) {
+			t.Errorf("side=%v anchor=%v panel=%v", side, a, p)
+		}
+		tt.Close()
+	}
+}
+
+// TestTouchTooltip 验证触控主题点击或鼠标停留均不出现悬停提示。
+func TestTouchTooltip(t *testing.T) {
+	for _, finger := range []bool{true, false} {
+		tt := ui.NewTester(func() {
+			theme, _ := BuildTheme("workbench", "one", false, ThemeOptions{Touch: true})
+			ApplyTheme(theme)
+			Tooltip(IconButton(IconPlus, "Add"), "Add file")
+		}, 320, 200)
+		r, _ := tt.Find("Add")
+		if finger {
+			tt.FingerDown(r.Center())
+			tt.FingerUp(r.Center())
+		} else {
+			tt.Hover("Add")
+		}
+		tt.Advance(time.Second)
+		if tt.HasText("Add file") {
+			t.Error("unexpected tooltip")
+		}
+		tt.Close()
 	}
 }

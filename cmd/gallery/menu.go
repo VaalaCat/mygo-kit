@@ -2,45 +2,50 @@ package main
 
 import (
 	kit "github.com/VaalaCat/mygo-kit"
-	"github.com/egoist/mygo/ui"
+	s "github.com/VaalaCat/mygo/style"
+	"github.com/VaalaCat/mygo/ui"
 )
 
-var menuLast = "(none)"
+var menuLast = ui.NewSignal("(none)")
 
 func init() {
-	register(page{name: "Menu", order: 54, view: func(c *ui.Context) {
-		theme := kit.GetTheme(c)
-		pick := func(name string) func() { return func() { menuLast = name } }
+	register(page{name: "Menu", order: 54, view: func() {
+		theme := kit.GetTheme()
+		pick := func(name string) func() { return func() { menuLast.Set(name) } }
 		items := []kit.MenuItem{
-			{Icon: kit.IconPencil, Title: t(c, "Rename"), Shortcut: "F2", OnSelect: pick("Rename")},
-			{Icon: kit.IconGitFork, Title: t(c, "Fork"), OnSelect: pick("Fork")},
-			{Icon: kit.IconCopy, Title: t(c, "Export"), Disabled: true, OnSelect: pick("Export")},
+			{Icon: kit.IconPencil, Title: t("Rename"), Shortcut: "F2", OnSelect: pick("Rename")},
+			{Icon: kit.IconGitFork, Title: t("Fork"), OnSelect: pick("Fork")},
+			{Icon: kit.IconCopy, Title: t("Export"), Disabled: true, OnSelect: pick("Export")},
 			{Separator: true},
-			{Icon: kit.IconArchive, Title: t(c, "Archive"), Shortcut: "⌘E", OnSelect: pick("Archive")},
-			{Icon: kit.IconX, Title: t(c, "Delete"), Danger: true, OnSelect: pick("Delete")},
+			{Icon: kit.IconArchive, Title: t("Archive"), Shortcut: "⌘E", OnSelect: pick("Archive")},
+			{Icon: kit.IconX, Title: t("Delete"), Danger: true, OnSelect: pick("Delete")},
 		}
-		pageBody(c, func() {
-			sectionTitle(c, t(c, "MenuButton (Up/Down, Enter, Esc, first letter)"))
-			ui.Row(c).Gap(16).AlignItems(ui.Center).Children(func() {
-				kit.MenuButton(c, kit.IconButton(c.Key("menu-more"), kit.IconEllipsis, t(c, "More")), items)
-				kit.MenuButton(c, kit.ToolButton(c.Key("menu-tool"), kit.IconFolder, t(c, "Workspace"), true), []kit.MenuItem{
-					{Title: t(c, "Local"), OnSelect: pick("Local")}, {Title: t(c, "Remote"), OnSelect: pick("Remote")}, {Title: t(c, "Sandbox"), OnSelect: pick("Sandbox")},
+		pageBody(func() {
+			sectionTitle(t("MenuButton (Up/Down, Enter, Esc, first letter)"))
+			ui.Row().Style(s.Gap(16), s.Align(s.Center)).Children(func() {
+				kit.MenuButton(kit.IconButton(kit.IconEllipsis, t("More")), items)
+				kit.MenuButton(kit.ToolButton(kit.IconFolder, t("Workspace"), true), []kit.MenuItem{
+					{Title: t("Local"), OnSelect: pick("Local")}, {Title: t("Remote"), OnSelect: pick("Remote")}, {Title: t("Sandbox"), OnSelect: pick("Sandbox")},
 				})
 			})
-			ui.Text(c, t(c, "Last chosen: ")+t(c, menuLast)).TextColor(theme.Colors.Muted)
-			kit.Divider(c, kit.DividerHorizontal)
-			sectionTitle(c, t(c, "ContextMenu (right click, Shift+F10 or the Menu key while focused)"))
-			area := ui.Column(c.Key("context-area")).Height(120).Width(360).Center().Radius(theme.Metrics.RadiusLarge).Focusable().Children(func() {
-				ui.Text(c, t(c, "Right click here")).TextColor(theme.Colors.Muted)
+
+			ui.Text(func() string { return t("Last chosen: ") + t(menuLast.Get()) }).Style(s.TextColor(theme.Colors.TextSecondary))
+			kit.Divider(kit.DividerHorizontal)
+			sectionTitle(t("ContextMenu (right click, Shift+F10 or the Menu key while focused)"))
+
+			area := ui.Column().Key("context-area").Style(s.Height(120), s.Width(360), s.Align(s.Center), s.Justify(s.Center), s.Radius(theme.Metrics.RadiusLarge)).Focusable().Children(func() {
+				ui.Text(t("Right click here")).Style(s.TextColor(theme.Colors.TextSecondary))
 			})
-			kit.ContextMenu(c, area, items)
-			kit.Divider(c, kit.DividerHorizontal)
-			sectionTitle(c, t(c, "ContextMenu on Selectable text (drag to select, then right click: Copy is built in)"))
-			text := ui.Column(c.Key("context-text")).Width(360).Gap(4).Padding(12).Radius(theme.Metrics.RadiusLarge).Selectable().Children(func() {
-				ui.Text(c, t(c, "Select any part of this text, then right click."))
-				ui.Text(c, t(c, "The menu is kit's own, not the system's.")).TextColor(theme.Colors.Muted)
+			kit.ContextMenu(area, items)
+			kit.Divider(kit.DividerHorizontal)
+			sectionTitle(t("ContextMenu on Selectable text (drag to select, then right click: Copy is built in)"))
+
+			text := ui.Column().Key("context-text").Style(s.Width(360), s.Gap(4), s.Padding(12), s.Radius(theme.Metrics.RadiusLarge)).Selectable().Children(func() {
+				ui.Text(t("Select any part of this text, then right click."))
+
+				ui.Text(t("The menu is kit's own, not the system's.")).Style(s.TextColor(theme.Colors.TextSecondary))
 			})
-			kit.ContextMenu(c, text, items)
+			kit.ContextMenu(text, items)
 		})
 	}})
 }

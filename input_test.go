@@ -1,7 +1,8 @@
 package kit
 
 import (
-	"github.com/egoist/mygo/ui"
+	s "github.com/VaalaCat/mygo/style"
+	"github.com/VaalaCat/mygo/ui"
 	"image/color"
 	"testing"
 )
@@ -15,13 +16,13 @@ func TestInput(t *testing.T) {
 	}{
 		{"controlled-local-input", func(t *testing.T) {
 			value := ""
-			tt := ui.NewTester(func(c *ui.Context) {
-				ApplyTheme(c, OneLight())
-				local := value
-				e := TextArea(c.Key("input"), &local).Label("Message")
-				if e.Changed() {
-					value = local
-				}
+			tt := ui.NewTester(func() {
+				ApplyTheme(OneLight())
+				local := ui.NewSignal(value)
+
+				e := TextArea(local).Label("Message")
+
+				e.OnChange(func() { value = local.Peek() })
 			}, 400, 200)
 			if err := tt.Click("Message"); err != nil {
 				t.Fatal(err)
@@ -51,7 +52,7 @@ func TestInput(t *testing.T) {
 func TestInputVariants(t *testing.T) {
 	// 1. 每一行用一组选项渲染单行输入，再检查公开表现。
 	theme := OneLight()
-	rgba := func(c ui.Color) color.RGBA { return color.RGBA{c.R, c.G, c.B, c.A} }
+	rgba := func(c s.Color) color.RGBA { return color.RGBA{c.R, c.G, c.B, c.A} }
 	tests := []struct {
 		name string
 		opt  InputOpt
@@ -61,7 +62,8 @@ func TestInputVariants(t *testing.T) {
 			if b.H != 28 {
 				t.Fatalf("height=%v", b.H)
 			}
-			if got := tt.Image().RGBAAt(int(b.X), int(b.Y+b.H/2)); got != rgba(theme.Colors.Border) {
+
+			if got := tt.Image().RGBAAt(int(b.X), int(b.Y+b.H/2)); got != rgba(theme.Colors.Border.Over(theme.Colors.Input)) {
 				t.Fatalf("border=%v", got)
 			}
 		}},
@@ -122,19 +124,20 @@ func TestInputVariants(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			value := "fixed"
-			var bounds ui.Rect
-			tt := ui.NewTester(func(c *ui.Context) {
-				ApplyTheme(c, theme)
-				ui.Column(c).Padding(16).Children(func() {
-					local := value
-					e := TextInputWith(c.Key("input"), &local, test.opt).Label("Field")
-					bounds = e.Bounds()
-					if e.Changed() {
-						value = local
-					}
+			var boundsElement ui.Element
+			tt := ui.NewTester(func() {
+				ApplyTheme(theme)
+				ui.Column().Style(s.Padding(16)).Children(func() {
+					local := ui.NewSignal(value)
+
+					e := TextInputWith(local, test.opt).Label("Field")
+					boundsElement = e
+
+					e.OnChange(func() { value = local.Peek() })
 				})
 			}, 300, 120)
 			tt.Frame()
+			bounds := boundsElement.Bounds()
 			test.run(t, tt, bounds, &value)
 		})
 	}
@@ -153,27 +156,92 @@ func TestInputLeadingClipsText(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			value := "/a/very/long/path/that/does/not/fit/inside/the/small/input/box/at/all/so/it/scrolls"
-			var bounds ui.Rect
-			tt := ui.NewTester(func(c *ui.Context) {
-				ApplyTheme(c, theme)
-				ui.Column(c).Padding(16).Children(func() {
-					local := value
-					e := TextInputWith(c.Key("input"), &local, test.opt).Label("Field").Width(160)
-					bounds = e.Bounds()
+			var boundsElement ui.Element
+			tt := ui.NewTester(func() {
+				ApplyTheme(theme)
+				ui.Column().Style(s.Padding(16)).Children(func() {
+					local := ui.NewSignal(value)
+
+					e := TextInputWith(local, test.opt).Label("Field").Style(s.Width(160))
+					boundsElement = e
 				})
 			}, 300, 120)
 			tt.Click("Field")
 			tt.Key(0, ui.KeyEnd)
 			tt.Frame()
+			bounds := boundsElement.Bounds()
 			// 图标占 [9, 23)，其后 8 是间距，文字区从 31 开始：间距内不能有任何笔画。
 			background := color.RGBA{theme.Colors.Input.R, theme.Colors.Input.G, theme.Colors.Input.B, theme.Colors.Input.A}
 			for y := int(bounds.Y) + 4; y < int(bounds.Y+bounds.H)-4; y++ {
 				for x := int(bounds.X) + 24; x < int(bounds.X)+31; x++ {
+
 					if got := tt.Image().RGBAAt(x, y); got != background {
 						t.Fatalf("text drawn beside the icon at (%d,%d): %v", x, y, got)
 					}
 				}
 			}
 		})
+	}
+}
+
+// TestSearchField 验证桌面搜索框高度、初始焦点和清除反馈。
+func TestSearchField(t *testing.T) {
+	for _, id := range []string{"workbench", "floating"} {
+		theme, _ := BuildTheme(id, "one", false)
+		query := ui.NewSignal("")
+		changes := 0
+		tt := ui.NewTester(func() {
+			ApplyTheme(theme)
+			SearchField(query, SearchFieldOpt{Placeholder: "Filter", FocusOnOpen: true}).OnChange(func() { changes++ })
+		}, 390, 120)
+		defer tt.Close()
+		r, ok := tt.Find("Filter")
+		if !ok || r.H != theme.Metrics.ControlHeight || !tt.Focused("Filter") || tt.HasText("Clear search") {
+			t.Fatal(id, r)
+		}
+		tt.Type("abc")
+		before := changes
+		if err := tt.Click("Clear search"); err != nil || query.Peek() != "" || changes != before+1 || !tt.Focused("Filter") || tt.HasText("Clear search") {
+			t.Fatal(id, err, query.Peek(), changes, tt.Texts())
+		}
+	}
+}
+
+// TestToolbarInput 验证地址栏高度及无描边底色。
+func TestToolbarInput(t *testing.T) {
+	for _, touch := range []bool{true, false} {
+		theme, _ := BuildTheme("workbench", "one", false, ThemeOptions{Touch: touch})
+		tt := ui.NewTester(func() {
+			ApplyTheme(theme)
+			ui.Row().Children(func() { ToolbarInput(ui.NewSignal(""), InputOpt{Placeholder: "URL"}).Label("URL") })
+		}, 390, 100)
+		defer tt.Close()
+		r, _ := tt.Find("URL")
+		h := theme.Metrics.ControlHeight
+		if touch {
+			h = 44
+		}
+		if r.H != h || !pixelNear(tt, r.Center().X, r.Y, theme.Colors.Inset, 1) {
+			t.Fatal(r)
+		}
+	}
+}
+
+// TestBorderlessComment 验证评论框聚焦前后都露出容器底色，没有额外描边。
+func TestBorderlessComment(t *testing.T) {
+	for _, touch := range []bool{false, true} {
+		theme, _ := BuildTheme("floating", "one", false, ThemeOptions{Touch: touch})
+		tt := ui.NewTester(func() {
+			ApplyTheme(theme)
+			ui.Column().Style(s.Padding(12), s.Background(theme.Colors.Accent)).Children(func() { TextAreaWith(ui.NewSignal(""), InputOpt{Borderless: true}).Label("Comment") })
+		}, 350, 180)
+		defer tt.Close()
+		r, _ := tt.Find("Comment")
+		for range 2 {
+			if r.X != 12 || !pixelNear(tt, r.Center().X, r.Y, theme.Colors.Accent, 1) || !pixelNear(tt, r.Center().X, r.Center().Y, theme.Colors.Accent, 1) {
+				t.Fatal(touch, r)
+			}
+			tt.Click("Comment")
+		}
 	}
 }

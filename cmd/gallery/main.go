@@ -7,10 +7,11 @@ import (
 	"sort"
 	"strconv"
 
+	"github.com/VaalaCat/mygo"
 	kit "github.com/VaalaCat/mygo-kit"
-	"github.com/egoist/mygo"
-	_ "github.com/egoist/mygo/locales/zh-Hans"
-	"github.com/egoist/mygo/ui"
+	_ "github.com/VaalaCat/mygo/locales/zh-Hans"
+	s "github.com/VaalaCat/mygo/style"
+	"github.com/VaalaCat/mygo/ui"
 )
 
 // page 是画廊里的一页，每个组件在自己的文件里注册一页。
@@ -19,27 +20,27 @@ type page struct {
 	order int
 	// full 为真时页面占据整个窗口，自己负责顶栏和返回按钮。
 	full bool
-	view func(c *ui.Context)
+	view func()
 }
 
 type gallery struct {
-	dark    bool
-	current string
-	nav     float32
+	dark    *ui.Signal[bool]
+	current *ui.Signal[string]
+	nav     *ui.Signal[float32]
 	// embed 为真时只画当前页，不画画廊外壳，配色跟随系统或嵌入页面的暗色设置；文档站的预览用这个模式。
 	embed bool
 }
 
 var (
 	pages []page
-	app   = &gallery{nav: 188}
+	app   = &gallery{nav: ui.NewSignal(float32(188)), dark: ui.NewSignal(false), current: ui.NewSignal("Overview")}
 )
 
 // register 在包初始化时登记一页；order 决定侧栏顺序。
 func register(p page) { pages = append(pages, p) }
 
 // showPage 切换到指定页面。
-func showPage(name string) { app.current = name }
+func showPage(name string) { app.current.Set(name) }
 
 // main 创建无业务依赖的原生组件画廊。
 //
@@ -52,14 +53,21 @@ func main() {
 	pageName := flag.String("page", os.Getenv("KIT_PAGE"), "起始页名称，例如 Button")
 	flag.BoolVar(&app.embed, "embed", false, "只显示起始页，不显示画廊外壳")
 	language := flag.String("lang", "", "界面语言：en 或 zh-Hans；不填时跟随系统")
+	export := flag.String("export-kit", "", "导出设计系统的跨端图库到指定目录")
 	flag.Parse()
 	if err := kit.RegisterFonts(); err != nil {
 		panic(err)
 	}
-	app.dark = os.Getenv("KIT_DARK") == "1"
-	app.current = pages[0].name
+	if *export != "" {
+		if err := exportKit(*export); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
+	app.dark.Set(os.Getenv("KIT_DARK") == "1")
+	app.current.Set(pages[0].name)
 	if *pageName != "" {
-		app.current = *pageName
+		app.current.Set(*pageName)
 	}
 	// 2. 原生循环和系统窗口仍由应用自己持有。
 	mygo.App.SetName("mygo-kit-gallery")
@@ -80,82 +88,92 @@ func main() {
 }
 
 // view 应用主题并绘制当前页面；全窗口页面不带画廊外壳。
-func view(c *ui.Context) {
-	// 1. 每帧应用窗口主题；嵌入模式跟随框架报告的暗色设置。
-	if app.embed {
-		app.dark = c.Theme().Dark
-	}
-	theme := kit.OneLight()
-	if app.dark {
-		theme = kit.OneDark()
-	}
-	kit.ApplyTheme(c, theme)
-	current := pages[0]
-	for _, p := range pages {
-		if p.name == app.current {
-			current = p
+func view() {
+	// 1. 主题变化时重建页面外观，嵌入模式跟随系统。
+	c := ui.Current()
+	kit.Themed(func() kit.Theme {
+		dark := app.dark.Get()
+		if app.embed {
+			dark = c.Theme().Dark
 		}
-	}
-	defer kit.ToastHost(c)
-	if current.full {
-		current.view(c)
-		return
-	}
-	if app.embed {
-		ui.Column(c).Fill().Gap(0).Background(theme.Colors.Editor).Children(func() { current.view(c) })
-		return
-	}
-	// 2. 外壳：顶栏、页面导航、页面内容和状态栏。
-	ui.Column(c).Fill().Gap(0).Children(func() {
-		kit.Header(c, t(c, "mygo-kit  /  Native workspace"), func() {
-			if kit.Button(c.Key("toggle-theme"), t(c, "◐ Theme")).Clicked() {
-				app.dark = !app.dark
-			}
-			if kit.Button(c.Key("toggle-language"), "EN / 中文").Clicked() {
-				if c.Locale() == "zh-Hans" {
-					mygo.App.SetLocale("en")
-				} else {
-					mygo.App.SetLocale("zh-Hans")
+		if dark {
+			return kit.OneDark()
+		}
+		return kit.OneLight()
+	}, func() {
+		// 2. 普通页面共用外壳，切页只替换内容和选中行。
+		theme := kit.GetTheme()
+		current := ui.NewMemo(func() *page {
+			name := app.current.Get()
+			for i := range pages {
+				if pages[i].name == name {
+					return &pages[i]
 				}
 			}
-			if kit.Button(c.Key("close-gallery"), t(c, "Close")).Clicked() {
-				mygo.App.Quit()
-			}
+			return &pages[0]
 		})
-		kit.Split(c, &app.nav, func() {
-			ui.Column(c).Fill().Background(theme.Colors.Panel).Children(func() {
-				kit.Header(c, t(c, "COMPONENTS"), nil)
-				ui.Scroll(c).Grow(1).Children(func() {
-					for _, p := range pages {
-						if kit.ListRow(c.Key(p.name), kit.ListRowOpt{Title: p.name, Selected: p.name == current.name}).Clicked() {
-							showPage(p.name)
-						}
-					}
-				})
-				theme.TextRole(ui.Text(c, "Go · MyGo 0.7.3"), kit.TextCaption).Padding(12).TextColor(theme.Colors.Muted)
+		ui.Show(func() bool { return current.Get().full || app.embed }, func() {
+			ui.DynamicOn(current.Get, func(p *page) {
+				if p.full {
+					p.view()
+					return
+				}
+				ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Gap(0), s.Background(theme.Colors.Canvas)).Children(p.view)
 			})
 		}, func() {
-			ui.Column(c).Fill().Children(func() {
-				kit.Header(c, current.name, nil)
-				current.view(c)
+			ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Gap(0)).Children(func() {
+				kit.Header(t("mygo-kit  /  Native workspace"), func() {
+					kit.Button(t("◐ Theme")).OnClick(func() {
+						app.dark.Set(!app.dark.Peek())
+					})
+					kit.Button("EN / 中文").OnClick(func() {
+						if c.Locale() == "zh-Hans" {
+							mygo.App.SetLocale("en")
+						} else {
+							mygo.App.SetLocale("zh-Hans")
+						}
+					})
+					kit.Button(t("Close")).OnClick(func() {
+						mygo.App.Quit()
+					})
+				})
+				kit.Split(app.nav, func() {
+					ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(theme.Colors.Panel)).Children(func() {
+						kit.Header(t("COMPONENTS"), nil)
+						ui.ScrollView().Style(s.Grow(1)).Children(func() {
+							for _, p := range pages {
+								ui.DynamicOn(func() bool { return current.Get().name == p.name }, func(selected bool) {
+									kit.ListRow(kit.ListRowOpt{Title: p.name, Selected: selected}).OnClick(func() { showPage(p.name) })
+								})
+							}
+						})
+						theme.TextRole(ui.Text("Go  MyGo 1.0"), kit.TextCaption).Style(s.Padding(12), s.TextColor(theme.Colors.TextSecondary))
+					})
+				}, func() {
+					ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+						ui.DynamicOn(current.Get, func(p *page) { kit.Header(p.name, nil); p.view() })
+					})
+				}).Style(s.Grow(1))
+				kit.StatusBar(func() {
+					ui.Text(t("● Ready")).Style(s.TextColor(theme.Colors.Success))
+					ui.Spacer()
+					prefix := t("Native UI  ·  ")
+					ui.Text(func() string { return prefix + current.Get().name })
+				})
 			})
-		}).Grow(1)
-		kit.StatusBar(c, func() {
-			ui.Text(c, t(c, "● Ready")).TextColor(theme.Colors.Success)
-			ui.Spacer(c)
-			ui.Text(c, t(c, "Native UI  ·  ")+current.name)
 		})
+		kit.ToastHost()
 	})
 }
 
 // pageBody 绘制页面常用的可滚动内容区。
-func pageBody(c *ui.Context, content func()) {
-	ui.Scroll(c).Grow(1).Children(func() {
-		ui.Column(c).Padding(24).Gap(16).Children(content)
+func pageBody(content func()) {
+	ui.ScrollView().Style(s.Grow(1)).Children(func() {
+		ui.Column().Style(s.Padding(24), s.Gap(16)).Children(content)
 	})
 }
 
 // sectionTitle 绘制页面里的小节标题。
-func sectionTitle(c *ui.Context, title string) {
-	kit.GetTheme(c).TextRole(ui.Text(c, title), kit.TextUI)
+func sectionTitle(title string) {
+	kit.GetTheme().TextRole(ui.Text(title), kit.TextUI)
 }

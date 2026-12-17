@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/egoist/mygo/ui"
+	"github.com/VaalaCat/mygo/ui"
 )
 
 // TestToast 验证通知的关闭按钮是 20 见方的紧凑按钮，点击后通知消失。
@@ -21,13 +21,13 @@ func TestToast(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			shown := false
-			tt := ui.NewTester(func(c *ui.Context) {
-				ApplyTheme(c, OneLight())
+			tt := ui.NewTester(func() {
+				ApplyTheme(OneLight())
 				if !shown {
 					shown = true
-					ShowToast(c, ToastOpt{Title: "Saved", Description: "detail", Kind: test.kind})
+					ShowToast(ToastOpt{Title: "Saved", Description: "detail", Kind: test.kind})
 				}
-				ToastHost(c)
+				ToastHost()
 			}, 600, 400)
 			tt.Frame()
 			tt.Frame()
@@ -64,18 +64,18 @@ func TestToastPlacement(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			shown := false
-			tt := ui.NewTester(func(c *ui.Context) {
-				ApplyTheme(c, OneLight())
+			tt := ui.NewTester(func() {
+				ApplyTheme(OneLight())
 				if test.titleBar {
-					TitleBar(c, func() {})
+					TitleBar(func() {})
 				}
 				if !shown {
 					shown = true
 					for _, title := range test.titles {
-						ShowToast(c, ToastOpt{Title: title, Kind: ToastInfo})
+						ShowToast(ToastOpt{Title: title, Kind: ToastInfo})
 					}
 				}
-				ToastHost(c)
+				ToastHost()
 			}, 600, 400)
 			tt.SetTitleBar(ui.TitleBar{Height: test.bar})
 			tt.Frame()
@@ -113,16 +113,17 @@ func TestToastNeedsNoManualRedraw(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			add := false
-			tt := ui.NewTester(func(c *ui.Context) {
-				ApplyTheme(c, OneLight())
-				ToastHost(c)
-				if add {
-					add = false
-					ShowToast(c, ToastOpt{Title: "Saved", Kind: test.kind})
-				}
+			add := ui.NewSignal(false)
+			tt := ui.NewTester(func() {
+				ApplyTheme(OneLight())
+				ToastHost()
+				ui.Watch(add.Get, func(show, _ bool) {
+					if show {
+						ShowToast(ToastOpt{Title: "Saved", Kind: test.kind})
+					}
+				})
 			}, 600, 400)
-			add = true
+			add.Set(true)
 			tt.Frame()
 			if !tt.HasText("Saved") {
 				t.Fatalf("toast not shown without another frame: %v", tt.Texts())
@@ -138,5 +139,27 @@ func TestToastNeedsNoManualRedraw(t *testing.T) {
 				t.Fatal("toast did not expire in an idle window")
 			}
 		})
+	}
+}
+
+// TestToastPointerRouting 验证空白区域的点击穿过通知层，卡片操作仍可点击。
+func TestToastPointerRouting(t *testing.T) {
+	clicks, actions := 0, 0
+	tt := ui.NewTester(func() {
+		ApplyTheme(OneLight())
+		TitleBar(func() {
+			Button("Title action").OnClick(func() { clicks++ })
+			Button("Notify").OnClick(func() { ShowToast(ToastOpt{Title: "Saved", Action: "Undo", OnAction: func() { actions++ }}) })
+		})
+		ToastHost()
+	}, 700, 400)
+	defer tt.Close()
+	for _, step := range []struct {
+		target          string
+		clicks, actions int
+	}{{"Title action", 1, 0}, {"Notify", 1, 0}, {"Title action", 2, 0}, {"Undo", 2, 1}, {"Title action", 3, 1}} {
+		if err := tt.Click(step.target); err != nil || clicks != step.clicks || actions != step.actions {
+			t.Fatalf("after %s: clicks=%d actions=%d err=%v", step.target, clicks, actions, err)
+		}
 	}
 }

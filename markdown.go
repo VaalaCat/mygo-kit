@@ -2,268 +2,271 @@ package kit
 
 import (
 	"fmt"
-	"github.com/egoist/mygo/ui"
-	"github.com/egoist/mygo/ui/editor"
-	"github.com/egoist/mygo/ui/markdown"
-	"github.com/egoist/mygo/ui/markdown/parser"
+	"reflect"
 	"strings"
+
+	mygostyle "github.com/VaalaCat/mygo/style"
+	"github.com/VaalaCat/mygo/ui"
+	"github.com/VaalaCat/mygo/ui/editor"
+	"github.com/VaalaCat/mygo/ui/markdown"
+	"github.com/VaalaCat/mygo/ui/markdown/parser"
 )
 
 // MarkdownOpt 指定流式显示、共享选区和应用提供的图片及链接行为。
 type MarkdownOpt struct {
+	// OnView 在创建原生阅读器时交付视图，排版后可用 ExcerptBounds 查询摘录相对阅读器的局部坐标。
+	OnView         func(*markdown.ViewElement)
+	Embedded       bool // 工具详情已有外框，省略独立阅读器装饰。
 	Streaming      bool
 	ShareSelection bool
 	// Paragraph 供调用方在可选择正文上观察输入，不接管框架的选区。
 	Paragraph func(ui.Element, []ui.Span, bool)
-	// HighlightExcerpt 临时标记首次出现的可见摘录；未命中时标记正文。
-	HighlightExcerpt string
-	HighlightColor   ui.Color
-	highlights       map[int][2]int
-	OnLink           func(string)
+	// Highlight 返回当前摘录与强调色透明度，变化时仅重绘命中矩形。
+	Highlight func() (excerpt string, alpha float32)
+	OnLink    func(string)
+	OnTask    func(line int, checked bool)
+	LinkMenu  func(m *ui.Menu, url string)
+	Preview   func(dest string) func(tip ui.Element)
 	// LocalLink 为 Markdown 链接提供应用内打开动作；nil 表示不是可打开的位置。
-	LocalLink                func(destination string) func()
-	Image                    func(string) ImageResource
-	OnImage                  func(url, alt string)
+	LocalLink func(destination string) func()
+	// Image 读取指定地址的资源；读取的信号变化时只更新该图片。
+	Image func(string) ImageResource
+	// OnImage 接收图片地址、替代文字和图片标记在 Markdown 源码中的字节偏移。
+	OnImage                  func(url, alt string, offset int)
 	CopyLabel, CodeCopyLabel string
-	footnoteTarget           *int
+	footnotes                map[int]ui.Element
 }
 
-type markdownKey struct{}
-type markdownFootnoteKey struct{}
+// documentText 读取静态源码或绑定的文档内容。
+func documentText[V ui.StringValue](source V) string {
+	// 1. 信号和计算值在调用处建立依赖。
+	switch v := any(source).(type) {
+	case func() string:
+		return v()
+	case interface{ Get() string }:
+		return v.Get()
+	}
+	return reflect.ValueOf(source).String()
+}
 
 // Markdown 显示可选择的流式 Markdown，支持代码块、任务框和图片。
-func Markdown(c *ui.Context, source string, opt MarkdownOpt) ui.Element {
+func Markdown[V ui.StringValue](source V, opt MarkdownOpt) ui.Element {
+	return markdownView(source, !opt.Streaming, opt)
+}
+
+// MarkdownStream 持续显示追加的正文，完成时保留同一视图，让未显示的尾字继续渐显。
+func MarkdownStream[V ui.StringValue, D ui.BoolValue](source V, done D, opt MarkdownOpt) ui.Element {
+	opt.Streaming = true
+	return markdownView(source, done, opt)
+}
+
+func markdownView[V ui.StringValue, D ui.BoolValue](source V, done D, opt MarkdownOpt) ui.Element {
 	// 1. 选区归本组件或调用方的可选择容器，不建立文档业务副本。
+	c := ui.Current()
 	if opt.CopyLabel == "" {
-		opt.CopyLabel = text(c, "copyMarkdown")
+		opt.CopyLabel = text("copyMarkdown")
 	}
 	if opt.CodeCopyLabel == "" {
-		opt.CodeCopyLabel = text(c, "copyCode")
+		opt.CodeCopyLabel = text("copyCode")
 	}
-	t := GetTheme(c)
-	root := ui.Column(c).Radius(0)
+	t := GetTheme()
+	root := ui.Column().Style(mygostyle.Radius(0))
 	if !opt.ShareSelection {
 		root.Selectable()
 		root.ContextMenu(func(menu *ui.Menu) {
 			menu.EditItems()
-			if menu.Item(opt.CopyLabel).Chosen() {
-				c.WriteClipboard(source)
-			}
+			menu.Item(opt.CopyLabel).OnClick(func() {
+				c.WriteClipboard(documentText(source))
+			})
 		})
 	}
-	// 2. 缓存框架选项，并按当前主题更新纯样式。
-	opt.footnoteTarget = ui.Local(root, markdownFootnoteKey{}, func() int { return -1 })
-	options := ui.Local(root, markdownKey{}, func() markdown.Options { return markdown.Options{} })
-	options.ShareSelection = true
-	options.OnLink = opt.OnLink
-	options.Reveal = &markdown.Reveal{Unit: markdown.AtOnce}
-	th := markdown.DefaultTheme(c.Theme())
+	// 2. 交给原生视图跟踪流式正文和链接。
+	opt.footnotes = map[int]ui.Element{}
+	options := &markdown.Options{ShareSelection: true, OnLink: opt.OnLink, LinkMenu: opt.LinkMenu, Preview: opt.Preview}
+	options.OnTask = opt.OnTask
+	if opt.LocalLink != nil {
+		options.OnLink = func(dest string) {
+			if open := opt.LocalLink(dest); open != nil {
+				open()
+				return
+			}
+			openMarkdownLink(dest, opt)
+		}
+	}
+	options.Reveal = &t.Motion.Reveal
+	th := markdown.DefaultTheme(ui.Untrack(c.Theme))
 	th.Font = t.Typography.Font
 	th.FontSize = t.Typography.BodySize
 	th.CodeFont = t.Typography.MonoFont
 	th.CodeSize = t.Typography.CodeSize / t.Typography.BodySize
-	// 正文用 Prose 14/24、代码用 Code 12/20；块间距 8、紧凑列表项 4、代码块内边距 8，均换算为字号倍数。
-	th.LineHeight = t.Space(6) / t.Typography.BodySize
-	th.CodeLineHeight = t.Space(5) / t.Typography.CodeSize
+	// 正文与代码的行高换算为字号倍数。
+	th.LineHeight = t.Typography.ProseLineHeight / t.Typography.BodySize
+	th.CodeLineHeight = t.Typography.CodeLineHeight / t.Typography.CodeSize
 	th.BlockSpacing = t.Space(2) / t.Typography.BodySize
 	th.ItemSpacing = t.Space(1) / t.Typography.BodySize
-	th.CodeBlockPadding = t.Space(2) / t.Typography.BodySize
+	codeInset := t.Metrics.CodeInset
+	th.CodeBlockPadding = codeInset / t.Typography.BodySize
 	th.Text = t.Colors.Text
-	th.Muted = t.Colors.Muted
+	th.Muted = t.Colors.TextSecondary
 	th.Link = t.Colors.Accent
 	th.Rule = t.Colors.BorderVariant
 	th.TableBorder = t.Colors.BorderVariant
-	th.TableHeader = ui.Transparent
+	th.TableHeader = mygostyle.Transparent
+	th.InlineCodeSize = th.CodeSize
+	th.Code = t.Colors.Text
+	th.QuoteBar = t.Colors.Border
+	th.QuoteBarWidth = 2
+	th.QuoteText = t.Colors.TextSecondary
+	th.Checkbox = t.Colors.Accent
+	if t.Touch {
+		for i := range th.Headings {
+			h := t.Typography.Headings[min(i, 2)]
+			th.Headings[i] = markdown.HeadingStyle{Size: h.Size / th.FontSize, Weight: h.Weight, Color: t.Colors.Text, Top: th.BlockSpacing, Bottom: th.BlockSpacing}
+		}
+	}
 	th.CodeBackground = t.Colors.Hover
-	th.CodeBlockBackground = t.Colors.CodeBackground
+	th.CodeBlockBackground = t.Colors.CodeSurface
 	th.CodeBlockBorder = t.Colors.BorderVariant
-	th.CodeColors = CodeTheme(c)
+	colors := CodeTheme()
+	th.CodeColors = &markdown.CodeColors{Text: colors.Text}
+	for i, token := range colors.Tokens {
+		th.CodeColors.Tokens[i] = markdown.TokenStyle{Color: token.Color, Bold: token.Bold, Italic: token.Italic}
+	}
+
 	options.Theme = th
-	options.CodeBlock = func(c *ui.Context, block *markdown.CodeBlockView) {
-		frame := ui.Column(c).Radius(t.Metrics.RadiusLarge).Clip().Background(th.CodeBlockBackground).Border(1, th.CodeBlockBorder)
+	options.CodeBlock = func(block *markdown.CodeBlockView) {
+		c := ui.Current()
+		frame := ui.Column().Style(mygostyle.Radius(t.Metrics.RadiusLarge), mygostyle.Overflow(mygostyle.Clip), mygostyle.Background(th.CodeBlockBackground), mygostyle.BorderWidth(1), mygostyle.BorderColor(th.CodeBlockBorder))
+		if opt.Embedded {
+			frame.Style(mygostyle.Background(mygostyle.Transparent), mygostyle.BorderWidth(0), mygostyle.Radius(0), mygostyle.MinHeight(t.IconButtonStyle(IconButtonInline).Target))
+		} else if t.Touch {
+			frame.Style(mygostyle.BorderWidth(0))
+		}
 		frame.Children(func() {
 			copyInset := t.Space(1)
-			ui.Column(c).PaddingEnd(t.Metrics.ControlHeight + copyInset).Children(func() {
-				hit, marked := opt.highlights[block.Index]
-				if opt.Paragraph == nil && !marked {
+			copyCode := func() { c.WriteClipboard(block.Code()) }
+			end := t.IconButtonStyle(IconButtonInline).Target + copyInset
+			if t.Touch && !opt.Embedded {
+				end = 0
+				ui.Row().Style(mygostyle.Padding(0, t.Space(1), 0, t.Space(3)), mygostyle.Align(mygostyle.Center), mygostyle.NoShrink(true)).Unselectable().Children(func() {
+					t.TextRole(ui.Text(block.Language).Style(mygostyle.Grow(1), mygostyle.SingleLine(true), mygostyle.MinWidth(0), mygostyle.Ellipsis("…")), TextCodeLabel).Style(mygostyle.TextColor(t.Colors.TextSecondary))
+					frameCopyButton(frame, opt.CodeCopyLabel, block.Open, copyCode)
+				})
+			}
+			ui.Column().Style(mygostyle.PaddingEnd(end)).Children(func() {
+
+				if opt.Paragraph == nil {
 					// MyGo 的默认正文按正文字号计算顶部内边距。
 					const mygoCodeTopPaddingEm = 0.25
-					block.Body(c).Padding(t.Space(2)-th.FontSize*mygoCodeTopPaddingEm, 0, 0, 0)
+					body := block.Body()
+					body.Style(mygostyle.Padding(max(0, t.Metrics.CodeTopInset-th.FontSize*mygoCodeTopPaddingEm), 0, 0, 0))
 				} else {
-					ui.ScrollHorizontal(c).Padding(t.Space(2)).Children(func() {
-						code := strings.TrimSuffix(block.Code(), "\n")
-						cache := ui.Local(frame, "code-spans", func() markdownCodeSpans { return markdownCodeSpans{} })
-						spans := cache.forBlock(code, block.Language, th.CodeColors)
-						if marked {
-							spans = highlightSpans(spans, 0, hit, opt.HighlightColor)
-						}
-						el := t.TextRole(ui.RichText(c, spans...).NoWrap().Shrink(0), TextCode)
-						if opt.Paragraph != nil {
-							opt.Paragraph(el, spans, true)
-						}
+					top := t.Metrics.CodeTopInset
+					ui.ScrollView().Style(mygostyle.Direction(mygostyle.Horizontal), mygostyle.Overflow(mygostyle.ScrollX), mygostyle.Padding(top, codeInset, codeInset)).Children(func() {
+						ui.Dynamic(func() {
+							code := strings.TrimSuffix(block.Code(), "\n")
+							spans := markdownCodeSpans(code, block.Language, colors)
+							el := t.TextRole(ui.Spans(spans).Style(mygostyle.NoWrap(true), mygostyle.NoShrink(true)), TextCode)
+							if opt.Paragraph != nil {
+								opt.Paragraph(el, spans, true)
+							}
+						})
 					})
 				}
 			})
-			copyButton := frameCopyButton(c, frame, opt.CodeCopyLabel, block.Open, func() { c.WriteClipboard(block.Code()) }).Absolute().Top(copyInset).End(copyInset).Unselectable().Background(t.Colors.CodeBackground)
-			if !frame.Hovered() && !copyButton.FocusVisible() {
-				copyButton.Opacity(0).PassThrough()
+			if opt.Embedded {
+				frameCopyButton(frame, opt.CodeCopyLabel, block.Open, copyCode).Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Top(0), mygostyle.InsetEnd(0)).Unselectable()
+				return
 			}
+			if t.Touch {
+				return
+			}
+			copyButton := frameCopyButton(frame, opt.CodeCopyLabel, block.Open, copyCode, t.Metrics.CodeCopyRadius).Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Top(copyInset), mygostyle.InsetEnd(copyInset), mygostyle.Background(t.Colors.CodeSurface)).Unselectable()
+			RevealListRowActions(frame, copyButton)
 		})
 	}
-	// 3. 使用原文档节点绘制任务列表、图片和行内代码，不重新解析子片段。
-	options.Block = func(c *ui.Context, d *parser.Document, index int) bool {
-		if opt.HighlightColor.A != 0 && opt.highlights == nil {
-			opt.highlights = markdownMatches(d, opt.HighlightExcerpt)
-			if len(opt.highlights) == 0 {
-				root.Background(opt.HighlightColor)
-			}
-		}
+	// 3. 仅表格和独立图片接管布局，正文、列表和链接留在原生增量视图内。
+	options.Block = func(d *parser.Document, index int) bool {
 		block := d.Block(index)
-		if opt.footnoteTarget != nil && block.Parent == *opt.footnoteTarget {
-			ui.Box(c).Height(0).ScrollIntoView()
-			*opt.footnoteTarget = -1
+		if block.Parent >= 0 && d.Block(block.Parent).Kind == parser.FootnoteDefinition {
+			opt.footnotes[block.Parent] = ui.Box().Style(mygostyle.Height(0))
 		}
-		if block.Kind == parser.Table || block.Kind == parser.Quote || block.Kind == parser.ThematicBreak {
-			markdownBlock(c, d, index, opt)
+		if block.Kind == parser.Table {
+			markdownTable(d, index, opt)
 			return true
 		}
-		if block.Kind == parser.List {
-			for item := range d.Children(index) {
-				if d.Block(item).Task != parser.NoTask {
-					markdownBlock(c, d, index, opt)
+		if block.Kind == parser.Paragraph {
+			for _, in := range d.Inlines(index) {
+				if in.Kind == parser.Image {
+					markdownParagraph(d, index, opt)
 					return true
 				}
 			}
 		}
-		if block.Kind == parser.Paragraph || block.Kind == parser.Heading || block.Kind == parser.TableCell {
-			if _, ok := opt.highlights[index]; ok || opt.Paragraph != nil {
-				markdownBlock(c, d, index, opt)
-				return true
-			}
-			for _, inline := range d.Inlines(index) {
-				if inline.Kind == parser.Image || inline.Kind == parser.Code || opt.LocalLink != nil && inline.Kind == parser.Link {
-					markdownBlock(c, d, index, opt)
-					return true
-				}
-			}
-		}
+
 		return false
 	}
 	root.Children(func() {
+		var view *markdown.ViewElement
 		if opt.Streaming {
-			markdown.Stream(c, source, options)
+			view = markdown.Stream(source, done, options)
 		} else {
-			markdown.View(c, source, options)
+			view = markdown.View(source, options)
 		}
+		if opt.OnView != nil {
+			opt.OnView(view)
+		}
+		if opt.Highlight == nil {
+			return
+		}
+		ui.Effect(func() { opt.Highlight(); view.Repaint() })
+		view.DrawOver(func(p *ui.Painter, b ui.Rect) {
+			excerpt, alpha := opt.Highlight()
+			if alpha <= 0 || excerpt == "" {
+				return
+			}
+			r, ok := view.ExcerptBounds(excerpt)
+			if !ok {
+				return
+			}
+			r.X += b.X
+			r.Y += b.Y
+			p.Fill(r, t.Colors.Accent.Alpha(alpha), t.Space(1))
+		})
 	})
 	return root
 }
 
-// markdownMatches 按显示顺序跨段查找，返回各段命中的 UTF-8 字节范围。
-func markdownMatches(d *parser.Document, excerpt string) map[int][2]int {
-	matches := map[int][2]int{}
-	if excerpt == "" {
-		return matches
-	}
-	var text strings.Builder
-	type part struct{ index, start, end int }
-	var parts []part
-	for i := 1; i < d.Len(); i++ {
-		var value string
-		switch d.Block(i).Kind {
-		case parser.Paragraph, parser.Heading, parser.TableCell:
-			value = parser.PlainText(d.Inlines(i))
-		case parser.CodeBlock:
-			value = strings.TrimSuffix(d.Lines(i), "\n")
-		default:
-			continue
-		}
-		if len(parts) > 0 {
-			text.WriteString("\n\n")
-		}
-		start := text.Len()
-		text.WriteString(value)
-		parts = append(parts, part{i, start, text.Len()})
-	}
-	start := strings.Index(text.String(), excerpt)
-	if start < 0 {
-		return matches
-	}
-	for _, p := range parts {
-		lo, hi := max(start, p.start), min(start+len(excerpt), p.end)
-		if lo < hi {
-			matches[p.index] = [2]int{lo - p.start, hi - p.start}
-		}
-	}
-	return matches
-}
-
-// highlightSpans 给与摘录相交的文字加底色，保留每段已有的样式和链接。
-func highlightSpans(spans []ui.Span, offset int, hit [2]int, bg ui.Color) []ui.Span {
-	var out []ui.Span
-	for _, s := range spans {
-		v := s.Text
-		lo, hi := max(0, hit[0]-offset), min(len(v), hit[1]-offset)
-		offset += len(v)
-		if lo >= hi {
-			out = append(out, s)
-			continue
-		}
-		if lo > 0 {
-			s.Text = v[:lo]
-			out = append(out, s)
-		}
-		marked := s
-		marked.Text = v[lo:hi]
-		marked.Background = bg
-		out = append(out, marked)
-		if hi < len(v) {
-			s.Text = v[hi:]
-			out = append(out, s)
-		}
-	}
-	return out
-}
-
-// markdownCodeSpans 保留可选择代码段的语法色，原文、语言或配色变化时重新着色。
-type markdownCodeSpans struct {
-	source, language string
-	theme            editor.Theme
-	spans            []ui.Span
-}
-
-func (s *markdownCodeSpans) forBlock(source, language string, theme *editor.Theme) []ui.Span {
-	if s.spans != nil && s.source == source && s.language == language && s.theme == *theme {
-		return s.spans
-	}
-	s.source, s.language, s.theme = source, language, *theme
-	s.spans = s.spans[:0]
+// markdownCodeSpans 按语言给可选择的代码着色。
+func markdownCodeSpans(source, language string, theme *editor.Theme) []ui.Span {
+	// 1. 按行保留分词状态与换行。
+	var spans []ui.Span
 	lang := editor.LanguageNamed(language)
 	if lang == nil || lang.Tokenizer == nil {
-		s.spans = append(s.spans, ui.Span{Text: source})
-		return s.spans
+		spans = append(spans, ui.Span{Text: source})
+		return spans
 	}
 	var state uint64
 	var tokens []editor.Token
 	for line := range strings.SplitSeq(source, "\n") {
-		if len(s.spans) > 0 {
-			s.spans = append(s.spans, ui.Span{Text: "\n"})
+		if len(spans) > 0 {
+			spans = append(spans, ui.Span{Text: "\n"})
 		}
 		tokens, state = lang.Tokenizer.Tokenize(line, state, tokens[:0])
 		start := 0
 		for _, token := range tokens {
-			span := ui.Span{Text: line[start:token.End], Color: theme.TokenColor(token.Kind), Italic: theme.Tokens[token.Kind].Italic}
+			span := ui.Span{Text: line[start:token.End], Style: mygostyle.Of(mygostyle.TextColor(theme.TokenColor(token.Kind)), mygostyle.Italic(theme.Tokens[token.Kind].Italic))}
 			if theme.Tokens[token.Kind].Bold {
-				span.Weight = 600
+				span.Style = mygostyle.Of(span.Style, mygostyle.FontWeight(600))
 			}
-			s.spans = append(s.spans, span)
+			spans = append(spans, span)
 			start = token.End
 		}
 		if start < len(line) || len(tokens) == 0 {
-			s.spans = append(s.spans, ui.Span{Text: line[start:]})
+			spans = append(spans, ui.Span{Text: line[start:]})
 		}
 	}
-	return s.spans
+	return spans
 }
 
 type markdownPiece struct {
@@ -276,9 +279,9 @@ type markdownPiece struct {
 }
 
 // markdownParagraph 从同一 Document 的 Inline 树读取样式、链接和图片父级。
-func markdownParagraph(c *ui.Context, d *parser.Document, index int, opt MarkdownOpt) {
+func markdownParagraph(d *parser.Document, index int, opt MarkdownOpt) {
 	// 1. 扁平化显示片段时保留父级样式与链接目标。
-	t := GetTheme(c)
+	t := GetTheme()
 	inlines := d.Inlines(index)
 	pieces := []markdownPiece{}
 	resolve := func(dest string) (string, func()) {
@@ -286,7 +289,7 @@ func markdownParagraph(c *ui.Context, d *parser.Document, index int, opt Markdow
 			return dest, nil
 		}
 		action := opt.LocalLink(dest)
-		if action == nil && !ui.SafeToOpen(dest) {
+		if action == nil && opt.OnLink == nil && !ui.SafeToOpen(dest) {
 			return "", nil
 		}
 		return dest, action
@@ -302,15 +305,15 @@ func markdownParagraph(c *ui.Context, d *parser.Document, index int, opt Markdow
 			switch in.Kind {
 			case parser.Strong:
 				child := style
-				child.Weight = 600
+				child.Style = mygostyle.Of(child.Style, mygostyle.FontWeight(600))
 				visit(i+1, next, child, link)
 			case parser.Emphasis:
 				child := style
-				child.Italic = true
+				child.Style = mygostyle.Of(child.Style, mygostyle.Italic(true))
 				visit(i+1, next, child, link)
 			case parser.Strikethrough:
 				child := style
-				child.Strikethrough = true
+				child.Style = mygostyle.Of(child.Style, mygostyle.Strikethrough(true))
 				visit(i+1, next, child, link)
 			case parser.Link:
 				visit(i+1, next, style, in.Dest)
@@ -327,10 +330,10 @@ func markdownParagraph(c *ui.Context, d *parser.Document, index int, opt Markdow
 				case parser.LineBreak:
 					span.Text = "\n"
 				case parser.Code:
-					span.Font = t.Typography.MonoFont
-					span.Size = t.Typography.CodeSize
-					span.Background = t.Colors.Hover
-					span.Radius = t.Metrics.Radius
+					span.Style = mygostyle.Of(span.Style, mygostyle.Font(t.Typography.MonoFont))
+					span.Style = mygostyle.Of(span.Style, mygostyle.FontSize(t.Typography.CodeSize))
+					span.Style = mygostyle.Of(span.Style, mygostyle.Background(t.Colors.Hover))
+					span.Style = mygostyle.Of(span.Style, mygostyle.Radius(t.Metrics.Radius))
 				case parser.FootnoteRef:
 					if target, ok := d.Footnote(in.Text); ok {
 						note = target
@@ -342,13 +345,13 @@ func markdownParagraph(c *ui.Context, d *parser.Document, index int, opt Markdow
 						}
 					}
 					span.Text = fmt.Sprintf("[%d]", number)
-					span.Color = t.Colors.Accent
-					span.Size = t.Typography.CaptionSize
-					span.BaselineShift = 3
+					span.Style = mygostyle.Of(span.Style, mygostyle.TextColor(t.Colors.Accent))
+					span.Style = mygostyle.Of(span.Style, mygostyle.FontSize(t.Typography.CaptionSize))
+					span.Style = mygostyle.Of(span.Style, mygostyle.BaselineShift(3))
 				}
 				dest, action := resolve(link)
 				if dest != "" {
-					span.Color = t.Colors.Accent
+					span.Style = mygostyle.Of(span.Style, mygostyle.TextColor(t.Colors.Accent))
 				}
 				if note == 0 && len(pieces) > 0 && pieces[len(pieces)-1].note == 0 && pieces[len(pieces)-1].image == nil && pieces[len(pieces)-1].link == dest {
 					pieces[len(pieces)-1].spans = append(pieces[len(pieces)-1].spans, span)
@@ -359,51 +362,54 @@ func markdownParagraph(c *ui.Context, d *parser.Document, index int, opt Markdow
 			i = next
 		}
 	}
-	style := ui.Span{Color: t.Colors.Text}
+	style := ui.Span{Style: mygostyle.TextColor(t.Colors.Text)}
 	if d.Block(index).Kind == parser.Heading {
-		style.Size = t.Typography.HeadingSize
-		style.Weight = 600
+		spec := t.Typography.Headings[min(2, d.Block(index).Level-1)]
+		if !t.Touch {
+			h := markdown.DefaultTheme(ui.Current().Theme()).Headings[d.Block(index).Level-1]
+			spec.Size, spec.Weight = t.Typography.BodySize*h.Size, h.Weight
+		}
+		style.Style = mygostyle.Of(style.Style, mygostyle.FontSize(spec.Size), mygostyle.FontWeight(spec.Weight))
 	}
 	visit(0, len(inlines), style, "")
-	if hit, ok := opt.highlights[index]; ok {
-		offset := 0
-		for i := range pieces {
-			spans := pieces[i].spans
-			pieces[i].spans = highlightSpans(spans, offset, hit, opt.HighlightColor)
-			for _, s := range spans {
-				offset += len(s.Text)
-			}
-		}
-	}
 	// 2. 同一段的文字保留行内布局；图片另占行且保留外层链接操作。
 	for i := 0; i < len(pieces); {
 		piece := pieces[i]
 		if piece.image != nil {
-			resource := ImageResource{Alt: piece.alt}
-			if opt.Image != nil {
-				resource = opt.Image(piece.image.Dest)
-				if resource.Alt == "" {
-					resource.Alt = piece.alt
+			displayedImageAlt := piece.alt
+			renderImage := func() {
+				if opt.Image == nil {
+					Image(ImageResource{Alt: piece.alt})
+					return
 				}
+				ui.Dynamic(func() {
+					resource := opt.Image(piece.image.Dest)
+					if resource.Alt == "" {
+						resource.Alt = piece.alt
+					}
+					Image(resource)
+					displayedImageAlt = resource.Alt
+				})
 			}
 			if piece.link != "" || opt.OnImage != nil {
-				button := ui.ButtonBase(c).Label(piece.alt)
-				StyleControlFocus(c, button)
+				button := ui.ButtonBase().Label(piece.alt)
+				StyleControlFocus(button)
 				if piece.link != "" {
 					button.Role(ui.RoleLink)
+					markdownLinkDetails(button, piece.link, opt)
 				}
-				button.Children(func() { Image(c, resource) })
-				if button.Clicked() {
+				button.Children(renderImage)
+				button.OnClick(func() {
 					if piece.action != nil {
 						piece.action()
 					} else if piece.link != "" {
-						openMarkdownLink(c, piece.link, opt)
+						openMarkdownLink(piece.link, opt)
 					} else {
-						opt.OnImage(piece.image.Dest, resource.Alt)
+						opt.OnImage(piece.image.Dest, displayedImageAlt, piece.image.Start)
 					}
-				}
+				})
 			} else {
-				Image(c, resource)
+				renderImage()
 			}
 			i++
 			continue
@@ -412,7 +418,38 @@ func markdownParagraph(c *ui.Context, d *parser.Document, index int, opt Markdow
 		for end < len(pieces) && pieces[end].image == nil {
 			end++
 		}
-		paragraph := ui.RichText(c)
+		paragraph := ui.RichText(func() {
+			for _, part := range pieces[i:end] {
+				run := ui.Spans(part.spans)
+				if part.note > 0 {
+					run.Role(ui.RoleLink).Focusable().OnClick(func() { opt.footnotes[part.note].ScrollIntoView(ui.ScrollIntoViewOptions{}) })
+					continue
+				}
+				if part.link != "" {
+					var label strings.Builder
+					for _, span := range part.spans {
+						label.WriteString(span.Text)
+					}
+					run.Role(ui.RoleLink).Focusable().Label(label.String()).Style(mygostyle.Cursor(mygostyle.CursorPointer)).OnClick(func() {
+						if part.action != nil {
+							part.action()
+						} else {
+							openMarkdownLink(part.link, opt)
+						}
+					})
+					markdownLinkDetails(run, part.link, opt)
+				}
+			}
+		})
+		if block := d.Block(index); block.Kind == parser.Heading {
+			paragraph.Role(ui.RoleHeading).Level(block.Level)
+			if t.Touch {
+				t.TextRole(paragraph, TextHeading1+TextRole(min(2, block.Level-1)))
+			} else {
+				h := markdown.DefaultTheme(ui.Current().Theme()).Headings[block.Level-1]
+				paragraph.Style(mygostyle.FontSize(t.Typography.BodySize*h.Size), mygostyle.FontWeight(h.Weight))
+			}
+		}
 		if opt.Paragraph != nil {
 			spans := pieces[i].spans
 			if end-i > 1 {
@@ -423,175 +460,113 @@ func markdownParagraph(c *ui.Context, d *parser.Document, index int, opt Markdow
 			}
 			opt.Paragraph(paragraph, spans, false)
 		}
-		paragraph.Children(func() {
-			for _, part := range pieces[i:end] {
-				if part.note > 0 {
-					link := ui.Link(c, "", "")
-					link.Children(func() { ui.RichText(c, part.spans...) })
-					if link.Clicked() && opt.footnoteTarget != nil {
-						*opt.footnoteTarget = part.note
-					}
-				} else if part.link == "" {
-					ui.RichText(c, part.spans...)
-				} else {
-					url := part.link
-					if part.action != nil || opt.OnLink != nil || !ui.SafeToOpen(url) {
-						url = ""
-					}
-					var label strings.Builder
-					for _, span := range part.spans {
-						label.WriteString(span.Text)
-					}
-					link := ui.Link(c, "", url).Label(label.String()).Cursor(ui.CursorPointer).TextColor(t.Colors.Accent)
-					link.Children(func() { ui.RichText(c, part.spans...) })
-					if link.Clicked() {
-						if part.action != nil {
-							part.action()
-						} else if opt.OnLink != nil {
-							opt.OnLink(part.link)
-						}
-					}
-				}
-			}
-		})
+
 		i = end
 	}
 }
 
+// markdownLinkDetails 为自绘段落和图片绑定链接菜单与预览。
+func markdownLinkDetails(el ui.Element, url string, opt MarkdownOpt) {
+	// 1. 菜单和预览都在触发时读取链接目标。
+	if opt.LinkMenu != nil && !strings.HasPrefix(url, "#") {
+		el.ContextMenu(func(m *ui.Menu) { opt.LinkMenu(m, url) })
+	}
+	if opt.Preview != nil {
+		ui.TooltipBase(el, url, func(tip ui.Element) {
+			if fill := opt.Preview(url); fill != nil {
+				fill(tip)
+			}
+		})
+	}
+}
+
 // openMarkdownLink 将链接交给调用方或系统安全外链入口。
-func openMarkdownLink(c *ui.Context, url string, opt MarkdownOpt) {
+func openMarkdownLink(url string, opt MarkdownOpt) {
 	// 1. 只处理明确允许的外链，不执行任意协议。
+	c := ui.Current()
 	if opt.OnLink != nil {
 		opt.OnLink(url)
 	} else if ui.SafeToOpen(url) {
-		c.Services().OpenURL(url)
+		c.OpenURL(url)
 	}
 }
 
-// markdownBlock 在原文档中递归构建任务项的后代，保留引用和脚注解析结果。
-func markdownBlock(c *ui.Context, d *parser.Document, index int, opt MarkdownOpt) {
-	// 1. 容器保留原节点关系，叶子直接使用已解析内容。
-	t := GetTheme(c)
+// markdownTable 保留单元格排版与横向滚动。
+func markdownTable(d *parser.Document, index int, opt MarkdownOpt) {
+	t := GetTheme()
 	block := d.Block(index)
-	switch block.Kind {
-	case parser.Paragraph, parser.Heading, parser.TableCell:
-		markdownParagraph(c, d, index, opt)
-	case parser.List:
-		ui.Column(c).Role(ui.RoleList).Gap(t.Space(1)).Children(func() {
-			number := block.Number
-			for item := range d.Children(index) {
-				task := d.Block(item).Task
-				ui.Row(c).Role(ui.RoleListItem).Gap(t.Space(2)).Children(func() {
-					if task != parser.NoTask {
-						box := ui.Box(c).Size(checkBoxSize, checkBoxSize).Margin(t.Space(1), 0, 0, 0).Radius(t.Metrics.Radius).Role(ui.RoleCheckBox).Checked(task == parser.Checked).Label(text(c, "task")).Border(1, t.Colors.Muted)
-						if task == parser.Checked {
-							box.Background(t.Colors.Accent).Draw(func(p *ui.Painter, r ui.Rect) { checkMark(p, r, t.Colors.AccentText) })
-						}
-					} else {
-						marker := "•"
-						if block.Ordered {
-							marker = fmt.Sprintf("%d.", number)
-						}
-						ui.Text(c, marker).TextColor(t.Colors.Muted)
-					}
-					ui.Column(c).Grow(1).MinWidth(0).Children(func() {
-						for child := range d.Children(item) {
-							markdownBlock(c, d, child, opt)
-						}
-					})
-				})
-				number++
-			}
-		})
-	case parser.CodeBlock:
-		// 2. 代码文字不含文档引用，交给框架保留高亮和复制。
-		code := d.Lines(index)
-		longest, run := 0, 0
-		for _, r := range code {
-			if r == '`' {
-				run++
-				longest = max(longest, run)
-			} else {
-				run = 0
-			}
-		}
-		fence := strings.Repeat("`", max(3, longest+1))
-		text := fence + block.Language() + "\n" + code
-		if !opt.Streaming || !block.Open {
-			text += fence
-		}
-		nested := opt
-		if hit, ok := opt.highlights[index]; ok {
-			nested.HighlightExcerpt = code[hit[0]:hit[1]]
-			nested.highlights = nil
-		} else {
-			nested.HighlightColor = ui.Transparent
-			nested.highlights = nil
-		}
-		nested.ShareSelection = true
-		nested.Streaming = opt.Streaming && block.Open
-		Markdown(c, text, nested)
-	case parser.Quote:
-		MarkdownQuote(c, func() {
-			for child := range d.Children(index) {
-				markdownBlock(c, d, child, opt)
-			}
-		})
-	case parser.ThematicBreak:
-		ContentDivider(c, DividerHorizontal)
-	case parser.HTMLBlock, parser.MathBlock:
-		t.TextRole(ui.Text(c, d.Lines(index)), TextCode)
-	case parser.Table:
-		widths := make([]float32, len(block.Align))
-		for row := range d.Children(index) {
-			col := 0
-			for cell := range d.Children(row) {
-				if col < len(widths) {
-					weight := 400
-					if d.Block(row).Header {
-						weight = 600
-					}
-					w, _ := c.MeasureText(0, ui.Span{Text: parser.PlainText(d.Inlines(cell)), Size: t.Typography.BodySize, Weight: weight})
-					widths[col] = max(widths[col], min(360, w)+24)
+	widths := make([]float32, len(block.Align))
+	for row := range d.Children(index) {
+		col := 0
+		for cell := range d.Children(row) {
+			if col < len(widths) {
+				weight := 400
+				if d.Block(row).Header {
+					weight = 600
 				}
-				col++
+				w := ui.ShapeText(parser.PlainText(d.Inlines(cell)), mygostyle.Of(mygostyle.FontSize(t.Typography.BodySize), mygostyle.FontWeight(mygostyle.Weight(weight))), 0).Width
+				widths[col] = max(widths[col], min(360, w)+24)
 			}
-		}
-		ui.ScrollHorizontal(c).Children(func() {
-			WithListSeparators(c, ui.Column(c).Gap(0).Shrink(0).Border(1, t.Colors.BorderVariant).Clip().Role(ui.RoleTable)).Children(func() {
-				for row := range d.Children(index) {
-					line := WithListSeparators(c, ui.Row(c).Gap(0).Role(ui.RoleRow))
-					if d.Block(row).Header {
-						line.FontWeight(600)
-					}
-					line.Children(func() {
-						col := 0
-						for cell := range d.Children(row) {
-							role := ui.RoleCell
-							if d.Block(row).Header {
-								role = ui.RoleColumnHeader
-							}
-							box := ui.Column(c).Width(widths[col]).Padding(t.Space(1), t.Space(2)).Role(role)
-							box.Children(func() { markdownParagraph(c, d, cell, opt) })
-							col++
-						}
-					})
-				}
-			})
-		})
-	default:
-		for child := range d.Children(index) {
-			markdownBlock(c, d, child, opt)
+			col++
 		}
 	}
+	scroll := ui.ScrollView().Style(mygostyle.Direction(mygostyle.Horizontal), mygostyle.Overflow(mygostyle.ScrollX))
+	border := mygostyle.Of(mygostyle.BorderWidth(1), mygostyle.BorderColor(t.Colors.BorderVariant))
+	if t.Touch {
+		scroll.Style(border, mygostyle.Background(t.Colors.Inset), mygostyle.Width(mygostyle.Fill), mygostyle.MinWidth(0), mygostyle.Radius(t.Metrics.Radius), mygostyle.Margin(0, 0, t.Space(1), 0))
+		// 右侧仍有列时提示可横滑，滚至末列后不遮挡单元格。
+		offset := ui.NewScrollState()
+		scroll.TrackScroll(offset)
+		more := ui.NewMemo(func() bool { return offset.X() < offset.MaxX() })
+		ui.Effect(func() { more.Get(); scroll.Repaint() })
+		fade := ui.LinearGradient{From: t.Colors.Inset.Alpha(0), To: t.Colors.Inset, Angle: 90}
+		scroll.DrawOver(func(p *ui.Painter, r ui.Rect) {
+			if !more.Peek() {
+				return
+			}
+			width := min(t.Space(6), r.W)
+			inner := ui.Rect{X: r.X + 1, Y: r.Y + 1, W: r.W - 2, H: r.H - 2}
+			p.Clip(inner, t.Metrics.Radius-1, func() {
+				p.FillGradient(ui.Rect{X: inner.X + inner.W - width, Y: inner.Y, W: width, H: inner.H}, fade, 0)
+			})
+		})
+	}
+	scroll.Children(func() {
+		table := ui.Column().Style(mygostyle.Gap(0), mygostyle.NoShrink(true), mygostyle.Overflow(mygostyle.Clip)).Role(ui.RoleTable)
+		if !t.Touch {
+			table.Style(border)
+		}
+		WithListSeparators(table).Children(func() {
+			for row := range d.Children(index) {
+				line := WithListSeparators(ui.Row().Style(mygostyle.Gap(0)).Role(ui.RoleRow))
+				if d.Block(row).Header {
+					line.Style(mygostyle.FontWeight(600))
+				}
+				line.Children(func() {
+					col := 0
+					for cell := range d.Children(row) {
+						role := ui.RoleCell
+						if d.Block(row).Header {
+							role = ui.RoleColumnHeader
+						}
+						box := ui.Column().Style(mygostyle.Width(widths[col]), mygostyle.Padding(t.Space(1), t.Space(2))).Role(role)
+						box.Children(func() { markdownParagraph(d, cell, opt) })
+						col++
+					}
+				})
+			}
+		})
+	})
 }
 
 // MarkdownQuote 用 Markdown 引用的竖线和缩进排布正文，也用于原文摘录。
-func MarkdownQuote(c *ui.Context, body func()) {
+func MarkdownQuote(body func()) {
 	const quoteRuleWidth = 2
-	t := GetTheme(c)
-	ui.Row(c).Gap(0).Children(func() {
-		Divider(c, DividerVertical).Width(quoteRuleWidth)
-		ui.Column(c).Grow(1).MinWidth(0).PaddingStart(t.Space(3)).Children(body)
+	t := GetTheme()
+	quote := ui.Row().Style(mygostyle.Gap(0))
+
+	quote.Children(func() {
+		Divider(DividerVertical).Style(mygostyle.Width(quoteRuleWidth))
+		ui.Column().Style(mygostyle.Grow(1), mygostyle.MinWidth(0), mygostyle.PaddingStart(t.Space(3))).Children(body)
 	})
 }

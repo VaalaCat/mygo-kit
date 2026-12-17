@@ -4,13 +4,14 @@ import (
 	"strings"
 
 	kit "github.com/VaalaCat/mygo-kit"
-	"github.com/egoist/mygo/ui"
+	s "github.com/VaalaCat/mygo/style"
+	"github.com/VaalaCat/mygo/ui"
 )
 
 var (
-	completionText  = "/re"
-	completionState = 0
-	completionPick  = "(none)"
+	completionText  = ui.NewSignal("/re")
+	completionState = ui.NewSignal(0)
+	completionPick  = ui.NewSignal("(none)")
 )
 
 var completionSkills = []kit.CompletionItem{
@@ -27,41 +28,46 @@ var completionSkills = []kit.CompletionItem{
 }
 
 func init() {
-	register(page{name: "CompletionMenu", order: 55, view: func(c *ui.Context) {
-		theme := kit.GetTheme(c)
-		completionPickLabel := completionPick
-		if completionPickLabel == "(none)" {
-			completionPickLabel = t(c, "(none)")
-		}
-		ui.Column(c).Grow(1).Padding(24).Gap(16).Children(func() {
-			kit.Segmented(c.Key("state"), &completionState, []string{t(c, "Items"), t(c, "Loading"), t(c, "Empty"), t(c, "Error")}).Label(t(c, "State")).AlignSelf(ui.Start)
-			ui.Text(c, t(c, "Last chosen: ")+completionPickLabel+t(c, "   (type / to open; Up/Down, Enter or Tab, Esc)")).TextColor(theme.Colors.Muted)
-			ui.Spacer(c)
+	register(page{name: "CompletionMenu", order: 55, view: func() {
+		theme := kit.GetTheme()
+		ui.Column().Style(s.Grow(1), s.Padding(24), s.Gap(16)).Children(func() {
+			kit.Segmented(completionState, []string{t("Items"), t("Loading"), t("Empty"), t("Error")}).Label(t("State")).Style(s.AlignSelf(s.Start))
+
+			ui.Text(func() string {
+				return t("Last chosen: ") + t(completionPick.Get()) + t("   (type / to open; Up/Down, Enter or Tab, Esc)")
+			}).Style(s.TextColor(theme.Colors.TextSecondary))
+			ui.Spacer()
 			// 1. 输入框在页面底部，补全浮层浮在它上方，输入区高度不变。
-			box := ui.Column(c.Key("composer")).Padding(theme.Space(2)).Radius(theme.Metrics.RadiusLarge).Background(theme.Colors.Editor)
-			var input ui.Element
+
+			box := ui.Column().Key("composer").Style(s.Padding(theme.Space(2)), s.Radius(theme.Metrics.RadiusLarge), s.Background(theme.Colors.Canvas))
+			var input *ui.TextAreaElement
 			box.Children(func() {
-				input = kit.TextAreaWith(c.Key("composer-input"), &completionText, kit.InputOpt{Borderless: true, Placeholder: t(c, "Message, / for skills")}).Label(t(c, "Message")).MinHeight(theme.Space(12))
+				input = kit.TextAreaWith(completionText, kit.InputOpt{Borderless: true, Placeholder: t("Message, / for skills")})
+				input.Label(t("Message")).Style(s.MinHeight(theme.Space(12)))
 			})
-			opt := kit.CompletionOpt{Open: strings.HasPrefix(completionText, "/"), Empty: t(c, "No matching skills")}
-			switch completionState {
-			case 0:
-				query := strings.TrimPrefix(completionText, "/")
-				for _, item := range completionSkills {
-					if strings.Contains(item.Title, query) {
-						item.Description = t(c, item.Description)
-						opt.Items = append(opt.Items, item)
+			options := func() kit.CompletionOpt {
+				opt := kit.CompletionOpt{Open: strings.HasPrefix(completionText.Get(), "/"), Empty: t("No matching skills")}
+				switch completionState.Get() {
+				case 0:
+					query := strings.TrimPrefix(completionText.Get(), "/")
+					for _, item := range completionSkills {
+						if strings.Contains(item.Title, query) {
+							item.Description = t(item.Description)
+							opt.Items = append(opt.Items, item)
+						}
 					}
+				case 1:
+					opt.Loading = true
+				case 3:
+					opt.Error = t("Could not load skills: connection refused")
 				}
-			case 1:
-				opt.Loading = true
-			case 3:
-				opt.Error = t(c, "Could not load skills: connection refused")
+				return opt
 			}
-			if i := kit.CompletionMenu(c, box, input, opt); i >= 0 {
-				completionPick = opt.Items[i].Title
-				completionText = opt.Items[i].Title + " "
-			}
+			kit.CompletionMenu(box, input, options, func(i int) {
+				title := options().Items[i].Title
+				completionPick.Set(title)
+				completionText.Set(title + " ")
+			})
 		})
 	}})
 }

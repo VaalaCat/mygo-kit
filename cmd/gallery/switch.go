@@ -2,27 +2,28 @@ package main
 
 import (
 	kit "github.com/VaalaCat/mygo-kit"
-	"github.com/egoist/mygo/ui"
+	s "github.com/VaalaCat/mygo/style"
+	"github.com/VaalaCat/mygo/ui"
 )
 
-var switchOn, switchOff, switchBare = true, false, true
+var switchOn, switchOff, switchBare = ui.NewSignal(true), ui.NewSignal(false), ui.NewSignal(true)
 
 func init() {
-	register(page{name: "Switch", order: 50, view: func(c *ui.Context) {
-		pageBody(c, func() {
-			sectionTitle(c, t(c, "With label (the whole row toggles; Space toggles while focused)"))
-			ui.Row(c).Gap(24).Children(func() {
-				kit.Switch(c.Key("on"), &switchOn, t(c, "Reduce motion"))
-				kit.Switch(c.Key("off"), &switchOff, t(c, "Notify when done"))
+	register(page{name: "Switch", order: 50, view: func() {
+		pageBody(func() {
+			sectionTitle(t("With label (the whole row toggles; Space toggles while focused)"))
+			ui.Row().Style(s.Gap(24)).Children(func() {
+				kit.Switch(switchOn, t("Reduce motion"))
+				kit.Switch(switchOff, t("Notify when done"))
 			})
-			kit.Divider(c, kit.DividerHorizontal)
-			sectionTitle(c, t(c, "Track only (name it with Label)"))
-			kit.Switch(c.Key("bare"), &switchBare, "").Label(t(c, "Auto-save")).AlignSelf(ui.Start)
-			kit.Divider(c, kit.DividerHorizontal)
-			sectionTitle(c, t(c, "Disabled (framework opacity)"))
-			ui.Row(c).Gap(24).Children(func() {
-				kit.Switch(c.Key("disabled-on"), &switchOn, t(c, "On")).Disabled(true)
-				kit.Switch(c.Key("disabled-off"), &switchOff, t(c, "Off")).Disabled(true)
+			kit.Divider(kit.DividerHorizontal)
+			sectionTitle(t("Track only (name it with Label)"))
+			kit.Switch(switchBare, "").Label(t("Auto-save")).Style(s.AlignSelf(s.Start))
+			kit.Divider(kit.DividerHorizontal)
+			sectionTitle(t("Disabled (framework opacity)"))
+			ui.Row().Style(s.Gap(24)).Children(func() {
+				kit.Switch(switchOn, t("On")).Disabled(true)
+				kit.Switch(switchOff, t("Off")).Disabled(true)
 			})
 		})
 	}})

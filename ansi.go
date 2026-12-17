@@ -1,7 +1,9 @@
 package kit
 
 import (
-	"github.com/egoist/mygo/ui"
+	"fmt"
+	s "github.com/VaalaCat/mygo/style"
+	"github.com/VaalaCat/mygo/ui"
 	"strconv"
 	"strings"
 )
@@ -10,13 +12,15 @@ import (
 func ansiText(source string, theme Theme) []ui.Span {
 	// 1. 顺序解码颜色状态，控制指令从不执行。
 	var spans []ui.Span
-	style := ui.Span{Color: theme.Colors.Text}
+	style := terminalStyle{fg: theme.Colors.Text, bg: s.Transparent}
 	start := 0
 	flush := func(end int) {
 		if end > start {
-			v := style
-			v.Text = source[start:end]
-			spans = append(spans, v)
+			weight := s.Regular
+			if style.bold {
+				weight = s.Bold
+			}
+			spans = append(spans, ui.Span{Text: source[start:end], Style: s.Of(s.TextColor(style.fg), s.Background(style.bg), s.FontWeight(weight), s.Italic(style.italic), s.Underline(style.underline), s.Strikethrough(style.strike))})
 		}
 	}
 	for i := 0; i < len(source); {
@@ -66,7 +70,7 @@ func ansiText(source string, theme Theme) []ui.Span {
 }
 
 // applySGR 更新字重、装饰和前景背景颜色。
-func applySGR(style *ui.Span, sequence string, t Theme) {
+func applySGR(style *terminalStyle, sequence string, t Theme) {
 	// 1. 空参数视为复位，支持基础色、256 色和真彩色。
 	parts := strings.Split(sequence, ";")
 	codes := make([]int, len(parts))
@@ -77,52 +81,52 @@ func applySGR(style *ui.Span, sequence string, t Theme) {
 		code := codes[i]
 		switch {
 		case code == 0:
-			*style = ui.Span{Color: t.Colors.Text}
+			*style = terminalStyle{fg: t.Colors.Text, bg: s.Transparent}
 		case code == 1:
-			style.Weight = 700
+			style.bold = true
 		case code == 22:
-			style.Weight = 400
+			style.bold = false
 		case code == 3:
-			style.Italic = true
+			style.italic = true
 		case code == 23:
-			style.Italic = false
+			style.italic = false
 		case code == 4:
-			style.Underline = true
+			style.underline = true
 		case code == 24:
-			style.Underline = false
+			style.underline = false
 		case code == 9:
-			style.Strikethrough = true
+			style.strike = true
 		case code == 29:
-			style.Strikethrough = false
+			style.strike = false
 		case code >= 30 && code <= 37:
-			style.Color = t.Colors.ANSI[code-30]
+			style.fg = t.Colors.ANSI[code-30]
 		case code >= 90 && code <= 97:
-			style.Color = t.Colors.ANSI[code-90+8]
+			style.fg = t.Colors.ANSI[code-90+8]
 		case code >= 40 && code <= 47:
-			style.Background = t.Colors.ANSI[code-40]
+			style.bg = t.Colors.ANSI[code-40]
 		case code >= 100 && code <= 107:
-			style.Background = t.Colors.ANSI[code-100+8]
+			style.bg = t.Colors.ANSI[code-100+8]
 		case code == 39:
-			style.Color = t.Colors.Text
+			style.fg = t.Colors.Text
 		case code == 49:
-			style.Background = ui.Transparent
+			style.bg = s.Transparent
 		case code == 38 || code == 48:
-			var color ui.Color
+			var color s.Color
 			valid := false
 			if i+2 < len(codes) && codes[i+1] == 5 {
 				color = ansiColor(codes[i+2], t)
 				i += 2
 				valid = true
 			} else if i+4 < len(codes) && codes[i+1] == 2 {
-				color = ui.RGB(uint8(clampByte(codes[i+2])), uint8(clampByte(codes[i+3])), uint8(clampByte(codes[i+4])))
+				color = s.RGB(uint8(clampByte(codes[i+2])), uint8(clampByte(codes[i+3])), uint8(clampByte(codes[i+4])))
 				i += 4
 				valid = true
 			}
 			if valid {
 				if code == 38 {
-					style.Color = color
+					style.fg = color
 				} else {
-					style.Background = color
+					style.bg = color
 				}
 			}
 		}
@@ -130,7 +134,7 @@ func applySGR(style *ui.Span, sequence string, t Theme) {
 }
 
 // ansiColor 解码 256 色索引。
-func ansiColor(index int, t Theme) ui.Color {
+func ansiColor(index int, t Theme) s.Color {
 	// 1. 前十六色使用当前主题，其余使用终端标准色立方体。
 	index = clampByte(index)
 	if index < 16 {
@@ -138,11 +142,11 @@ func ansiColor(index int, t Theme) ui.Color {
 	}
 	if index >= 232 {
 		v := uint8(8 + (index-232)*10)
-		return ui.RGB(v, v, v)
+		return s.RGB(v, v, v)
 	}
 	index -= 16
 	levels := [6]uint8{0, 95, 135, 175, 215, 255}
-	return ui.RGB(levels[index/36], levels[index/6%6], levels[index%6])
+	return s.RGB(levels[index/36], levels[index/6%6], levels[index%6])
 }
 
 // clampByte 限定颜色分量范围。
@@ -167,61 +171,75 @@ func ansiLineMetrics(line []ui.Span) (cols, bytes int) {
 	return cols, bytes
 }
 
-type ansiKey struct{}
-type ansiCache struct {
-	source     string
-	colors     Colors
-	plain      bool
-	typography Typography
-	width      float32
-	lines      [][]ui.Span
+type ansiLine struct {
+	index int
+	spans []ui.Span
+}
+
+type ansiOutput struct {
+	lines []ansiLine
+	width float32
 }
 
 // ANSIOutputOpt 设置输出工具栏标题及复制操作名称。
 type ANSIOutputOpt struct {
+	Embedded         bool    // 工具详情已有外框，省略独立阅读器装饰。
+	MaxHeight        float32 // 非零时根据行数自动定高。
 	Title, CopyLabel string
 	Plain            bool
+	FollowEnd        bool
 }
 
-// ANSIOutput 显示可选择、横向滚动的虚拟输出行；跟随底部由 ListState.FollowEnd 控制。
-func ANSIOutput(c *ui.Context, source string, state *ui.ListState, opt ANSIOutputOpt) ui.Element {
+// ANSIOutput 显示可选择、横向滚动的虚拟输出行，信号变化时更新内容。
+func ANSIOutput[V ui.StringValue](source V, opt ANSIOutputOpt) ui.Element {
 	// 1. 标题与复制名称为空时采用本地化默认值；缓存文本解析结果，主题变化时刷新颜色。
+	c := ui.Current()
 	if opt.Title == "" {
-		opt.Title = text(c, "output")
+		opt.Title = text("output")
 	}
 	if opt.CopyLabel == "" {
-		opt.CopyLabel = text(c, "copyOutput")
+		opt.CopyLabel = text("copyOutput")
 	}
-	t := GetTheme(c)
-	root := contentFrame(c, ui.Column(c))
-	cache := ui.Local(root, ansiKey{}, func() ansiCache { return ansiCache{} })
-	if cache.lines == nil || cache.source != source || cache.colors != t.Colors || cache.plain != opt.Plain || cache.typography != t.Typography {
-		cache.source, cache.colors, cache.plain = source, t.Colors, opt.Plain
-		cache.lines = [][]ui.Span{{}}
-		cache.typography = t.Typography
-		cache.width = 0
-		spans := ansiText(source, t)
-		if opt.Plain {
-			spans = []ui.Span{{Text: source, Color: t.Colors.Text}}
+	t := GetTheme()
+	root := ui.Column()
+	if !opt.Embedded {
+		contentFrame(root)
+	}
+	output := ui.NewMemo(func() *ansiOutput {
+		var value string
+		switch v := any(source).(type) {
+		case func() string:
+			value = v()
+		case ui.Reader[string]:
+			value = v.Get()
+		default:
+			value = fmt.Sprint(v)
 		}
+		cache := &ansiOutput{lines: []ansiLine{{}}}
+		var spans []ui.Span
+		if opt.Plain {
+			spans = []ui.Span{{Text: value, Style: s.TextColor(t.Colors.Text)}}
+		} else {
+			spans = ansiText(value, t)
+		}
+		font := s.Of(s.Font(t.Typography.MonoFont), s.FontSize(t.Typography.CodeSize))
 		for _, span := range spans {
 			parts := strings.Split(span.Text, "\n")
 			for i, part := range parts {
 				if i > 0 {
-					cache.lines = append(cache.lines, []ui.Span{})
+					cache.lines = append(cache.lines, ansiLine{index: len(cache.lines)})
 				}
 				v := span
 				v.Text = part
-				v.Font = t.Typography.MonoFont
-				v.Size = t.Typography.CodeSize
-				cache.lines[len(cache.lines)-1] = append(cache.lines[len(cache.lines)-1], v)
+				line := &cache.lines[len(cache.lines)-1]
+				line.spans = append(line.spans, v)
 			}
 		}
 		// 等宽代码输出只测量视觉列数最大和字节数最大的候选行，避免万行输出打开时同步测量上万次。
 		maxCols, maxColsIndex := -1, -1
 		maxBytes, maxBytesIndex := -1, -1
 		for index, line := range cache.lines {
-			cols, bytes := ansiLineMetrics(line)
+			cols, bytes := ansiLineMetrics(line.spans)
 			if cols > maxCols {
 				maxCols, maxColsIndex = cols, index
 			}
@@ -229,33 +247,49 @@ func ANSIOutput(c *ui.Context, source string, state *ui.ListState, opt ANSIOutpu
 				maxBytes, maxBytesIndex = bytes, index
 			}
 		}
-		if maxColsIndex >= 0 {
-			width, _ := c.MeasureText(0, cache.lines[maxColsIndex]...)
-			cache.width = max(cache.width, width)
+		cache.width = ui.ShapeRichText(cache.lines[maxColsIndex].spans, font, 0).Width
+		if maxBytesIndex != maxColsIndex {
+			cache.width = max(cache.width, ui.ShapeRichText(cache.lines[maxBytesIndex].spans, font, 0).Width)
 		}
-		if maxBytesIndex >= 0 && maxBytesIndex != maxColsIndex {
-			width, _ := c.MeasureText(0, cache.lines[maxBytesIndex]...)
-			cache.width = max(cache.width, width)
-		}
-	}
-	// 2. 只构建可见行，复制入口返回去除控制码的全文。
-	root.Children(func() {
-		frameHeader(c, root, opt.Title, opt.CopyLabel, false, func() {
-			if opt.Plain {
-				c.WriteClipboard(source)
-				return
+		return cache
+	})
+	if opt.MaxHeight > 0 {
+
+		root.Style(s.Height(func() float32 {
+			lines := len(output.Get().lines)
+			if opt.Embedded {
+				return min(opt.MaxHeight, float32(lines)*t.Typography.CodeLineHeight)
 			}
+			return t.OutputHeight(lines, opt.MaxHeight)
+		}))
+	}
+	// 2. 复制当前全文，列表只挂载可见行。
+	root.Children(func() {
+		if opt.Embedded {
+			opt.Title = ""
+		}
+		frameHeader(root, opt.Embedded, opt.Title, opt.CopyLabel, false, func() {
 			var text strings.Builder
-			for _, span := range ansiText(source, t) {
-				text.WriteString(span.Text)
+			for i, line := range output.Peek().lines {
+				if i > 0 {
+					text.WriteByte('\n')
+				}
+				for _, span := range line.spans {
+					text.WriteString(span.Text)
+				}
 			}
 			c.WriteClipboard(text.String())
 		})
-		list := ui.List(c, state, len(cache.lines)).Grow(1).MinHeight(0).Padding(t.Space(1), t.Space(2)).RowWidth(cache.width).Selectable()
-		list.Rows(func(row ui.ListRow) {
-			t.TextRole(ui.RichText(row.Context, cache.lines[row.Index]...).NoWrap(), TextCode).MinHeight(t.Space(5))
-		})
-
+		list := ui.List(func() []ansiLine { return output.Get().lines }, func(line ansiLine) int { return line.index }, func(line ansiLine, _ ui.ListRow) {
+			t.TextRole(ui.Spans(line.spans), TextCode).Style(s.NoWrap(true), s.MinHeight(t.Space(5)))
+		}).Style(s.Grow(1), s.MinHeight(0), s.Padding(t.Space(1), t.Space(2))).RowWidth(func() float64 { return float64(output.Get().width) })
+		if opt.Embedded {
+			list.Style(s.Padding(0))
+		}
+		if opt.FollowEnd {
+			list.FollowEnd()
+		}
+		list.Selectable()
 	})
 	return root
 }

@@ -1,6 +1,6 @@
 ---
 title: Typography & Icons
-description: The built-in IBM Plex Sans and Lilex fonts, RegisterFonts, all icon constants, and Kbd.
+description: The built-in IBM Plex Sans and JetBrains Mono fonts, RegisterFonts, all icon constants, and Kbd.
 ---
 
 # Typography & Icons
@@ -10,7 +10,7 @@ description: The built-in IBM Plex Sans and Lilex fonts, RegisterFonts, all icon
 By default, the theme uses the platform’s `system-ui` and `monospace` families. Two bundled families are also available:
 
 - **IBM Plex Sans** (constant `kit.FontSans`): UI and body text. Regular, semibold, italic, and semibold italic.
-- **Lilex** (constant `kit.FontMono`): code, terminals, JSON, and patches. Regular, bold, and italic.
+- **JetBrains Mono** (constant `kit.FontMono`): code, terminals, JSON, and patches. Regular and bold.
 
 Font files are embedded in the library. Call `RegisterFonts` once at application startup, before creating windows:
 

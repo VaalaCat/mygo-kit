@@ -3,8 +3,9 @@ package kit
 import (
 	"strings"
 	"testing"
+	"time"
 
-	"github.com/egoist/mygo/ui"
+	"github.com/VaalaCat/mygo/ui"
 )
 
 // TestJSONViewPreservesSource 检查源码顺序、标量表示及原文复制。
@@ -21,9 +22,9 @@ func TestJSONViewPreservesSource(t *testing.T) {
 		{"invalid", `{"x":`, []string{`{"x":`}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			tt := ui.NewTester(func(c *ui.Context) {
-				ApplyTheme(c, OneLight())
-				JSONView(c, tc.source, JSONOpt{Streaming: tc.streaming, HeightMode: JSONFill})
+			tt := ui.NewTester(func() {
+				ApplyTheme(OneLight())
+				JSONView(tc.source, JSONOpt{Streaming: tc.streaming, HeightMode: JSONFill})
 			}, 500, 320)
 			var last float32 = -1
 			for _, s := range tc.rows {
@@ -50,11 +51,25 @@ func TestJSONViewActions(t *testing.T) {
 		test         func(*testing.T, *ui.Tester)
 	}{
 		{"nested", `{"data":"{\"z\":-0,\"a\":true}"}`, func(t *testing.T, tt *ui.Tester) {
+			{
+				action, ok := tt.Find("Show as JSON")
+				if !ok {
+					t.Fatal(tt.Texts())
+				}
+				tt.MoveTo(action.Center())
+			}
 			if err := tt.Click("Show as JSON"); err != nil {
 				t.Fatal(err)
 			}
 			if !tt.HasText(`"z": -0,`) || !tt.HasText("Show as string") {
 				t.Fatal(tt.Texts())
+			}
+			{
+				action, ok := tt.Find("Show as string")
+				if !ok {
+					t.Fatal(tt.Texts())
+				}
+				tt.MoveTo(action.Center())
 			}
 			if err := tt.Click("Show as string"); err != nil {
 				t.Fatal(err)
@@ -68,8 +83,8 @@ func TestJSONViewActions(t *testing.T) {
 			if !ok {
 				t.Fatal(tt.Texts())
 			}
-			tt.Move(r.X+r.W/2, r.Y+r.H/2)
-			tt.ClickAt(482, r.Y+r.H/2)
+			tt.MoveTo(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2})
+			tt.ClickAt(ui.Point{X: 482, Y: r.Y + r.H/2})
 			if got := tt.Clipboard(); got != `{"z":-0,"a":1e-7}` {
 				t.Fatal(got)
 			}
@@ -79,8 +94,8 @@ func TestJSONViewActions(t *testing.T) {
 			if !ok {
 				t.Fatal(tt.Texts())
 			}
-			tt.Move(r.X+r.W/2, r.Y+r.H/2)
-			tt.ClickAt(482, r.Y+r.H/2)
+			tt.MoveTo(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2})
+			tt.ClickAt(ui.Point{X: 482, Y: r.Y + r.H/2})
 			if got := tt.Clipboard(); got != "中\n\"quote\"" {
 				t.Fatalf("copy = %q", got)
 			}
@@ -88,9 +103,9 @@ func TestJSONViewActions(t *testing.T) {
 		{"partial-selection", `["alpha","beta","gamma"]`, func(t *testing.T, tt *ui.Tester) {
 			a, _ := tt.Find(`"alpha",`)
 			b, _ := tt.Find(`"gamma"`)
-			tt.Press(a.X+7, a.Y+a.H/2)
-			tt.Move(b.X+34, b.Y+b.H/2)
-			tt.Release(b.X+34, b.Y+b.H/2)
+			tt.Press(ui.Point{X: a.X + 7, Y: a.Y + a.H/2}, 0)
+			tt.MoveTo(ui.Point{X: b.X + 5*b.W/7, Y: b.Y + b.H/2})
+			tt.Release(ui.Point{X: b.X + 5*b.W/7, Y: b.Y + b.H/2})
 			tt.Key(ui.Cmd, ui.KeyC)
 			if got := tt.Clipboard(); got != "alpha\",\n\"beta\",\n\"gamm" {
 				t.Fatalf("selection=%q, bounds %v %v", got, a, b)
@@ -108,9 +123,9 @@ func TestJSONViewActions(t *testing.T) {
 			if b.W == 0 {
 				t.Fatal(tt.Texts())
 			}
-			tt.Press(a.X, a.Y+9)
-			tt.Move(b.X+29, b.Y+9)
-			tt.Release(b.X+29, b.Y+9)
+			tt.Press(ui.Point{X: a.X, Y: a.Y + 9}, 0)
+			tt.MoveTo(ui.Point{X: b.X + 29, Y: b.Y + 9})
+			tt.Release(ui.Point{X: b.X + 29, Y: b.Y + 9})
 			tt.Key(ui.Cmd, ui.KeyC)
 			if got := tt.Clipboard(); got != `"prefix": "aaa` {
 				t.Fatalf("selection=%q; rects %v %v", got, a, b)
@@ -118,7 +133,11 @@ func TestJSONViewActions(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			tt := ui.NewTester(func(c *ui.Context) { ApplyTheme(c, OneLight()); JSONView(c, tc.source, JSONOpt{HeightMode: JSONFill}) }, 500, 300)
+			tt := ui.NewTester(func() {
+				ApplyTheme(OneLight())
+				JSONView(tc.source, JSONOpt{HeightMode: JSONFill, Wrap: tc.name == "wrapped-selection"})
+			}, 500, 300)
+			tt.Frame()
 			tc.test(t, tt)
 		})
 	}
@@ -149,12 +168,12 @@ func TestJSONViewHeightAndScroll(t *testing.T) {
 				t.Fatal(got, tt.Texts())
 			}
 		}},
-		{"horizontal", `{"small":1,"long":"` + strings.Repeat("a", 1000) + `","end":true}`, JSONOpt{NoWrap: true, StringPreviewLimit: 2000, HeightMode: JSONFill}, func(t *testing.T, tt *ui.Tester, rect func() ui.Rect) {
+		{"horizontal", `{"small":1,"long":"` + strings.Repeat("a", 1000) + `","end":true}`, JSONOpt{StringPreviewLimit: 2000, HeightMode: JSONFill}, func(t *testing.T, tt *ui.Tester, rect func() ui.Rect) {
 			before, ok := tt.Find(`"small": 1,`)
 			if !ok {
 				t.Fatal(tt.Texts())
 			}
-			tt.Scroll(before.X+12, before.Y+8, 125, 0)
+			tt.Scroll(ui.Point{X: before.X + 12, Y: before.Y + 8}, 125, 0)
 			after, _ := tt.Find(`"small": 1,`)
 			if after.X >= before.X {
 				t.Fatalf("horizontal scroll did not move: %v, %v", before, after)
@@ -162,14 +181,13 @@ func TestJSONViewHeightAndScroll(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var bounds ui.Rect
-			tt := ui.NewTester(func(c *ui.Context) {
-				ApplyTheme(c, OneLight())
-				v := JSONView(c, tc.source, tc.opt)
-				bounds = v.Bounds()
+			var view ui.Element
+			tt := ui.NewTester(func() {
+				ApplyTheme(OneLight())
+				view = JSONView(tc.source, tc.opt)
 			}, 500, 460)
 			tt.Frame()
-			tc.test(t, tt, func() ui.Rect { return bounds })
+			tc.test(t, tt, view.Bounds)
 		})
 	}
 }
@@ -185,10 +203,11 @@ func TestJSONViewGutter(t *testing.T) {
 		{"Fill", JSONFill, 9},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			tt := ui.NewTester(func(c *ui.Context) {
-				ApplyTheme(c, OneLight())
-				JSONView(c, `{"leaf":1,"branch":{"nested":2}}`, JSONOpt{Title: "Payload", HeightMode: tc.mode})
+			tt := ui.NewTester(func() {
+				ApplyTheme(OneLight())
+				JSONView(`{"leaf":1,"branch":{"nested":2}}`, JSONOpt{Title: "Payload", HeightMode: tc.mode})
 			}, 500, 300)
+			tt.Frame()
 			for _, check := range []struct {
 				label    string
 				x, width float32
@@ -203,6 +222,201 @@ func TestJSONViewGutter(t *testing.T) {
 				r, ok := tt.Find(check.label)
 				if !ok || r.X != check.x || check.width != 0 && r.W != check.width {
 					t.Errorf("%q: bounds=%v, want x=%v, width=%v (0=any)", check.label, r, check.x, check.width)
+				}
+			}
+		})
+	}
+}
+
+// TestJSONViewEmbedded 验证嵌入态无独立内边距，标题由调用方提供。
+func TestJSONViewEmbedded(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		opt     JSONOpt
+		gutterX float32
+	}{
+		{"standalone", JSONOpt{Title: "Payload"}, 9},
+		{"embedded result", JSONOpt{Title: "Payload", Embedded: true}, 0},
+		{"embedded arguments", JSONOpt{Embedded: true}, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const source = `{"value":1}`
+			tt := ui.NewTester(func() {
+				ApplyTheme(OneLight())
+				JSONView(source, tc.opt)
+			}, 390, 200)
+			defer tt.Close()
+			gutter, ok := tt.Find("Collapse node")
+			if !ok || gutter.X != tc.gutterX || tt.HasText("Payload") != (tc.opt.Title != "") {
+				t.Fatalf("gutter=%v, want x=%v; texts=%v", gutter, tc.gutterX, tt.Texts())
+			}
+			if err := tt.Click("Copy JSON"); err != nil || tt.Clipboard() != source {
+				t.Fatalf("copy=%q, err=%v", tt.Clipboard(), err)
+			}
+		})
+	}
+}
+
+// TestJSONSourceSignal 检查源码替换后显示和复制的是同一份内容。
+func TestJSONSourceSignal(t *testing.T) {
+	for _, streaming := range []bool{false, true} {
+		source := ui.NewSignal(`{"before":0}`)
+		tt := ui.NewTester(func() { ApplyTheme(OneLight()); JSONView(source, JSONOpt{Streaming: streaming}) }, 500, 300)
+		source.Set(`{"after":1}`)
+		tt.Frame()
+		tt.Frame()
+		if !tt.HasText("after") || tt.HasText("before") {
+			t.Fatal(tt.Texts())
+		}
+		if err := tt.Click("Copy JSON"); err != nil || tt.Clipboard() != source.Peek() {
+			t.Fatalf("copy=%q, err=%v", tt.Clipboard(), err)
+		}
+		tt.Close()
+	}
+}
+
+// TestTouchJSONActions 验证触屏完整参数只显示一个标题，长按节点复制，工具栏复制全部。
+func TestTouchJSONActions(t *testing.T) {
+	if err := RegisterFonts(); err != nil {
+		t.Fatal(err)
+	}
+	const src = `{"a":1,"b":2}`
+	tt := ui.NewTester(func() {
+		theme, _ := BuildTheme("workbench", "one", false, ThemeOptions{Touch: true})
+		ApplyTheme(theme)
+		ActivityCard(ui.NewSignal(true), ActivityCardOpt{Title: "Call", Tool: &ActivityTool{ArgumentsLabel: "Arguments", Arguments: func() { JSONView(src, JSONOpt{Embedded: true}) }}}, nil, nil)
+	}, 390, 500)
+	defer tt.Close()
+	tt.Advance(time.Second)
+	tt.Click("Arguments")
+	tt.Advance(time.Second)
+	a, _ := tt.Find(`"a": 1,`)
+	b, _ := tt.Find(`"b": 2`)
+	copy, _ := tt.Find("Copy JSON")
+	t.Log(a, b, copy, tt.Texts())
+	if b.Y-a.Y != 20 || strings.Count(strings.Join(tt.Texts(), "|"), "Arguments") != 1 || copy.H < 44 || copy.Y+copy.H > a.Y-20 || tt.HasText("Copy node") {
+		t.Error("layout")
+	}
+	tt.Click("Copy JSON")
+	if tt.Clipboard() != src {
+		t.Fatal(tt.Clipboard())
+	}
+	p := a.Center()
+	tt.FingerDown(p)
+	tt.Advance(time.Second)
+	tt.FingerUp(p)
+	tt.Advance(time.Second)
+	if err := tt.Click("Copy node"); err != nil || tt.Clipboard() != "1" {
+		t.Fatal(err, tt.Clipboard(), tt.Texts())
+	}
+}
+
+// TestJSONTouchScroll 验证长行默认不折行，手指能横滑，追加后保留视口位置。
+func TestJSONTouchScroll(t *testing.T) {
+	if err := RegisterFonts(); err != nil {
+		t.Fatal(err)
+	}
+	long := strings.Repeat("abcdefghijklmnopqrstuvwxyz", 7)
+	for _, tc := range []struct {
+		name, source, first, lineStart, lineEnd, appendText, appendedLastRow string
+		streaming                                                            bool
+	}{
+		{"document", `{"top":1,"long":"` + long + `","end":true}`, `"top": 1,`, `"long": "` + long + `",`, `"end": true`, "", "", false},
+		{"streaming", "first line\n" + long + "\nthird line", "first line", long, "third line", " appended\nfourth line", "third line appended", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			source := ui.NewSignal(tc.source)
+			var wrapChanges []bool
+			tt := ui.NewTester(func() {
+				theme, _ := BuildTheme("workbench", "one", false, ThemeOptions{Touch: true})
+				ApplyTheme(theme)
+				JSONView(source, JSONOpt{
+					Title: "Tool parameters and metadata", Streaming: tc.streaming,
+					OnWrapChange: func(wrap bool) { wrapChanges = append(wrapChanges, wrap) },
+				})
+			}, 390, 500)
+			defer tt.Close()
+			tt.Frame()
+			top, _ := tt.Find(tc.first)
+			line, ok := tt.Find(tc.lineStart)
+			end, _ := tt.Find(tc.lineEnd)
+			if !ok || line.Y <= top.Y || end.Y-line.Y != 20 || line.W <= 390 {
+				t.Fatalf("long line is not single-line: top=%v, line=%v, end=%v", top, line, end)
+			}
+			wrapButton, _ := tt.Find("Wrap lines")
+			copyButton, _ := tt.Find("Copy JSON")
+			title, _ := tt.Find("Tool parameters and metadata")
+			if title.W < 100 || title.X+title.W > wrapButton.X || wrapButton.W != 44 || wrapButton.H != 44 || copyButton.W != 44 || copyButton.H != 44 || copyButton.Y != wrapButton.Y {
+				t.Fatalf("toolbar layout: title=%v, wrap=%v, copy=%v", title, wrapButton, copyButton)
+			}
+			start := ui.Point{X: 250, Y: line.Center().Y}
+			finish := ui.Point{X: 130, Y: start.Y}
+			tt.FingerDown(start)
+			tt.FingerMove(ui.Point{X: 225, Y: start.Y})
+			tt.FingerMove(finish)
+			tt.Advance(200 * time.Millisecond)
+			tt.FingerUp(finish)
+			tt.Advance(time.Second)
+			shifted, _ := tt.Find(tc.lineStart)
+			if shifted.X >= line.X || shifted.Y != line.Y || tt.HasText("Copy node") {
+				t.Fatalf("finger did not pan along the source line: before=%v, after=%v", line, shifted)
+			}
+			if tc.streaming {
+				source.Set(tc.source + tc.appendText)
+				tt.Frame()
+				after, _ := tt.Find(tc.lineStart)
+				if after != shifted {
+					t.Fatalf("stream append moved the viewport: before=%v, after=%v", shifted, after)
+				}
+				if tt.HasExactText(tc.lineEnd) || !tt.HasExactText(tc.appendedLastRow) || !tt.HasExactText("fourth line") {
+					t.Fatalf("stream append did not update the existing row and add the new row: %v", tt.Texts())
+				}
+				tc.lineEnd = tc.appendedLastRow
+			}
+			tt.FingerDown(wrapButton.Center())
+			tt.FingerUp(wrapButton.Center())
+			wrappedEnd, ok := tt.Find(tc.lineEnd)
+			if !ok || wrappedEnd.Y <= end.Y || len(wrapChanges) != 1 || !wrapChanges[0] || !tt.Checked("Wrap lines") {
+				t.Fatalf("wrap did not reflow the line: before=%v, after=%v, changes=%v", end, wrappedEnd, wrapChanges)
+			}
+			tt.FingerDown(copyButton.Center())
+			tt.FingerUp(copyButton.Center())
+			if tt.Clipboard() != source.Peek() || !tt.HasText("Copied") {
+				t.Fatalf("clipboard=%q; visible=%v", tt.Clipboard(), tt.Texts())
+			}
+		})
+	}
+}
+
+// TestJSONTouchStringActions 验证长字符串的显示操作可在行首直接点按。
+func TestJSONTouchStringActions(t *testing.T) {
+	if err := RegisterFonts(); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, source, open, close, expandedText string
+	}{
+		{"string", `{"text":"` + strings.Repeat("hello world ", 23) + `"}`, "Expand string", "Collapse string", `"text": "` + strings.Repeat("hello world ", 23) + `"`},
+		{"nested", `{"data":"{\"payload\":\"` + strings.Repeat("hello world ", 20) + `\"}"}`, "Show as JSON", "Show as string", `"payload": "` + strings.Repeat("hello world ", 20) + `"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tt := ui.NewTester(func() {
+				theme, _ := BuildTheme("workbench", "one", true, ThemeOptions{Touch: true})
+				ApplyTheme(theme)
+				JSONView(tc.source, JSONOpt{Title: "Full tool parameters"})
+			}, 390, 500)
+			defer tt.Close()
+			tt.Frame()
+			for _, label := range []string{tc.open, tc.close} {
+				button, ok := tt.Find(label)
+				if !ok || button.W != 44 || button.H != 44 || button.X < 0 || button.X+button.W > 390 {
+					t.Fatalf("%q not reachable before panning: %v", label, button)
+				}
+				tt.FingerDown(button.Center())
+				tt.FingerUp(button.Center())
+				tt.Frame()
+				if tt.HasExactText(tc.expandedText) != (label == tc.open) {
+					t.Fatalf("%q did not toggle the string: %v", label, tt.Texts())
 				}
 			}
 		})

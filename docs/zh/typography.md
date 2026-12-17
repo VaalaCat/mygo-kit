@@ -1,6 +1,6 @@
 ---
 title: 字体与图标
-description: 内置的 IBM Plex Sans 和 Lilex、RegisterFonts、全部图标常量，以及 Kbd。
+description: 内置的 IBM Plex Sans 和 JetBrains Mono、RegisterFonts、全部图标常量，以及 Kbd。
 ---
 
 # 字体与图标
@@ -10,7 +10,7 @@ description: 内置的 IBM Plex Sans 和 Lilex、RegisterFonts、全部图标常
 主题默认使用系统的 `system-ui` 和 `monospace`。另外提供两个可选的内置字体族：
 
 - **IBM Plex Sans**（常量 `kit.FontSans`）：界面和正文。常规、半粗、斜体、半粗斜体。
-- **Lilex**（常量 `kit.FontMono`）：代码、终端、JSON、补丁。常规、粗体、斜体。
+- **JetBrains Mono**（常量 `kit.FontMono`）：代码、终端、JSON、补丁。常规、粗体。
 
 字体文件嵌在库里。应用启动时调用一次 `RegisterFonts`，在创建窗口之前：
 

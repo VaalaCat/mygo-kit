@@ -1,71 +1,43 @@
 package kit
 
 import (
-	"github.com/egoist/mygo/ui"
+	s "github.com/VaalaCat/mygo/style"
+	"github.com/VaalaCat/mygo/ui"
 )
 
 // dialogWidth 是 Dialog 面板的宽度。
 const dialogWidth = 480
 
+// isSheetDialog 在当前窗口宽度下是否使用底部面板？
+func (t Theme) isSheetDialog(width float32) bool {
+	return width < dialogWidth+t.Space(6)
+}
+
 // Dialog 创建模态对话框：标题栏加可滚动正文，焦点陷阱和 Escape 由框架处理；需要确认和取消按钮时用 DialogWith。
-func Dialog(c *ui.Context, open *bool, title string, content func()) ui.Element {
-	// 1. 应用统一遮罩、面板样式和铺满全宽的滚动正文区。
-	t := GetTheme(c)
-	return ui.DialogBase(c, open, func(back, panel ui.Element) {
-		dialogFrame(back, panel, &t, title)
-		panel.Children(func() {
-			HeaderWith(c, title, HeaderOpt{Inset: t.Space(3)}, nil)
-			Divider(c, DividerHorizontal)
-			ui.Scroll(c).Grow(1).Shrink(1).MinHeight(0).Children(func() {
-				ui.Column(c).Padding(t.Space(3)).Gap(t.Space(2)).Children(content)
-			})
-		})
-	})
-}
-
-type dialogSubmitKey struct{}
-
-// dialogSubmit 记录 DialogWith 构建正文时输入控件报告的事实：单行输入按了 Enter、正文里第一个可编辑输入。
-// 单行输入自己吞掉 Enter，所以由 TextInputWith 在构建时报告。
-type dialogSubmit struct {
-	// buildingBody 为真表示 DialogWith 正在构建正文。
-	buildingBody bool
-	submitted    bool
-	// firstInput 是正文里第一个可编辑（非只读）的输入，hasInput 表示它存在。
-	firstInput ui.Element
-	hasInput   bool
-}
-
-// noteDialogInput 在 DialogWith 构建正文期间，把可编辑输入和单行输入的 Enter 报告给对话框。
-func noteDialogInput(c *ui.Context, input ui.Element, opt InputOpt, singleLine bool) {
-	// 1. 只有正文构建期间才记录，避免普通界面里多做一次 Submitted。
-	state := ui.Local(c.Root(), dialogSubmitKey{}, func() dialogSubmit { return dialogSubmit{} })
-	if !state.buildingBody {
-		return
+func Dialog(open *ui.Signal[bool], title string, content func(), options ...DialogOpt) {
+	var opt DialogOpt
+	if len(options) > 0 {
+		opt = options[0]
 	}
-	// 2. 第一个可编辑输入拿初始焦点；单行输入按 Enter 提交。
-	if !state.hasInput && !opt.ReadOnly {
-		state.firstInput, state.hasInput = input, true
-	}
-	if singleLine && input.Submitted() {
-		state.submitted = true
-	}
+	opt.Title = title
+	dialogLayout(open, func() DialogOpt { return opt }, func(func()) { content() }, false)
 }
 
-// dialogFocusKey 标识对话框面板上保存的初始焦点状态。
-type dialogFocusKey struct{}
+// DialogBodyKind 决定正文是否由行组件提供横向内缩。
+type DialogBodyKind uint8
 
-// dialogFocus 是对话框自己的初始焦点：打开的第一帧只设置一次。
-type dialogFocus struct {
-	// isPlaced 为真表示初始焦点已经设置过。
-	isPlaced bool
-	// isInitialConfirmFocus 为真表示确认按钮还未离开初始焦点。
-	isInitialConfirmFocus bool
-}
+const (
+	DialogBodyForm DialogBodyKind = iota // 表单正文与标题同列。
+	DialogBodyList                       // 列表行和分隔线通栏。
+)
 
 // DialogOpt 描述 DialogWith 的标题、固定头部附加区、说明和确认按钮。
 type DialogOpt struct {
-	Title string
+	Body        DialogBodyKind
+	FooterStart func() // 页脚起始端的附加操作。
+	// FocusInput 由正文显式聚焦主输入，不自动聚焦确认按钮。
+	FocusInput bool
+	Title      string
 	// Description 显示在标题栏下方、滚动正文之前，次要色；为空时不显示。
 	Description string
 	// HeaderExtra 放在标题栏下方、滚动正文上方且不随正文滚动，例如弹窗内的分段切换。
@@ -75,100 +47,157 @@ type DialogOpt struct {
 	// Danger 让确认按钮用 DangerButton，否则用 PrimaryButton。
 	Danger bool
 	// ConfirmDisabled 禁用确认按钮，Enter 也不会确认。
-	ConfirmDisabled bool
+	ConfirmDisabled func() bool
+	// OnConfirm 在点击确认或按 Enter 后调用。
+	OnConfirm func()
 }
 
 // DialogWith 创建带固定标题栏、全宽滚动正文和固定页脚的模态对话框。
 // body 为 nil 且没有说明或附加区时，只画标题和按钮。
-// 点击确认或按 Enter 时关闭并返回 true（焦点在单行 TextInput 里时 Enter 提交，在多行输入里时是换行，在按钮上时按下该按钮）；
-// 单行输入要用本库的 TextInput 或 TextInputWith 才会把 Enter 报告给对话框。
-// 点击取消或按 Esc 只关闭，返回 false。打开时焦点落在正文里第一个可编辑的输入（只读输入除外），
-// 页签、按钮等其他控件不会拿到初始焦点；正文里没有可编辑输入时落在确认按钮上，且不画焦点环（Enter 仍然确认，焦点移走后环照常显示）。
-func DialogWith(c *ui.Context, open *bool, opt DialogOpt, body func()) (confirmed bool) {
-	// 1. 标题栏和页脚固定，滚动容器铺满弹窗全宽，左右 12 内边距留在滚动层里面以避开悬浮滚动条。
-	t := GetTheme(c)
-	submit := ui.Local(c.Root(), dialogSubmitKey{}, func() dialogSubmit { return dialogSubmit{} })
-	ui.DialogBase(c, open, func(back, panel ui.Element) {
-		dialogFrame(back, panel, &t, opt.Title)
-		panel.Children(func() {
-			submit.submitted, submit.hasInput = false, false
-			hasContent := body != nil || opt.Description != "" || opt.HeaderExtra != nil
-			header := HeaderWith(c, opt.Title, HeaderOpt{Inset: t.Space(3)}, nil)
-			if hasContent {
-				Divider(c, DividerHorizontal)
-			} else {
-				header.Background(t.Colors.Elevated)
+// 桌面居中弹窗默认聚焦确认，触控端和底部面板默认聚焦标题；正文可指定主输入。取消和 Esc 只关闭对话框。
+func DialogWith(open *ui.Signal[bool], opt DialogOpt, body func(confirm func())) {
+	DialogDynamic(open, func() DialogOpt { return opt }, body)
+}
+
+// DialogDynamic 每次打开时读取标题、按钮和确认动作，关闭时由框架保留离场画面。
+func DialogDynamic(open *ui.Signal[bool], build func() DialogOpt, body func(confirm func())) {
+	dialogLayout(open, build, body, true)
+}
+
+// dialogLayout 根据窗口可用宽度选择底部面板或居中对话框。
+func dialogLayout(open *ui.Signal[bool], build func() DialogOpt, body func(func()), confirming bool) {
+	t := GetTheme()
+	size := ui.Current().Size()
+	ui.DynamicOn(func() bool { return t.isSheetDialog(size.Get().Width) }, func(narrow bool) {
+		if narrow {
+			measuredSheet(open, "", func(measure func(ui.Element)) { dialogContent(open, ui.Untrack(build), body, confirming, measure) })
+			return
+		}
+		ui.DialogBase(open, func(back, panel ui.Element) {
+			opt := ui.Untrack(build)
+			dialogFrame(back, panel, &t, opt.Title)
+			dialogContent(open, opt, body, confirming, nil)
+		})
+	})
+}
+
+// dialogContent 固定标题与操作，只让正文滚动。
+func dialogContent(open *ui.Signal[bool], opt DialogOpt, body func(func()), confirming bool, measure func(ui.Element)) {
+	// 1. 确认按钮和单行输入共用同一确认动作。
+	t := GetTheme()
+	disabled := func() bool { return opt.ConfirmDisabled != nil && opt.ConfirmDisabled() }
+	submit := func() {
+		if disabled() {
+			return
+		}
+		open.Set(false)
+		if opt.OnConfirm != nil {
+			opt.OnConfirm()
+		}
+	}
+	if confirming {
+		ui.Shortcut(0, ui.KeyEnter, submit)
+	}
+	// 2. 固定标题栏和附加区，正文独立滚动。
+	hasContent := body != nil || opt.Description != "" || opt.HeaderExtra != nil
+	edge := t.Space(3)
+	if measure != nil {
+		edge = t.Metrics.SheetInset + t.Metrics.HighlightInset
+	}
+	header := HeaderWith(opt.Title, HeaderOpt{Inset: edge}, nil)
+	if measure != nil {
+		header.Style(s.Background(t.Colors.Raised))
+		measure(header)
+	}
+	if measure != nil || t.Touch {
+		header.TabStop(false).FocusRing(false).AutoFocus(ui.FocusOptions{PreventScroll: true})
+	}
+	if hasContent {
+		divider := Divider(DividerHorizontal)
+		if measure != nil {
+			measure(divider)
+		}
+	} else {
+		header.Style(s.Background(t.Colors.Raised))
+	}
+	if opt.Description != "" || opt.HeaderExtra != nil {
+		extra := ui.Column().Style(s.NoShrink(true), s.Padding(t.Space(3), edge, 0), s.Gap(t.Space(2))).Children(func() {
+			if opt.Description != "" {
+				t.TextRole(ui.Text(opt.Description), TextUI).Style(s.TextColor(t.Colors.TextSecondary))
 			}
-			if opt.Description != "" || opt.HeaderExtra != nil {
-				ui.Column(c).Shrink(0).Padding(t.Space(3), t.Space(3), 0, t.Space(3)).Gap(t.Space(2)).Children(func() {
-					if opt.Description != "" {
-						t.TextRole(ui.Text(c, opt.Description), TextUI).TextColor(t.Colors.Muted)
-					}
-					if opt.HeaderExtra != nil {
-						opt.HeaderExtra()
-					}
-				})
+			if opt.HeaderExtra != nil {
+				opt.HeaderExtra()
 			}
-			if hasContent {
-				ui.Scroll(c).Shrink(1).MinHeight(0).Children(func() {
-					ui.Column(c).Padding(t.Space(3), t.Space(3), t.Space(2), t.Space(3)).Gap(t.Space(3)).Children(func() {
-						submit.buildingBody = true
-						if body != nil {
-							body()
-						}
-						submit.buildingBody = false
-					})
-				})
+		})
+		if measure != nil {
+			measure(extra)
+		}
+	}
+	if hasContent {
+		ui.ScrollView().Style(s.Shrink(1), s.MinHeight(0)).Children(func() {
+			inset, gap, foot := edge, t.Space(3), t.Space(2)
+			if !confirming {
+				gap, foot = t.Space(2), t.Space(3)
 			}
-			// 2. 页脚固定在底部并用反向行：确认按钮先于取消按钮建立，无输入控件时默认聚焦确认按钮，视觉仍在最右。
-			ui.Row(c).Reverse().Justify(ui.Start).Padding(t.Space(1), t.Space(3), t.Space(3), t.Space(3)).Gap(t.Space(2)).Shrink(0).Children(func() {
-				label := opt.ConfirmLabel
-				if label == "" {
-					label = text(c, "confirm")
-				}
-				var confirm ui.Element
-				if opt.Danger {
-					confirm = DangerButton(c.Key("kit-dialog-confirm"), label)
-				} else {
-					confirm = PrimaryButton(c.Key("kit-dialog-confirm"), label)
-				}
-				confirm.Disabled(opt.ConfirmDisabled)
-				if confirm.Clicked() {
-					confirmed = true
-				}
-				// 3. 初始焦点只在打开的第一帧设置：有可编辑输入给它，否则给确认按钮且不染悬停底色。
-				focus := ui.Local(panel, dialogFocusKey{}, func() dialogFocus { return dialogFocus{} })
-				if !focus.isPlaced {
-					focus.isPlaced = true
-					if submit.hasInput {
-						submit.firstInput.Focus()
-					} else if !opt.ConfirmDisabled {
-						confirm.Focus()
-						focus.isInitialConfirmFocus = true
-					}
-				}
-				focus.isInitialConfirmFocus = focus.isInitialConfirmFocus && confirm.Focused()
-				*ui.Local(confirm, suppressButtonFocusKey{}, func() bool { return false }) = focus.isInitialConfirmFocus
-				if Button(c.Key("kit-dialog-cancel"), text(c, "cancel")).Clicked() {
-					*open = false
+			if opt.Body == DialogBodyList {
+				inset, gap = edge-t.RowInset(), 0
+			}
+			inner := ui.Column().Style(s.Padding(t.Space(3), inset, foot), s.Gap(gap), s.NoShrink(true), s.Align(s.Stretch))
+			if measure != nil {
+				measure(inner)
+			}
+			inner.Children(func() {
+				if body != nil {
+					body(submit)
 				}
 			})
 		})
-		// 4. Enter 没有被输入控件或获得焦点的按钮使用时确认（窗口级快捷键让给按钮和编辑器）；单行输入按 Enter 由正文报告；禁用确认时都忽略。
-		if (c.Shortcut(0, ui.KeyEnter) || submit.submitted) && !opt.ConfirmDisabled {
-			confirmed = true
+	}
+	// 3. 页脚固定在底部并用反向行：确认按钮先于取消按钮建立，无输入控件时默认聚焦确认按钮，视觉仍在最右。
+	if !confirming && opt.FooterStart == nil {
+		return
+	}
+	footer := ui.Row().Style(s.Reverse(true), s.Justify(s.Start), s.Padding(t.Space(1), edge, t.Space(3)), s.Gap(t.Space(2)), s.NoShrink(true)).Children(func() {
+		if confirming {
+			label := opt.ConfirmLabel
+			if label == "" {
+				label = text("confirm")
+			}
+			var confirm ui.Element
+			if opt.Danger {
+				confirm = DangerButton(label)
+			} else {
+				confirm = PrimaryButton(label)
+			}
+			confirm.Disabled(disabled).OnClick(submit)
+			if !opt.FocusInput && measure == nil && !t.Touch {
+				confirm.AutoFocus()
+				suppressButtonFocus[confirm] = true
+				confirm.OnFocus(func(in bool) {
+					if !in {
+						delete(suppressButtonFocus, confirm)
+						confirm.Repaint()
+					}
+				})
+				ui.OnCleanup(func() { delete(suppressButtonFocus, confirm) })
+			}
+			Button(text("cancel")).OnClick(func() { open.Set(false) })
 		}
-		if confirmed {
-			*open = false
+		if opt.FooterStart != nil {
+			ui.Spacer()
+			opt.FooterStart()
 		}
 	})
-	return confirmed
+	if measure != nil {
+		measure(footer)
+	}
 }
 
 // dialogFrame 设置对话框遮罩和面板的统一外观。
 func dialogFrame(back, panel ui.Element, t *Theme, title string) {
 	// 1. 绘制遮罩与带阴影的对话框面板。
-	back.Background(ui.RGBA(0, 0, 0, 0.35))
-	panel.Width(dialogWidth).MaxWidthPercent(90).MaxHeightPercent(85).Radius(t.Metrics.RadiusLarge).Clip().Background(t.Colors.Elevated).Border(1, t.Colors.Border).Label(title).Gap(0)
+	back.Style(s.Background(t.Colors.Scrim))
+	panel.Style(microTransition(*t, true))
+	panel.Style(s.Width(dialogWidth), s.MaxWidth(s.Percent(90)), s.MaxHeight(s.Percent(85)), s.Radius(t.Metrics.RadiusLarge), s.Overflow(s.Clip), s.Background(t.Colors.Raised), s.BorderWidth(1), s.BorderColor(t.Colors.Border), s.Gap(0)).Label(title)
 	applyPanelShadow(panel, t.Style.DialogShadow)
 }

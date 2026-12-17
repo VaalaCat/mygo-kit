@@ -2,7 +2,8 @@ package kit
 
 import (
 	"fmt"
-	"github.com/egoist/mygo/ui"
+	s "github.com/VaalaCat/mygo/style"
+	"github.com/VaalaCat/mygo/ui"
 	"math"
 	"strings"
 	"testing"
@@ -22,10 +23,10 @@ func TestParseANSI(t *testing.T) {
 			if got.String() != test.want {
 				t.Fatalf("got %q", got.String())
 			}
-			if test.name == "sgr" && spans[0].Color != OneDark().Colors.ANSI[1] {
+			if test.name == "sgr" && s.Resolve(spans[0].Style).TextColor() != OneDark().Colors.ANSI[1] {
 				t.Fatal("color lost")
 			}
-			if test.name == "truecolor" && (spans[0].Color.R != 12 || spans[0].Color.G != 34 || spans[0].Color.B != 56) {
+			if test.name == "truecolor" && (s.Resolve(spans[0].Style).TextColor().R != 12 || s.Resolve(spans[0].Style).TextColor().G != 34 || s.Resolve(spans[0].Style).TextColor().B != 56) {
 				t.Fatal("truecolor lost")
 			}
 		})
@@ -35,12 +36,16 @@ func TestParseANSI(t *testing.T) {
 // TestANSIViewport 验证一万行只构建可见部分，上滚后追加不抢阅读位置。
 func TestANSIViewport(t *testing.T) {
 	// 1. 真实受限 viewport 内保留少量行。
-	source := ""
+	var rows strings.Builder
 	for i := 0; i < 10000; i++ {
-		source += fmt.Sprintf("line-%05d\n", i)
+		fmt.Fprintf(&rows, "line-%05d\n", i)
 	}
-	state := ui.ListState{FollowEnd: true}
-	tt := ui.NewTester(func(c *ui.Context) { ApplyTheme(c, OneDark()); ANSIOutput(c, source, &state, ANSIOutputOpt{}).Fill() }, 400, 300)
+	source := ui.NewSignal(rows.String())
+	tt := ui.NewTester(func() {
+		ApplyTheme(OneDark())
+		ANSIOutput(source, ANSIOutputOpt{FollowEnd: true}).Style(s.Width(s.Fill), s.Height(s.Fill))
+	}, 400, 300)
+	defer tt.Close()
 	count := 0
 	for _, text := range tt.Texts() {
 		if strings.HasPrefix(text, "line-") {
@@ -51,7 +56,7 @@ func TestANSIViewport(t *testing.T) {
 		t.Fatalf("built %d rows", count)
 	}
 	// 2. 离开底部时保持锚点，回底后恢复跟随。
-	tt.Scroll(100, 180, 0, -220)
+	tt.Scroll(ui.Point{X: 100, Y: 180}, 0, -220)
 	anchor := ""
 	var before ui.Rect
 	for _, text := range tt.Texts() {
@@ -66,14 +71,14 @@ func TestANSIViewport(t *testing.T) {
 	if anchor == "" {
 		t.Fatalf("anchor missing: %v", tt.Texts())
 	}
-	source += "line-10000\n"
+	source.Set(source.Peek() + "line-10000\n")
 	tt.Frame()
 	after, ok := tt.Find(anchor)
 	if !ok || math.Abs(float64(after.Y-before.Y)) > .1 {
 		t.Fatalf("append moved anchor %s: %v -> %v", anchor, before, after)
 	}
-	tt.Scroll(100, 180, 0, 1000000)
-	source += "line-10001\n"
+	tt.Scroll(ui.Point{X: 100, Y: 180}, 0, 1000000)
+	source.Set(source.Peek() + "line-10001\n")
 	tt.Frame()
 	if !tt.HasText("line-10001") {
 		t.Fatal("end follow not resumed")
@@ -84,11 +89,11 @@ func TestANSIViewport(t *testing.T) {
 func TestPlainOutput(t *testing.T) {
 	// 1. 与终端输出模式共用布局，但不经过 ANSI 解码。
 	source := "literal \x1b[31mred\x1b[0m\n\x1b]52;c;abc\a"
-	state := ui.ListState{}
-	tt := ui.NewTester(func(c *ui.Context) {
-		ApplyTheme(c, OneLight())
-		ANSIOutput(c, source, &state, ANSIOutputOpt{Plain: true, CopyLabel: "Copy exact"}).Fill()
+	tt := ui.NewTester(func() {
+		ApplyTheme(OneLight())
+		ANSIOutput(source, ANSIOutputOpt{Plain: true, CopyLabel: "Copy exact"}).Style(s.Width(s.Fill), s.Height(s.Fill))
 	}, 500, 300)
+	defer tt.Close()
 	tt.Click("Copy exact")
 	if tt.Clipboard() != source {
 		t.Fatalf("copy=%q want=%q", tt.Clipboard(), source)
@@ -104,20 +109,34 @@ func TestANSIWheelOnBlankArea(t *testing.T) {
 			for i := 0; i < 10000; i++ {
 				fmt.Fprintf(&source, "row%05d\n", i)
 			}
-			value := source.String()
-			state := ui.ListState{FollowEnd: true}
-			tt := ui.NewTester(func(c *ui.Context) { ApplyTheme(c, OneLight()); ANSIOutput(c, value, &state, ANSIOutputOpt{}).Fill() }, 400, 300)
-			before, _ := state.Visible()
-			tt.Scroll(x, 180, 0, -220)
-			after, _ := state.Visible()
-			if after >= before {
-				t.Fatalf("blank area did not scroll: %d -> %d", before, after)
+			value := ui.NewSignal(source.String())
+			tt := ui.NewTester(func() {
+				ApplyTheme(OneLight())
+				ANSIOutput(value, ANSIOutputOpt{FollowEnd: true}).Style(s.Width(s.Fill), s.Height(s.Fill))
+			}, 400, 300)
+			defer tt.Close()
+			firstVisible := func() string {
+				for _, row := range tt.Texts() {
+					if strings.HasPrefix(row, "row") {
+						if r, ok := tt.Find(row); ok && r.Y >= 40 && r.Y < 300 {
+							return row
+						}
+					}
+				}
+				t.Fatal("no visible row")
+				return ""
 			}
-			value += "tail\n"
+			before := firstVisible()
+			tt.Scroll(ui.Point{X: x, Y: 180}, 0, -220)
+			after := firstVisible()
+			if after >= before {
+				t.Fatalf("blank area did not scroll: %s -> %s", before, after)
+			}
+			value.Set(value.Peek() + "tail\n")
 			tt.Frame()
-			appended, _ := state.Visible()
+			appended := firstVisible()
 			if appended != after {
-				t.Fatalf("append stole reading position: %d -> %d", after, appended)
+				t.Fatalf("append stole reading position: %s -> %s", after, appended)
 			}
 		})
 	}
@@ -126,16 +145,16 @@ func TestANSIWheelOnBlankArea(t *testing.T) {
 // TestANSISharedSelection 验证可见多行可以拖选复制，而非每行独立选区。
 func TestANSISharedSelection(t *testing.T) {
 	// 1. 父列表持有共享选区，逐行文本不覆盖它。
-	state := ui.ListState{}
-	tt := ui.NewTester(func(c *ui.Context) {
-		ApplyTheme(c, OneLight())
-		ANSIOutput(c, "alpha\nbeta\ngamma", &state, ANSIOutputOpt{}).Fill()
+	tt := ui.NewTester(func() {
+		ApplyTheme(OneLight())
+		ANSIOutput("alpha\nbeta\ngamma", ANSIOutputOpt{}).Style(s.Width(s.Fill), s.Height(s.Fill))
 	}, 400, 240)
+	defer tt.Close()
 	a, _ := tt.Find("alpha")
 	b, _ := tt.Find("gamma")
-	tt.Press(a.X, a.Y+a.H/2)
-	tt.Move(b.X+50, b.Y+b.H/2)
-	tt.Release(b.X+50, b.Y+b.H/2)
+	tt.Press(ui.Point{X: a.X, Y: a.Y + a.H/2}, 0)
+	tt.MoveTo(ui.Point{X: b.X + 50, Y: b.Y + b.H/2})
+	tt.Release(ui.Point{X: b.X + 50, Y: b.Y + b.H/2})
 	tt.Key(ui.Cmd, ui.KeyC)
 	if tt.Clipboard() != "alpha\nbeta\ngamma" {
 		t.Fatalf("selection=%q", tt.Clipboard())
@@ -144,18 +163,21 @@ func TestANSISharedSelection(t *testing.T) {
 
 // TestANSIOutputThemeSwitch 检查主题变化时相同输出重新解析和绘制颜色。
 func TestANSIOutputThemeSwitch(t *testing.T) {
-	state := ui.ListState{}
 	theme := OneLight()
+	selected := ui.NewSignal(theme)
 	const output = "\x1b[48;5;10mbuild\x1b[0m"
-	tt := ui.NewTester(func(c *ui.Context) {
-		ApplyTheme(c, theme)
-		ANSIOutput(c, output, &state, ANSIOutputOpt{}).Fill()
+	tt := ui.NewTester(func() {
+		Themed(selected.Get, func() {
+			ANSIOutput(output, ANSIOutputOpt{}).Style(s.Width(s.Fill), s.Height(s.Fill))
+		})
 	}, 160, 120)
+	defer tt.Close()
 	for _, tc := range []struct {
 		id, palette string
 		dark        bool
 	}{{"floating", "crimson", false}, {"floating", "catppuccin", true}} {
 		theme, _ = BuildTheme(tc.id, tc.palette, tc.dark)
+		selected.Set(theme)
 		tt.Frame()
 		matches := 0
 		img := tt.Image()

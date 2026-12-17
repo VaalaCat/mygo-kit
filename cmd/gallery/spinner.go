@@ -2,19 +2,21 @@ package main
 
 import (
 	kit "github.com/VaalaCat/mygo-kit"
-	"github.com/egoist/mygo/ui"
+	s "github.com/VaalaCat/mygo/style"
+	"github.com/VaalaCat/mygo/ui"
 )
 
 func init() {
-	register(page{name: "Spinner", order: 22, view: func(c *ui.Context) {
-		pageBody(c, func() {
-			ui.Row(c).Gap(16).AlignItems(ui.Center).Children(func() {
-				kit.Spinner(c, 12)
-				kit.Spinner(c, 16)
-				kit.Spinner(c, 24)
-				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-					kit.Spinner(c, 14)
-					ui.Text(c, t(c, "Thinking…")).TextColor(kit.GetTheme(c).Colors.Muted)
+	register(page{name: "Spinner", order: 22, view: func() {
+		pageBody(func() {
+			ui.Row().Style(s.Gap(16), s.Align(s.Center)).Children(func() {
+				kit.Spinner(12)
+				kit.Spinner(16)
+				kit.Spinner(24)
+				ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+					kit.Spinner(14)
+
+					ui.Text(t("Thinking…")).Style(s.TextColor(kit.GetTheme().Colors.TextSecondary))
 				})
 			})
 		})

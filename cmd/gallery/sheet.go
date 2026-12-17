@@ -2,29 +2,32 @@ package main
 
 import (
 	kit "github.com/VaalaCat/mygo-kit"
-	"github.com/egoist/mygo/ui"
+	s "github.com/VaalaCat/mygo/style"
+	"github.com/VaalaCat/mygo/ui"
 )
 
-var sheetLeft, sheetRight bool
+var sheetLeft, sheetRight = ui.NewSignal(false), ui.NewSignal(false)
 
 func init() {
-	register(page{name: "Sheet", order: 26, view: func(c *ui.Context) {
-		pageBody(c, func() {
-			ui.Row(c).Gap(8).Children(func() {
-				if kit.Button(c.Key("sheet-left"), t(c, "Open left sheet")).Clicked() {
-					sheetLeft = true
-				}
-				if kit.Button(c.Key("sheet-right"), t(c, "Open right sheet")).Clicked() {
-					sheetRight = true
-				}
+	register(page{name: "Sheet", order: 26, view: func() {
+		pageBody(func() {
+			ui.Row().Style(s.Gap(8)).Children(func() {
+				kit.Button(t("Open left sheet")).OnClick(func() {
+					sheetLeft.Set(true)
+				})
+				kit.Button(t("Open right sheet")).OnClick(func() {
+					sheetRight.Set(true)
+				})
 			})
-			kit.Sheet(c.Key("left"), &sheetLeft, kit.SheetLeft, 280, func() {
-				kit.Header(c, t(c, "Conversations"), nil)
-				ui.Text(c, t(c, "Click the backdrop or press Escape.")).Padding(12).TextColor(kit.GetTheme(c).Colors.Muted)
+			kit.Sheet(sheetLeft, kit.SheetLeft, 280, func() {
+				kit.Header(t("Conversations"), nil)
+
+				ui.Text(t("Click the backdrop or press Escape.")).Style(s.Padding(12), s.TextColor(kit.GetTheme().Colors.TextSecondary))
 			})
-			kit.Sheet(c.Key("right"), &sheetRight, kit.SheetRight, 360, func() {
-				kit.Header(c, t(c, "Details"), nil)
-				ui.Text(c, t(c, "A drawer from the right edge.")).Padding(12).TextColor(kit.GetTheme(c).Colors.Muted)
+			kit.Sheet(sheetRight, kit.SheetRight, 360, func() {
+				kit.Header(t("Details"), nil)
+
+				ui.Text(t("A drawer from the right edge.")).Style(s.Padding(12), s.TextColor(kit.GetTheme().Colors.TextSecondary))
 			})
 		})
 	}})

@@ -5,30 +5,32 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/egoist/mygo/ui"
+	s "github.com/VaalaCat/mygo/style"
+	"github.com/VaalaCat/mygo/ui"
 )
 
 // completionFixture 是补全测试的输入区：底部一个带边框的锚点，里面是多行输入。
 type completionFixture struct {
-	text     string
+	text     *ui.Signal[string]
 	opt      CompletionOpt
 	selected []int
 	sent     int
-	anchor   ui.Rect
+	anchor   ui.Element
 	tt       *ui.Tester
 }
 
 // newCompletionFixture 创建测试夹具；opt.Open 为空时按输入以 / 开头决定是否打开，Enter 不被补全接管时计为发送。
 func newCompletionFixture(text string, opt CompletionOpt) *completionFixture {
-	f := &completionFixture{text: text, opt: opt}
+	f := &completionFixture{text: ui.NewSignal(text), opt: opt}
 	autoOpen := !opt.Open
-	f.tt = ui.NewTester(func(c *ui.Context) {
-		ApplyTheme(c, OneLight())
-		ui.Column(c).Fill().Justify(ui.End).Padding(20).Children(func() {
-			anchor := ui.Column(c.Key("anchor")).Padding(8).Border(1, OneLight().Colors.Border)
-			var input ui.Element
+	f.tt = ui.NewTester(func() {
+		ApplyTheme(OneLight())
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Justify(s.End), s.Padding(20)).Children(func() {
+			anchor := ui.Column().Key("anchor").Style(s.Padding(8), s.BorderWidth(1), s.BorderColor(OneLight().Colors.Border))
+			var input *ui.TextAreaElement
 			anchor.Children(func() {
-				input = TextAreaWith(c.Key("input"), &f.text, InputOpt{Borderless: true}).Label("Message").MinHeight(40)
+				input = TextAreaWith(f.text, InputOpt{Borderless: true})
+				input.Label("Message").Style(s.MinHeight(40))
 				input.OnTextKey(func(k ui.TextKey) bool {
 					if k.Key == ui.KeyEnter && k.Mods == 0 {
 						f.sent++
@@ -37,14 +39,15 @@ func newCompletionFixture(text string, opt CompletionOpt) *completionFixture {
 					return false
 				})
 			})
-			o := f.opt
-			if autoOpen {
-				o.Open = strings.HasPrefix(f.text, "/")
-			}
-			if i := CompletionMenu(c, anchor, input, o); i >= 0 {
-				f.selected = append(f.selected, i)
-			}
-			f.anchor = anchor.Bounds()
+			CompletionMenu(anchor, input, func() CompletionOpt {
+				o := f.opt
+				if autoOpen {
+					o.Open = strings.HasPrefix(f.text.Get(), "/")
+				}
+				return o
+			}, func(i int) { f.selected = append(f.selected, i) })
+			f.anchor = anchor
+
 		})
 	}, 500, 500)
 	f.tt.Click("Message")
@@ -62,6 +65,7 @@ func completionItems(n int) []CompletionItem {
 
 // TestCompletionMenu 验证补全浮层的焦点、按键、选择、状态行和布局。
 func TestCompletionMenu(t *testing.T) {
+	ui.TakeTurn(t)
 	// 1. 每个场景用真实离屏输入驱动公开组件。
 	tests := []struct {
 		name string
@@ -74,8 +78,8 @@ func TestCompletionMenu(t *testing.T) {
 				t.Fatal(f.tt.Texts())
 			}
 			f.tt.Type("re")
-			if f.text != "/re" || !f.tt.Focused("Message") {
-				t.Fatalf("text=%q focused=%v", f.text, f.tt.Focused("Message"))
+			if f.text.Peek() != "/re" || !f.tt.Focused("Message") {
+				t.Fatalf("text=%q focused=%v", f.text.Peek(), f.tt.Focused("Message"))
 			}
 		}},
 		{"closed-shows-nothing", func(t *testing.T) {
@@ -89,9 +93,9 @@ func TestCompletionMenu(t *testing.T) {
 			f.tt.Key(0, ui.KeyDown)
 			f.tt.Key(0, ui.KeyEnter)
 			f.tt.Frame()
-			f.text = ""
+			f.text.Set("")
 			f.tt.Frame()
-			f.text = "/"
+			f.text.Set("/")
 			f.tt.Frame()
 			f.tt.Key(0, ui.KeyUp)
 			f.tt.Key(0, ui.KeyEnter)
@@ -120,12 +124,12 @@ func TestCompletionMenu(t *testing.T) {
 				t.Fatal("Escape did not close")
 			}
 			f.tt.Type("a")
-			if f.tt.HasText("item-0") || f.text != "/a" {
-				t.Fatalf("menu came back while still typing the same word: text=%q", f.text)
+			if f.tt.HasText("item-0") || f.text.Peek() != "/a" {
+				t.Fatalf("menu came back while still typing the same word: text=%q", f.text.Peek())
 			}
-			f.text = "plain"
+			f.text.Set("plain")
 			f.tt.Frame()
-			f.text = "/"
+			f.text.Set("/")
 			f.tt.Frame()
 			if !f.tt.HasText("item-0") {
 				t.Fatal("menu did not reopen after Open went false")
@@ -179,13 +183,13 @@ func TestCompletionMenu(t *testing.T) {
 		}},
 		{"floats-above-without-moving-the-input", func(t *testing.T) {
 			f := newCompletionFixture("/", CompletionOpt{Items: completionItems(3)})
-			open := f.anchor
-			f.text = "plain"
+			open := f.anchor.Bounds()
+			f.text.Set("plain")
 			f.tt.Frame()
-			if closed := f.anchor; closed != open {
+			if closed := f.anchor.Bounds(); closed != open {
 				t.Fatalf("anchor moved %v => %v", open, closed)
 			}
-			f.text = "/"
+			f.text.Set("/")
 			f.tt.Frame()
 			first, _ := f.tt.Find("item-0")
 			if first.Y+first.H > open.Y {
@@ -195,10 +199,11 @@ func TestCompletionMenu(t *testing.T) {
 		{"eight-rows-then-scroll-keeps-highlight-visible", func(t *testing.T) {
 			f := newCompletionFixture("/", CompletionOpt{Items: completionItems(12)})
 			top, _ := f.tt.Find("item-0")
-			if seventh, _ := f.tt.Find("item-7"); seventh.H == 0 {
+			if seventh, ok := f.tt.Find("item-7"); !ok || seventh.H == 0 || seventh.Y+seventh.H > f.anchor.Bounds().Y {
 				t.Fatal("8th row not visible")
 			}
-			if ninth, _ := f.tt.Find("item-8"); ninth.H != 0 {
+			// Find 返回未裁剪的布局位置；第九行不得接收点击。
+			if ninth, ok := f.tt.Find("item-8"); !ok || ninth.Y != top.Y+8*top.H || f.tt.Click("item-8") == nil {
 				t.Fatalf("9th row visible without scrolling: %v", ninth)
 			}
 			for i := 0; i < 10; i++ {
@@ -206,10 +211,10 @@ func TestCompletionMenu(t *testing.T) {
 			}
 			f.tt.Frame()
 			row, ok := f.tt.Find("item-10")
-			if !ok || row.Y < top.Y-1 || row.Y+row.H > f.anchor.Y {
-				t.Fatalf("highlighted row %v outside the list [%v, %v)", row, top.Y, f.anchor.Y)
+			if !ok || row.Y < top.Y-1 || row.Y+row.H > f.anchor.Bounds().Y {
+				t.Fatalf("highlighted row %v outside the list [%v, %v)", row, top.Y, f.anchor.Bounds().Y)
 			}
-			// 面板最高 8 行，滚动后第一行不再显示（被裁掉的行没有区域）。
+			// 面板最高 8 行，滚动后第一行不再显示（被裁掉的行移到视口上方）。
 			if first, _ := f.tt.Find("item-0"); first.H != 0 && first.Y >= top.Y {
 				t.Fatalf("list did not scroll: item-0 %v => %v", top, first)
 			}
@@ -242,5 +247,43 @@ func TestCompletionMenu(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, test.run)
+	}
+}
+
+// TestCompletionConcentricRadius 验证补全面板描边和内距共同确定首末行的圆心。
+func TestCompletionConcentricRadius(t *testing.T) {
+	for _, tc := range []struct {
+		style string
+		touch bool
+		want  float32
+	}{{"workbench", false, 3}, {"floating", false, 7}, {"workbench", true, 15}} {
+		theme, _ := BuildTheme(tc.style, "one", false, ThemeOptions{Touch: tc.touch})
+		theme.Colors.Hover = s.Hex("#000000")
+		theme.Colors.Raised = s.Hex("#ffffff")
+		var anchor ui.Element
+		tt := ui.NewTester(func() {
+			ApplyTheme(theme)
+			ui.Column().Style(s.Height(s.Fill), s.Justify(s.End), s.Padding(20)).Children(func() {
+				var input *ui.TextAreaElement
+				anchor = ui.Column().Children(func() { input = TextAreaWith(ui.NewSignal("/"), InputOpt{Borderless: true}); input.Label("Message") })
+				CompletionMenu(anchor, input, func() CompletionOpt { return CompletionOpt{Open: true, Items: completionItems(2)} }, func(int) {})
+			})
+		}, 400, 280)
+		defer tt.Close()
+		tt.SetScale(4)
+		tt.Frame()
+		first, ok := tt.Find("item-0")
+		last, _ := tt.Find("item-1")
+		box := anchor.Bounds()
+		if !ok {
+			t.Fatal(tt.Texts())
+		}
+		d := first.X - box.X
+		bottom := box.Y - theme.Space(1)
+		top := bottom - (last.Y + last.H - first.Y) - 2*d
+		if bottom-last.Y-last.H != d || theme.Metrics.CompletionRadius != tc.want {
+			t.Fatalf("anchor=%v first=%v last=%v", box, first, last)
+		}
+		checkHighlightCorner(t, tt, theme, first, box.X+box.W, top)
 	}
 }

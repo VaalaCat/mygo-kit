@@ -1,3 +1,6 @@
 /gallery
 /out/
 *.test
+/.mygo/
+/go.work
+/go.work.sum

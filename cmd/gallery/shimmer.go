@@ -2,17 +2,18 @@ package main
 
 import (
 	kit "github.com/VaalaCat/mygo-kit"
-	"github.com/egoist/mygo/ui"
+	s "github.com/VaalaCat/mygo/style"
+	"github.com/VaalaCat/mygo/ui"
 )
 
 func init() {
-	register(page{name: "Shimmer", order: 45, view: func(c *ui.Context) {
-		theme := kit.GetTheme(c)
-		pageBody(c, func() {
-			ui.Column(c).Gap(theme.Space(2)).Children(func() {
-				kit.Shimmer(c.Key("a"), t(c, "Thinking…"))
-				kit.Shimmer(c.Key("b"), t(c, "Generating a title for this conversation"))
-				kit.Shimmer(c.Key("c"), "正在思考…")
+	register(page{name: "Shimmer", order: 45, view: func() {
+		theme := kit.GetTheme()
+		pageBody(func() {
+			ui.Column().Style(s.Gap(theme.Space(2))).Children(func() {
+				kit.Shimmer(t("Thinking…"))
+				kit.Shimmer(t("Generating a title for this conversation"))
+				kit.Shimmer("正在思考…")
 			})
 		})
 	}})

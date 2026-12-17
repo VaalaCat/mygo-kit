@@ -1,11 +1,12 @@
 package main
 
-import "github.com/egoist/mygo/ui"
+import "github.com/VaalaCat/mygo/ui"
 
 // t 返回当前界面语言下的示例文字：中文界面查 zhTexts，查不到时显示英文原文。
-// 画廊的示例文字都用英文原文作参数，例如 t(c, "Actions")。
-func t(c *ui.Context, english string) string {
+// 画廊的示例文字都用英文原文作参数，例如 t("Actions")。
+func t(english string) string {
 	// 1. 只有中文界面查表。
+	c := ui.Current()
 	if c.Locale() == "zh-Hans" {
 		if chinese, ok := zhTexts[english]; ok {
 			return chinese

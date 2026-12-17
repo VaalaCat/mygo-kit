@@ -1,9 +1,12 @@
 package kit
 
 import (
+	"fmt"
 	"testing"
+	"time"
 
-	"github.com/egoist/mygo/ui"
+	s "github.com/VaalaCat/mygo/style"
+	"github.com/VaalaCat/mygo/ui"
 )
 
 // TestSheet 验证抽屉由按钮打开，Escape 或点遮罩关闭，并贴靠指定一侧。
@@ -17,31 +20,34 @@ func TestSheet(t *testing.T) {
 	}{
 		{"left-escape", SheetLeft, func(tt *ui.Tester) { tt.Key(0, ui.KeyEscape) }, true},
 		{"right-escape", SheetRight, func(tt *ui.Tester) { tt.Key(0, ui.KeyEscape) }, false},
-		{"right-backdrop", SheetRight, func(tt *ui.Tester) { tt.ClickAt(20, 300) }, false},
+		{"right-backdrop", SheetRight, func(tt *ui.Tester) { tt.ClickAt(ui.Point{X: 20, Y: 300}) }, false},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			open := false
-			tt := ui.NewTester(func(c *ui.Context) {
-				ApplyTheme(c, OneLight())
-				if Button(c, "Open").Clicked() {
-					open = true
-				}
-				Sheet(c, &open, test.side, 300, func() { ui.Text(c, "Sheet body") })
+			open := ui.NewSignal(false)
+			tt := ui.NewTester(func() {
+				ApplyTheme(OneLight())
+
+				Button("Open").OnClick(func() {
+					open.Set(true)
+				})
+				Sheet(open, test.side, 300, func() { ui.Text("Sheet body") })
 			}, 800, 600)
 			if tt.HasText("Sheet body") {
 				t.Fatal("open before click")
 			}
 			tt.Click("Open")
+			tt.Advance(time.Second)
 			body, ok := tt.Find("Sheet body")
-			if !open || !ok {
+			if !open.Peek() || !ok {
 				t.Fatal("sheet did not open")
 			}
 			if test.left && body.X > 300 || !test.left && body.X < 800-300 {
 				t.Fatalf("sheet is on the wrong side: %v", body)
 			}
 			test.close(tt)
-			if open || tt.HasText("Sheet body") {
+			tt.Advance(time.Second)
+			if open.Peek() || tt.HasText("Sheet body") {
 				t.Fatal("sheet did not close")
 			}
 		})
@@ -51,17 +57,17 @@ func TestSheet(t *testing.T) {
 // TestSheetWithoutTitleBar 验证窗口没有 TitleBar 时抽屉和遮罩铺满整个窗口，顶部点击落在遮罩上。
 func TestSheetWithoutTitleBar(t *testing.T) {
 	// 1. 抽屉打开后点窗口最上方的一点，遮罩接住点击并关闭抽屉。
-	open := true
-	tt := ui.NewTester(func(c *ui.Context) {
-		ApplyTheme(c, OneLight())
-		Sheet(c, &open, SheetRight, 300, func() { ui.Text(c, "Sheet body") })
+	open := ui.NewSignal(true)
+	tt := ui.NewTester(func() {
+		ApplyTheme(OneLight())
+		Sheet(open, SheetRight, 300, func() { ui.Text("Sheet body") })
 	}, 800, 600)
 	tt.Frame()
 	if body, _ := tt.Find("Sheet body"); body.Y >= 36 {
 		t.Fatalf("sheet reserves a title bar band that does not exist: %v", body)
 	}
-	tt.ClickAt(100, 4)
-	if open {
+	tt.ClickAt(ui.Point{X: 100, Y: 4})
+	if open.Peek() {
 		t.Fatal("click on the top strip did not hit the scrim")
 	}
 }
@@ -69,47 +75,671 @@ func TestSheetWithoutTitleBar(t *testing.T) {
 // TestSheetBelowTitleBar 验证抽屉和遮罩从顶栏下缘开始：顶栏按钮仍能点击，点遮罩才关闭。
 func TestSheetBelowTitleBar(t *testing.T) {
 	// 1. 顶栏占窗口最上方一行，抽屉打开后分别点顶栏按钮和遮罩。
-	theme := OneLight()
+	ui.TakeTurn(t)
 	tests := []struct {
 		name        string
 		side        SheetSide
-		clickX      float32
-		clickY      float32
+		width       float32
+		touch       bool
 		wantBarHit  bool
 		wantStillOn bool
 	}{
-		{"left-click-title-bar", SheetLeft, 700, 10, true, true},
-		{"right-click-title-bar", SheetRight, 100, 10, true, true},
-		{"left-click-scrim", SheetLeft, 700, 300, false, false},
+		{"left-click-title-bar", SheetLeft, 800, false, true, true},
+		{"right-click-title-bar", SheetRight, 800, false, true, true},
+		{"tablet-left-title-bar", SheetLeft, 1194, true, true, true},
+		{"tablet-right-title-bar", SheetRight, 1194, true, true, true},
+		{"left-click-scrim", SheetLeft, 800, false, false, false},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			open, barHit := true, false
-			tt := ui.NewTester(func(c *ui.Context) {
-				ApplyTheme(c, theme)
-				ui.Column(c).Fill().Children(func() {
-					TitleBar(c, func() {
-						ui.Spacer(c)
-						if Button(c, "Bar action").Clicked() {
+			theme, _ := BuildTheme("workbench", "one", false, ThemeOptions{Touch: test.touch})
+			open, barHit := ui.NewSignal(true), false
+			tt := ui.NewTester(func() {
+				ApplyTheme(theme)
+				ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+					TitleBar(func() {
+						ui.Spacer()
+
+						Button("Bar action").OnClick(func() {
 							barHit = true
-						}
+						})
 					})
 				})
-				Sheet(c, &open, test.side, 300, func() { ui.Text(c, "Sheet body") })
-			}, 800, 600)
-			tt.Frame()
+				Sheet(open, test.side, 300, func() { ui.Text("Sheet body") })
+			}, test.width, 600)
+			defer tt.Close()
+			tt.Advance(time.Second)
 			body, _ := tt.Find("Sheet body")
 			if body.Y < theme.Metrics.HeaderHeight {
 				t.Fatalf("sheet starts inside the title bar: %v", body)
 			}
 			if test.wantBarHit {
 				bar, _ := tt.Find("Bar action")
-				tt.ClickAt(bar.X+bar.W/2, bar.Y+bar.H/2)
+				if test.touch {
+					tt.FingerDown(bar.Center())
+					tt.FingerUp(bar.Center())
+				} else {
+					tt.ClickAt(bar.Center())
+				}
 			} else {
-				tt.ClickAt(test.clickX, test.clickY)
+				tt.ClickAt(ui.Point{X: 700, Y: 300})
 			}
-			if barHit != test.wantBarHit || open != test.wantStillOn {
+			if barHit != test.wantBarHit || open.Peek() != test.wantStillOn {
 				t.Fatalf("barHit=%v open=%v", barHit, open)
+			}
+		})
+	}
+}
+
+// TestBottomSheet 验证原生抓手、实际内容高度、窗口上限与安全区。
+func TestBottomSheet(t *testing.T) {
+	open := ui.NewSignal(false)
+	extra := ui.NewSignal(float32(0))
+	var body ui.Element
+	tt := ui.NewTester(func() {
+		theme, _ := BuildTheme("workbench", "one", false, ThemeOptions{Touch: true})
+		ApplyTheme(theme)
+		BottomSheet(open, "Tabs", func() {
+			SheetItem(ListRowOpt{Title: "First"})
+			SheetSeparator()
+			body = ui.Box().Style(s.Height(extra), s.NoShrink(true))
+			SheetItem(ListRowOpt{Title: "Last"})
+		})
+	}, 390, 844)
+	defer tt.Close()
+	tt.SetInsets(0, 0, 34, 0)
+	open.Set(true)
+	for _, h := range []float32{0, 72, 900, 0} {
+		extra.Set(h)
+		tt.Frame()
+		tt.Frame()
+		tt.Advance(time.Second)
+		tt.Frame()
+		panel, ok := tt.Find("Tabs")
+		last, _ := tt.Find("Last")
+		if !ok || panel.H > 634 || panel.H < 150 || body.Bounds().H != h || h < 900 && abs(int(last.Y+last.H-794)) > 1 || h == 900 && panel.H < 632 {
+			t.Fatalf("extra=%v panel=%v last=%v body=%v", h, panel, last, body.Bounds())
+		}
+		img := tt.Image()
+		if img.RGBAAt(195, int(panel.Y)+10) == img.RGBAAt(100, int(panel.Y)+10) {
+			t.Fatal("missing native grabber")
+		}
+	}
+}
+
+// TestSheetHighlightInsets 验证真实面板的高亮边界和内容列，避免只测点击区域。
+func TestSheetHighlightInsets(t *testing.T) {
+	for _, kind := range []string{"single", "menu", "icon", "select"} {
+		t.Run(kind, func(t *testing.T) {
+			const first = "█第一项"
+			const second = "█第二项"
+			const title = "█选项"
+			var lead ui.Element
+			tt := ui.NewTester(func() {
+				theme, _ := BuildTheme("workbench", "one", false, ThemeOptions{Touch: true})
+				ApplyTheme(theme)
+				switch kind {
+				case "select":
+					Select(ui.NewSignal("a"), SelectOpt{Label: title, Options: []SelectOption{{Label: first, Value: "a"}, {Label: second, Value: "b"}}})
+				case "menu":
+					open := ui.NewSignal(false)
+					Button(title).OnClick(func() { open.Set(true) })
+					MenuSheet(open, title, []MenuItem{{Title: first, Shortcut: "F2"}, {Title: second}})
+				default:
+					open := ui.NewSignal(false)
+					Button(title).OnClick(func() { open.Set(true) })
+					BottomSheet(open, title, func() {
+						row := ListRowOpt{Title: first, Selected: true}
+						if kind == "icon" {
+							row.Leading = func() { lead = ui.Icon(IconServer).Style(s.Width(18), s.Height(18)) }
+						}
+						SheetItem(row)
+						SheetSeparator()
+						SheetItem(ListRowOpt{Title: second})
+					})
+				}
+			}, 390, 844)
+			defer tt.Close()
+			tt.Click(title)
+			tt.Advance(time.Second)
+			tt.Frame()
+			unselected, _ := tt.Find(second)
+			if kind == "menu" {
+				tt.Hover(first)
+				tt.Frame()
+			}
+			y := int(unselected.Center().Y) - 44
+			if kind == "icon" || kind == "single" {
+				y -= 17
+			}
+			tt.Press(ui.Point{X: 190, Y: float32(y)}, 0)
+			im := tt.Image()
+			bg := im.RGBAAt(2, y)
+			left, right := 0, 390
+			for left < 390 && im.RGBAAt(left, y) == bg {
+				left++
+			}
+			for right > 0 && im.RGBAAt(right-1, y) == bg {
+				right--
+			}
+			ink := func(y int) int {
+				for x := 0; x < 390; x++ {
+					if im.RGBAAt(x, y).R < 140 {
+						return x
+					}
+				}
+				return -1
+			}
+			start := ink(y)
+			if lead.Valid() {
+				start = int(lead.Bounds().X)
+			}
+			other := ink(int(unselected.Center().Y))
+			end := 0
+			if kind == "menu" {
+				shortcut, _ := tt.Find("F2")
+				end = int(shortcut.X + shortcut.W)
+			} else {
+				// 取标题实绘列，避免把同名触发器或面板的无障碍标签当成文字。
+				if x := ink(y - 44); x != other {
+					t.Errorf("title=%d row=%d", x, other)
+				}
+			}
+			if kind != "menu" {
+				// 对勾左右路径端点关于图标中心对称，以整幅墨迹的中点还原图标视框右缘。
+				lo, hi := 390, 0
+				for j := y - 18; j <= y+18; j++ {
+					for x := 300; x < 390; x++ {
+						if im.RGBAAt(x, j).R < 180 {
+							lo = min(x, lo)
+							hi = max(hi, x+1)
+						}
+					}
+				}
+				end = (lo+hi)/2 + 10
+			}
+			if left != 16 || right != 374 || start-left < 12 || right-end != start-left || other != 28 {
+				t.Errorf("highlight=%d..%d content=%d..%d other=%d y=%d", left, right, start, end, other, y)
+			}
+		})
+	}
+}
+
+// TestDrawerMotion 验证左右抽屉进出场和遮罩同步，拖回过半关闭，否则回弹。
+func TestDrawerMotion(t *testing.T) {
+	for _, side := range []SheetSide{SheetLeft, SheetRight} {
+		for _, distance := range []float32{80, 180} {
+			open := ui.NewSignal(false)
+			var panel ui.Element
+			tt := ui.NewTester(func() {
+				theme, _ := BuildTheme("workbench", "one", false, ThemeOptions{Touch: true})
+				ApplyTheme(theme)
+				Sheet(open, side, 280, func() { panel = ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill)).Label("Panel") })
+			}, 390, 700)
+			open.Set(true)
+			tt.Frame()
+			tt.Advance(70 * time.Millisecond)
+			tt.Frame()
+			x := panel.Bounds().X
+			off := func() float32 {
+				if side == SheetRight {
+					return panel.Bounds().X - 110
+				}
+				return -panel.Bounds().X
+			}
+			shade := tt.Image().RGBAAt(350, 350).R
+			if side == SheetRight {
+				shade = tt.Image().RGBAAt(20, 350).R
+			}
+			if off() <= 0 || off() >= 280 || shade >= 248 || shade <= 148 {
+				t.Fatalf("enter x=%g shade=%d", x, shade)
+			}
+			tt.Advance(time.Second)
+			tt.Frame()
+			start, sign := float32(245), float32(-1)
+			if side == SheetRight {
+				start, sign = 145, 1
+			}
+			pt := func(dx float32) ui.Point { return ui.Point{X: start + sign*dx, Y: 220} }
+			tt.FingerDown(pt(0))
+			tt.FingerMove(pt(15))
+			tt.Advance(300 * time.Millisecond)
+			tt.FingerMove(pt(distance))
+			if off() < distance-16 {
+				t.Fatalf("drag offset=%g", off())
+			}
+			tt.Advance(250 * time.Millisecond)
+			tt.FingerUp(pt(distance))
+			if open.Peek() != (distance < 140) {
+				t.Fatalf("open=%v distance=%g", open.Peek(), distance)
+			}
+			tt.Advance(time.Second)
+			tt.Frame()
+			if open.Peek() {
+				if off() != 0 {
+					t.Fatal(off())
+				}
+				open.Set(false)
+				tt.Frame()
+				tt.Advance(65 * time.Millisecond)
+				tt.Frame()
+				if !panel.Valid() || off() <= 0 || off() >= 280 {
+					t.Fatal("missing exit")
+				}
+				tt.Advance(time.Second)
+				tt.Frame()
+			}
+			if panel.Valid() {
+				t.Fatal("not unmounted")
+			}
+			tt.Close()
+		}
+	}
+}
+
+// TestSheetControls 验证触控面板打开时不唤起键盘，选中项带勾，正文撑满。
+func TestSheetControls(t *testing.T) {
+	for _, id := range []string{"workbench", "floating"} {
+		theme, _ := BuildTheme(id, "one", false, ThemeOptions{Touch: true})
+		open := ui.NewSignal(false)
+		tt := ui.NewTester(func() {
+			ApplyTheme(theme)
+			BottomSheet(open, "Options", func() {
+				TextInput(ui.NewSignal("")).Label("Search")
+				SheetItem(ListRowOpt{Title: "Current", Selected: true})
+			})
+		}, 390, 844)
+		open.Set(true)
+		tt.Frame()
+		tt.Advance(time.Second)
+		r, _ := tt.Find("Search")
+		if r.W != 358 || tt.Focused("Search") {
+			t.Errorf("%s input=%v focus=%v", id, r, tt.Focused("Search"))
+		}
+		row, _ := tt.Find("Current")
+		im := tt.Image()
+		ink := false
+		for x := 342; x < 362; x++ {
+			for y := int(row.Y); y < int(row.Y+row.H); y++ {
+				c := im.RGBAAt(x, y)
+				if int(c.B)-int(c.R) > 60 {
+					ink = true
+				}
+			}
+		}
+		if !ink {
+			t.Error("missing check")
+		}
+		tt.Click("Search")
+		if !tt.Focused("Search") || pixelNear(tt, r.Center().X, r.Y, theme.Colors.BorderFocused, 1) {
+			t.Error("unexpected focus border")
+		}
+		tt.Close()
+	}
+}
+
+// TestSheetSectionAlignment 检查纯文字分组与混合图标分组的文字列。
+func TestSheetSectionAlignment(t *testing.T) {
+	for _, icons := range []bool{false, true} {
+		open := ui.NewSignal(false)
+		var section ui.Element
+		tt := ui.NewTester(func() {
+			theme, _ := BuildTheme("workbench", "one", false, ThemeOptions{Touch: true})
+			ApplyTheme(theme)
+			BottomSheet(open, "Options", func() {
+				section = SheetSection("█Group")
+				opt := ListRowOpt{Title: "█First"}
+				if icons {
+					opt.Icon = IconServer
+				}
+				SheetItem(opt)
+				SheetItem(ListRowOpt{Title: "█Second", ReserveIconSlot: icons})
+			})
+		}, 390, 844)
+		open.Set(true)
+		tt.Frame()
+		tt.Advance(time.Second)
+		tt.Frame()
+		im := tt.Image()
+		first, _ := tt.Find("█First")
+		second, _ := tt.Find("█Second")
+		ink := func(y, start int) int {
+			for x := start; x < 150; x++ {
+				if im.RGBAAt(x, y).R < 150 {
+					return x
+				}
+			}
+			return -1
+		}
+		heading := ink(int(section.Bounds().Y+25), 0)
+		start := 0
+		want := 28
+		if icons {
+			start = 50
+			want = 54
+		}
+		a, b := ink(int(first.Center().Y), start), ink(int(second.Center().Y), start)
+		if heading != 28 || a != want || b != a || first.W != 358 {
+			t.Errorf("icons=%v heading=%v first=%v second=%v width=%v", icons, heading, a, b, first.W)
+		}
+		tt.Close()
+	}
+}
+
+// TestBottomSheetFrames 检查首次打开和再次打开的每一帧，关闭后再卸载。
+func TestBottomSheetFrames(t *testing.T) {
+	open := ui.NewSignal(false)
+	var body ui.Element
+	tt := ui.NewTester(func() {
+		theme, _ := BuildTheme("workbench", "one", false, ThemeOptions{Touch: true})
+		ApplyTheme(theme)
+		BottomSheet(open, "Panel", func() { body = ui.Box().Style(s.Height(320), s.NoShrink(true)) })
+	}, 390, 844)
+	defer tt.Close()
+	tt.SetInsets(40, 0, 34, 0)
+	for _, show := range []bool{true, false, true, false} {
+		open.Set(show)
+		var ys []int
+		for range 45 {
+			tt.Frame()
+			r, ok := tt.Find("Panel")
+			if !ok {
+				ys = append(ys, 844)
+			} else {
+				ys = append(ys, int(r.Y))
+			}
+		}
+		moves := 0
+		for i := 1; i < len(ys); i++ {
+			delta := ys[i] - ys[i-1]
+			if show {
+				delta = -delta
+			}
+			if delta < 0 || delta > 50 {
+				t.Fatalf("show=%v discontinuous at %d: %v", show, i, ys)
+			}
+			if delta > 0 {
+				moves++
+			}
+		}
+		if moves < 10 || show && (ys[0] < 840 || ys[len(ys)-1] != 415) || !show && ys[len(ys)-1] != 844 {
+			t.Fatalf("show=%v frames=%v", show, ys)
+		}
+		if show != body.Valid() {
+			t.Fatal("mount", show)
+		}
+	}
+}
+
+// TestSheetTabAlignment 验证单行标题不因行尾关闭按钮或勾选标记落到下一行。
+func TestSheetTabAlignment(t *testing.T) {
+	for _, selected := range []bool{true, false} {
+		open := ui.NewSignal(false)
+		tt := ui.NewTester(func() {
+			theme, _ := BuildTheme("workbench", "one", false, ThemeOptions{Touch: true})
+			ApplyTheme(theme)
+			BottomSheet(open, "Tabs", func() {
+				SheetItem(ListRowOpt{Title: "AGENTS.md", Icon: IconBranch, Selected: selected, Trailing: func() { IconButton(IconX, "Close") }})
+			})
+		}, 390, 844)
+		defer tt.Close()
+		open.Set(true)
+		tt.Advance(time.Second)
+		tt.Frame()
+		row, _ := tt.Find("AGENTS.md")
+		close, _ := tt.Find("Close")
+		img := tt.Image()
+		minY, maxY := 844, 0
+		for y := int(row.Y) - 5; y < int(row.Y+row.H)+20 && y < 844; y++ {
+			for x := 54; x < 170; x++ {
+				if img.RGBAAt(x, y).R < 130 {
+					minY = min(y, minY)
+					maxY = max(y, maxY)
+				}
+			}
+		}
+		if abs((minY+maxY)/2-int(close.Center().Y)) > 3 || row.Center().Y != close.Center().Y {
+			t.Errorf("selected=%v row=%v close=%v ink=%d..%d", selected, row, close, minY, maxY)
+		}
+	}
+}
+
+// TestSheetActionColumn 验证勾选标记与关闭按钮共用同一操作列。
+func TestSheetActionColumn(t *testing.T) {
+	for _, width := range []float32{390, 600} {
+		open := ui.NewSignal(false)
+		tt := ui.NewTester(func() {
+			theme, _ := BuildTheme("workbench", "one", false, ThemeOptions{Touch: true})
+			ApplyTheme(theme)
+			BottomSheet(open, "Options", func() {
+				SheetItem(ListRowOpt{Title: "Chosen", Selected: true})
+				SheetItem(ListRowOpt{Title: "Other", Buttons: []IconAction{{Icon: IconX, Label: "Close", OnClick: func() {}}}})
+			})
+		}, width, 844)
+		open.Set(true)
+		tt.Frame()
+		tt.Advance(time.Second)
+		tt.Frame()
+		chosen, _ := tt.Find("Chosen")
+		close, ok := tt.Find("Close")
+		lo, hi := int(width), 0
+		im := tt.Image()
+		for x := int(width) - 80; x < int(width)-20; x++ {
+			for y := int(chosen.Center().Y) - 12; y < int(chosen.Center().Y)+12; y++ {
+				if im.RGBAAt(x, y).R < 180 {
+					lo = min(lo, x)
+					hi = max(hi, x+1)
+				}
+			}
+		}
+		center := float32(lo+hi) / 2
+		diff := center - close.Center().X
+		if !ok || diff < -.5 || diff > .5 || close.W != 44 || close.H != 44 || close.Center().X != width-38 || chosen.X+chosen.W != close.X+close.W {
+			t.Errorf("check=%g close=%v chosen=%v", center, close, chosen)
+		}
+		tt.Close()
+	}
+}
+
+// TestSheetSearch 验证搜索框与分段、选中行的底色齐边，标题内缩，清除不收键盘。
+func TestSheetSearch(t *testing.T) {
+	for _, dark := range []bool{false, true} {
+		theme, _ := BuildTheme("workbench", "one", dark, ThemeOptions{Touch: true})
+		query := ui.NewSignal("")
+		open := ui.NewSignal(false)
+		var section ui.Element
+		tt := ui.NewTester(func() {
+			ApplyTheme(theme)
+			BottomSheet(open, "Models", func() {
+				SheetSearch(query, SearchFieldOpt{Placeholder: "Filter"})
+				section = SheetSection("█Models")
+				FormRow(FormRowOpt{Title: "Level", Kind: FormKindSegmented, Value: ui.NewSignal("a"), Select: SelectOpt{Options: []SelectOption{{Value: "a", Label: "Low"}, {Value: "b", Label: "High"}}}})
+				SheetItem(ListRowOpt{Title: "Chosen", Selected: true})
+			})
+		}, 390, 844)
+		defer tt.Close()
+		open.Set(true)
+		tt.Frame()
+		tt.Advance(time.Second)
+		tt.Frame()
+		r, ok := tt.Find("Filter")
+		if !ok || r.X != 16 || r.X+r.W != 374 || r.H != 44 || tt.Focused("Filter") {
+			t.Fatal(r)
+		}
+		left, _ := tt.Find("Low")
+		right, _ := tt.Find("High")
+		for dy := 0; dy < 44; dy++ {
+			if pixelNear(tt, left.X+24, left.Y+float32(dy)+.5, theme.Colors.Inset, 1) != (dy < 4 || dy >= 40) {
+				t.Errorf("sheet slider dark=%v y=%v dy=%d", dark, left.Y, dy)
+			}
+		}
+		chosen, _ := tt.Find("Chosen")
+		if left.X != r.X || right.X+right.W != r.X+r.W || chosen.X != r.X || chosen.W != r.W || left.H != 44 || right.H != 44 || chosen.H != 44 {
+			t.Fatal(r, left, right, chosen)
+		}
+		if !pixelNear(tt, 100, chosen.Center().Y, theme.Colors.Raised, 1) {
+			t.Fatal("idle selection fill")
+		}
+		tt.Press(chosen.Center(), 0)
+		for _, box := range []ui.Rect{r, left, chosen} {
+			if box != chosen && theme.Colors.Inset == theme.Colors.Raised {
+				continue
+			}
+			for _, x := range []float32{15, 16, 373, 374} {
+				if pixelNear(tt, x, box.Center().Y, theme.Colors.Raised, 1) != (x == 15 || x == 374) {
+					t.Fatalf("box=%v x=%g", box, x)
+				}
+			}
+		}
+		tt.Release(chosen.Center())
+		y := section.Bounds().Y + 25
+		if pixelNear(tt, 28, y, theme.Colors.Raised, 2) || !pixelNear(tt, 27, y, theme.Colors.Raised, 2) || !pixelNear(tt, 19, r.Center().Y, theme.Colors.Inset, 1) {
+			t.Fatal("section or field inset")
+		}
+		tt.FingerDown(r.Center())
+		tt.FingerUp(r.Center())
+		tt.Type("foo")
+		clear, ok := tt.Find("Clear search")
+		if !ok || clear.H != 44 || clear.W != 44 {
+			t.Fatal(clear)
+		}
+		tt.FingerDown(clear.Center())
+		tt.FingerUp(clear.Center())
+		if query.Peek() != "" || !tt.Focused("Filter") {
+			t.Fatal(query.Peek())
+		}
+	}
+}
+
+// TestSheetSearchSpacing 验证搜索框和首个选项之间留出独立间距。
+func TestSheetSearchSpacing(t *testing.T) {
+	for _, dark := range []bool{true, false} {
+		open := ui.NewSignal(false)
+		tt := ui.NewTester(func() {
+			theme, _ := BuildTheme("workbench", "one", dark, ThemeOptions{Touch: true})
+			ApplyTheme(theme)
+			BottomSheet(open, "Models", func() {
+				SheetSearch(ui.NewSignal(""), SearchFieldOpt{Placeholder: "Filter"})
+				SheetItem(ListRowOpt{Title: "Auto", Selected: true})
+			})
+		}, 390, 844)
+		defer tt.Close()
+		open.Set(true)
+		tt.Frame()
+		tt.Advance(time.Second)
+		r, _ := tt.Find("Filter")
+		item, _ := tt.Find("Auto")
+		if item.Y-r.Y-r.H < 8 {
+			t.Fatal(r, item)
+		}
+	}
+}
+
+// TestBottomSheetRemoveRow 逐帧检查删行后留在原位的操作和补位的列表行。
+func TestBottomSheetRemoveRow(t *testing.T) {
+	ui.TakeTurn(t)
+	for _, tc := range []struct {
+		name          string
+		count, remove int
+	}{
+		{"first", 3, 0}, {"middle", 3, 1}, {"last", 3, 2}, {"scrolling", 18, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// 1. 短列表跟踪末尾操作，长列表从首行滚动再回到顶部。
+			theme, _ := BuildTheme("workbench", "one", false, ThemeOptions{Touch: true})
+			removed := ui.NewSignal(-1)
+			tt := ui.NewTester(func() {
+				ApplyTheme(theme)
+				BottomSheet(ui.NewSignal(true), "Tabs", func() {
+					ui.Dynamic(func() {
+						for i := range tc.count {
+							if i != removed.Get() {
+								SheetItem(ListRowOpt{Title: fmt.Sprintf("Tab %d", i)})
+							}
+						}
+					})
+					SheetItem(ListRowOpt{Title: "Add"})
+				})
+			}, 390, 844)
+			defer tt.Close()
+			tt.SetInsets(40, 0, 34, 0)
+			tt.Advance(time.Second)
+			watch := "Add"
+			want, _ := tt.Find(watch)
+			if tc.count == 18 {
+				watch = "Tab 1"
+				want, _ = tt.Find("Tab 0")
+				panel, _ := tt.Find("Tabs")
+				if panel.H != 844*.75 || want.Y < panel.Y || want.Y+want.H > 844 {
+					t.Fatalf("panel=%v first=%v", panel, want)
+				}
+				tt.Scroll(want.Center(), 0, 150)
+				if first, _ := tt.Find("Tab 0"); first.Y >= want.Y {
+					t.Fatal("列表没有滚动", first)
+				}
+				tt.Scroll(want.Center(), 0, -150)
+				tt.Advance(time.Second)
+			}
+			// 2. 删除当帧起，短列表的末尾操作与长列表补位后的首行都不再移动。
+			removed.Set(tc.remove)
+			for frame := range 4 {
+				tt.Frame()
+				got, ok := tt.Find(watch)
+				if !ok || got.Y < want.Y-1 || got.Y > want.Y+1 || tt.HasExactText(fmt.Sprintf("Tab %d", tc.remove)) {
+					t.Fatalf("frame=%d %s=%v want Y=%g", frame, watch, got, want.Y)
+				}
+			}
+		})
+	}
+}
+
+// TestSheetTouchFocus 验证触控抽屉独占键盘导航，首个输入框等待点按。
+func TestSheetTouchFocus(t *testing.T) {
+	ui.TakeTurn(t)
+	for _, side := range []SheetSide{SheetLeft, SheetRight} {
+		t.Run(fmt.Sprint(side), func(t *testing.T) {
+			// 1. 在编辑中的页面上打开左、右抽屉。
+			theme, _ := BuildTheme("workbench", "one", false, ThemeOptions{Touch: true})
+			open := ui.NewSignal(false)
+			tt := ui.NewTester(func() {
+				ApplyTheme(theme)
+				TextInput(ui.NewSignal("")).Label("Page")
+				Sheet(open, side, 280, func() { TextInput(ui.NewSignal("")).Label("Filter") })
+			}, 390, 844)
+			defer tt.Close()
+			page, _ := tt.Find("Page")
+			tt.FingerDown(page.Center())
+			tt.FingerUp(page.Center())
+			if !tt.Focused("Page") {
+				t.Fatal("输入框未进入编辑")
+			}
+			open.Set(true)
+			tt.Advance(time.Second)
+			if _, visible := tt.AccessNamed("Page"); visible {
+				t.Fatal("抽屉未隔离背景页面")
+			}
+			if active, _ := tt.TextInputActive(); active {
+				t.Fatal("打开抽屉后仍在编辑")
+			}
+			// 2. 点遮罩关闭后不重新激活原输入框。
+			scrim := ui.Point{X: 375, Y: 400}
+			if side == SheetRight {
+				scrim.X = 15
+			}
+			tt.FingerDown(scrim)
+			tt.FingerUp(scrim)
+			tt.Advance(time.Second)
+			if active, _ := tt.TextInputActive(); open.Peek() || active {
+				t.Fatal("关闭抽屉后重新激活了背景输入框")
+			}
+			// 3. 再次打开时，Tab 只在抽屉内移动。
+			open.Set(true)
+			tt.Advance(time.Second)
+			for range 2 {
+				tt.Key(0, ui.KeyTab)
+				if !tt.Focused("Filter") {
+					t.Fatal("焦点离开抽屉")
+				}
 			}
 		})
 	}

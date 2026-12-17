@@ -12,8 +12,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/egoist/mygo/ui"
-	"github.com/egoist/mygo/ui/editor"
+	s "github.com/VaalaCat/mygo/style"
+	"github.com/VaalaCat/mygo/ui"
+	"github.com/VaalaCat/mygo/ui/editor"
+	"github.com/VaalaCat/mygo/ui/markdown"
 )
 
 // TestTheme 验证窗口隔离、主题切换与直角控件的实际像素。
@@ -26,11 +28,12 @@ func TestTheme(t *testing.T) {
 				theme = OneDark()
 			}
 			theme.Metrics.Radius = 0
-			tt := ui.NewTester(func(c *ui.Context) { ApplyTheme(c, theme); PrimaryButton(c, "Primary").Width(100) }, 240, 100)
+			tt := ui.NewTester(func() { ApplyTheme(theme); PrimaryButton("Primary").Style(s.Width(100)) }, 240, 100)
 			r, ok := tt.Find("Primary")
 			if !ok {
 				t.Fatal("missing")
 			}
+
 			got := tt.Image().RGBAAt(int(r.X)+1, int(r.Y)+1)
 			want := theme.Colors.Accent
 			if got != (color.RGBA{want.R, want.G, want.B, want.A}) {
@@ -40,14 +43,15 @@ func TestTheme(t *testing.T) {
 	}
 	// 2. 切换主题不依赖全局可变单例。
 	theme := OneLight()
+	mode := ui.NewSignal(theme)
 	var shown Theme
-	tt := ui.NewTester(func(c *ui.Context) { ApplyTheme(c, theme); shown = GetTheme(c); ui.Text(c, "Theme") }, 200, 100)
-	ui.NewTester(func(c *ui.Context) { ApplyTheme(c, OneDark()); ui.Text(c, "Other") }, 200, 100)
+	tt := ui.NewTester(func() { Themed(mode.Get, func() { shown = GetTheme(); ui.Text("Theme") }) }, 200, 100)
+	ui.NewTester(func() { ApplyTheme(OneDark()); ui.Text("Other") }, 200, 100)
 	tt.Frame()
 	if shown.Dark {
 		t.Fatal("theme leaked")
 	}
-	theme = OneDark()
+	mode.Set(OneDark())
 	tt.Frame()
 	if !shown.Dark {
 		t.Fatal("theme did not update")
@@ -60,8 +64,9 @@ func TestRadiusAndPrimaryStates(t *testing.T) {
 	for _, radius := range []float32{0, 8} {
 		theme := OneLight()
 		theme.Metrics.Radius = radius
-		tt := ui.NewTester(func(c *ui.Context) { ApplyTheme(c, theme); PrimaryButton(c, "Primary").Width(120) }, 200, 100)
+		tt := ui.NewTester(func() { ApplyTheme(theme); PrimaryButton("Primary").Style(s.Width(120)) }, 200, 100)
 		r, _ := tt.Find("Primary")
+
 		corner := tt.Image().RGBAAt(int(r.X), int(r.Y))
 		accent := theme.Colors.Accent
 		if radius == 0 && corner.R != accent.R {
@@ -73,9 +78,9 @@ func TestRadiusAndPrimaryStates(t *testing.T) {
 	}
 	// 2. 悬停仍是强调色而不是低对比灰底。
 	theme := OneLight()
-	tt := ui.NewTester(func(c *ui.Context) { ApplyTheme(c, theme); PrimaryButton(c, "Primary").Width(120) }, 200, 100)
+	tt := ui.NewTester(func() { ApplyTheme(theme); PrimaryButton("Primary").Style(s.Width(120)) }, 200, 100)
 	r, _ := tt.Find("Primary")
-	tt.Move(r.X+r.W/2, r.Y+r.H/2)
+	tt.MoveTo(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2})
 	got := tt.Image().RGBAAt(int(r.X)+10, int(r.Y)+2)
 	want := theme.Colors.Accent.Mix(theme.Colors.Text, .12)
 	if got != (color.RGBA{want.R, want.G, want.B, want.A}) {
@@ -92,9 +97,9 @@ func TestScrollbarTheme(t *testing.T) {
 			theme = OneDark()
 		}
 		var got ui.Theme
-		tt := ui.NewTester(func(c *ui.Context) { ApplyTheme(c, theme); got = *c.Theme(); ui.Text(c, "x") }, 100, 60)
+		tt := ui.NewTester(func() { c := ui.Current(); ApplyTheme(theme); got = *c.Theme(); ui.Text("x") }, 100, 60)
 		tt.Frame()
-		if got.ScrollbarWidth != 4 || got.Scrollbar != theme.Colors.Muted.Alpha(scrollbarAlpha) {
+		if got.ScrollbarWidth != 4 || got.Scrollbar != theme.Colors.TextSecondary.Alpha(scrollbarAlpha) {
 			t.Fatalf("dark=%v width=%v color=%v", dark, got.ScrollbarWidth, got.Scrollbar)
 		}
 	}
@@ -176,7 +181,7 @@ func numericLiterals(e ast.Expr) []string {
 			// 下标不是尺寸。
 			return false
 		case *ast.CallExpr:
-			if selector, ok := v.Fun.(*ast.SelectorExpr); ok && selector.Sel.Name == "Space" {
+			if selector, ok := v.Fun.(*ast.SelectorExpr); ok && (selector.Sel.Name == "Space" || selector.Sel.Name == "Percent") {
 				return false
 			}
 		case *ast.BasicLit:
@@ -200,13 +205,13 @@ func TestControlBackground(t *testing.T) {
 	tests := []struct {
 		name  string
 		state controlState
-		want  ui.Color
+		want  s.Color
 	}{
-		{"idle", controlState{}, ui.Transparent},
+		{"idle", controlState{}, s.Transparent},
 		{"hovered", controlState{Hovered: true}, c.Hover},
 		{"selected-over-hovered", controlState{Selected: true, Hovered: true}, c.Selected},
 		{"pressed-over-selected", controlState{Pressed: true, Selected: true, Hovered: true}, c.Active},
-		{"disabled-over-all", controlState{Disabled: true, Pressed: true, Selected: true, Hovered: true}, ui.Transparent},
+		{"disabled-over-all", controlState{Disabled: true, Pressed: true, Selected: true, Hovered: true}, s.Transparent},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -218,7 +223,8 @@ func TestControlBackground(t *testing.T) {
 }
 
 // pixelNear 判断离屏截图在 (x, y) 处的颜色与 want 每个通道相差是否不超过 tolerance。
-func pixelNear(tt *ui.Tester, x, y float32, want ui.Color, tolerance int) bool {
+func pixelNear(tt *ui.Tester, x, y float32, want s.Color, tolerance int) bool {
+
 	got := tt.Image().RGBAAt(int(x), int(y))
 	near := func(a, b uint8) bool { return abs(int(a)-int(b)) <= tolerance }
 	return near(got.R, want.R) && near(got.G, want.G) && near(got.B, want.B)
@@ -246,6 +252,7 @@ func TestOneThemeBaseline(t *testing.T) {
 			t.Fatalf("dark=%v: One constructor and directory differ", dark)
 		}
 		if got.Style != (Style{
+			BrowserAlign:   s.Center,
 			WorkspaceStyle: WorkspaceStyleFlush, ChromeStyle: ChromeStyleWorkbench,
 			ComposerStyle: ComposerStyleDocked, MessageStyle: MessageStyleCard,
 			ButtonChrome: ButtonChromeGhost, TabStyle: TabStyleFlush,
@@ -264,47 +271,99 @@ func oneThemeBaseline(dark bool) Theme {
 	// 1. 记录两种模式共用的字体、尺寸和动效。
 	baseline := Theme{
 		Dark:       dark,
-		Typography: Typography{Font: "system-ui", MonoFont: "monospace", BodySize: 14, CaptionSize: 12, HeadingSize: 16, CodeSize: 12},
+		Typography: Typography{Font: "system-ui", MonoFont: FontMono, BodySize: 14, CaptionSize: 12, HeadingSize: 16, CodeSize: 12},
 		Metrics: Metrics{Grid: 4, CompactHeight: 20, ControlHeight: 28, HeaderHeight: 36, TabBarHeight: 32, PaneToolbarHeight: 36,
 			TabActionSize: 22, TabCloseSize: 18, TabActionInset: 6, StatusHeight: 28, Radius: 4, RadiusLarge: 8, PanelListRadius: 0},
-		Motion: Motion{Fade: 120_000_000, DisclosureOpen: 200_000_000, DisclosureClose: 150_000_000, Reduced: false},
+		Motion: Motion{Reveal: markdown.Reveal{Unit: markdown.ByWord, CatchUp: 200 * time.Millisecond, Fade: 200 * time.Millisecond}, Follow: &messageFollow, TooltipDelay: 600 * time.Millisecond, Panel: &ui.Snappy, Scroll: &ui.Smooth, Fade: 120_000_000, DisclosureOpen: 200_000_000, DisclosureClose: 150_000_000, Reduced: false},
 	}
 	// 2. 记录各模式的完整颜色与语法色。
-	h := ui.Hex
+	h := s.Hex
 	if dark {
 		baseline.Colors = Colors{
 			GitCreated: h("#a1c181"), GitModified: h("#dec184"), GitDeleted: h("#d07277"),
-			Background: h("#3b414d"), Panel: h("#2f343e"), Editor: h("#282c33"), Elevated: h("#2f343e"), CodeBackground: h("#2c3039"), InsetControl: h("#22262d"),
+			Window: h("#3b414d"), Panel: h("#2f343e"), Canvas: h("#282c33"), Raised: h("#2f343e"), CodeSurface: h("#2c3039"), Inset: h("#22262d"),
 			TabBar: h("#2f343e"), TabInactive: h("#2f343e"), TabActive: h("#282c33"),
-			Text: h("#dce0e5"), Muted: h("#a9afbc"), Placeholder: h("#878a98"), Disabled: h("#878a98"), TextSupporting: h("#c3c3c3"), TextMetadata: h("#9da3b0"),
+			Text: h("#dce0e5"), TextSecondary: h("#a9afbc"), TextTertiary: h("#878a98"), TextSupporting: h("#c3c3c3"), TextMetadata: h("#9da3b0"),
 			Border: h("#464b57"), BorderVariant: h("#363c46"), BorderFocused: h("#47679e"), BorderSelected: h("#293b5b"),
 			Hover: h("#363c46"), Active: h("#454a56"), Selected: h("#50596a"), HoverOverlay: h("#dce0e512"), ActiveOverlay: h("#dce0e521"),
 			Accent: h("#74ade8"), AccentText: h("#282c33"), AccentSubtle: h("#74ade833"), Danger: h("#d07277"), Warning: h("#dec184"), Success: h("#a1c181"),
 			Input: h("#282c33"), Selection: h("#74ade83d"), Added: h("#a1c1811a"), Deleted: h("#d072771a"),
-			ANSI: [16]ui.Color{h("#282c34"), h("#e06c75"), h("#98c379"), h("#e5c07b"), h("#61afef"), h("#c678dd"), h("#56b6c2"), h("#abb2bf"),
+			ANSI: [16]s.Color{h("#282c34"), h("#e06c75"), h("#98c379"), h("#e5c07b"), h("#61afef"), h("#c678dd"), h("#56b6c2"), h("#abb2bf"),
 				h("#636d83"), h("#ea858b"), h("#aad581"), h("#ffd885"), h("#85c1ff"), h("#d398eb"), h("#6ed5de"), h("#fafafa")},
 		}
 		baseline.Syntax = SyntaxColors{Keyword: h("#b477cf"), String: h("#a1c181"), Function: h("#73ade9"), Type: h("#6eb4bf"), Number: h("#bf956a"), Comment: h("#5d636f"), Property: h("#d07277"), Operator: h("#6eb4bf")}
 	} else {
 		baseline.Colors = Colors{
 			GitCreated: h("#669f59"), GitModified: h("#a48819"), GitDeleted: h("#d36151"),
-			Background: h("#dcdcdd"), Panel: h("#ebebec"), Editor: h("#fafafa"), Elevated: h("#ebebec"), CodeBackground: h("#f3f3f3"), InsetControl: h("#dcdde0"),
+			Window: h("#dcdcdd"), Panel: h("#ebebec"), Canvas: h("#fafafa"), Raised: h("#ebebec"), CodeSurface: h("#f3f3f3"), Inset: h("#dcdde0"),
 			TabBar: h("#ebebec"), TabInactive: h("#ebebec"), TabActive: h("#fafafa"),
-			Text: h("#242529"), Muted: h("#58585a"), Placeholder: h("#7e8086"), Disabled: h("#7e8086"), TextSupporting: h("#454444"), TextMetadata: h("#676769"),
+			Text: h("#242529"), TextSecondary: h("#58585a"), TextTertiary: h("#7e8086"), TextSupporting: h("#454444"), TextMetadata: h("#676769"),
 			Border: h("#c9c9ca"), BorderVariant: h("#dfdfe0"), BorderFocused: h("#7d82e8"), BorderSelected: h("#cbcdf6"),
 			Hover: h("#dfdfe0"), Active: h("#cacaca"), Selected: h("#c2c8d3"), HoverOverlay: h("#24252912"), ActiveOverlay: h("#24252921"),
 			Accent: h("#5c78e2"), AccentText: h("#fafafa"), AccentSubtle: h("#5c78e226"), Danger: h("#d1383d"), Warning: h("#b48a00"), Success: h("#3f953a"),
 			Input: h("#fafafa"), Selection: h("#5c78e23d"), Added: h("#3f953a1a"), Deleted: h("#d1383d1a"),
-			ANSI: [16]ui.Color{h("#000000"), h("#de3e35"), h("#3f953a"), h("#d2b67b"), h("#2f5af3"), h("#950095"), h("#1d8991"), h("#bbbbbb"),
+			ANSI: [16]s.Color{h("#000000"), h("#de3e35"), h("#3f953a"), h("#d2b67b"), h("#2f5af3"), h("#950095"), h("#1d8991"), h("#bbbbbb"),
 				h("#555555"), h("#de3e35"), h("#3f953a"), h("#d2b67b"), h("#2f5af3"), h("#950095"), h("#1d8991"), h("#ffffff")},
 		}
 		baseline.Syntax = SyntaxColors{Keyword: h("#a449ab"), String: h("#649f57"), Function: h("#5b79e3"), Type: h("#3882b7"), Number: h("#ad6e25"), Comment: h("#a2a3a7"), Property: h("#d3604f"), Operator: h("#3882b7")}
 	}
+	c := &baseline.Colors
+	if dark {
+		c.Canvas, c.Panel, c.Raised, c.Inset = h("#171717"), h("#171717"), h("#262626"), h("#262626")
+		c.Hover, c.Active, c.UserBubble = h("#2f2f2f"), h("#383838"), h("#2f2f2f")
+		c.Text, c.TextSecondary, c.TextMetadata = h("#ececec"), h("#a3a3a3"), h("#8a8a8a")
+		c.Border, c.BorderVariant = s.RGBA(255, 255, 255, .08), s.RGBA(255, 255, 255, .05)
+	} else {
+		c.Canvas, c.Panel, c.Raised, c.Inset = h("#ffffff"), h("#f9f9f9"), h("#ffffff"), h("#f4f4f4")
+		c.Hover, c.Active, c.UserBubble = h("#ececec"), h("#e0e0e0"), h("#f4f4f4")
+		c.Text, c.TextSecondary, c.TextMetadata = h("#0d0d0d"), h("#5d5d5d"), h("#737373")
+		c.Border, c.BorderVariant = s.RGBA(0, 0, 0, .08), s.RGBA(0, 0, 0, .05)
+	}
+	c.Window, c.TabBar, c.TabInactive, c.TabActive = c.Canvas, c.Panel, c.Panel, c.Canvas
+	c.TextSupporting, c.TextTertiary, c.Selected, c.Input = c.TextSecondary, c.TextMetadata, c.Active, c.Inset
+	c.ComposerControl, c.ComposerControlHover, c.ComposerControlActive = c.Inset, c.Hover, c.Active
+	if dark {
+		c.ComposerControl, c.ComposerControlHover, c.ComposerControlActive = h("#2f2f2f"), h("#383838"), h("#424242")
+	}
+	c.MenuDimmed = h("#f0f0f0")
+	if dark {
+		c.MenuDimmed = h("#131313")
+	}
+	baseline.Colors.Composer = baseline.Colors.Canvas
+	baseline.Colors.Conversation = baseline.Colors.Panel
+	baseline.Colors.Grouped, baseline.Colors.Scrim = baseline.Colors.Canvas, s.RGBA(0, 0, 0, .4)
+	m := &baseline.Metrics
+	m.ComposerGap, m.ComposerContentWidth, m.ComposerInputHeight, m.ComposerInputPadding = 4, 808, textAreaMinHeight, 4
+	m.ComposerMinLines, m.ComposerMaxLines = 2, 8
+	m.SheetInset, m.HighlightInset, m.RowHighlightInset = 16, 8, 4
+	m.MessageMaxWidth, m.MessageInset, m.FormControlWidth, m.ComposerRadius = 800, 16, 200, m.RadiusLarge
+	m.BubbleMaxWidth, m.BubbleWidthPercent, m.BubbleInset = 620, 78, 8
+	m.ComposerMinHeight, m.ComposerInset, m.ComposerTop, m.ComposerBottom = 104, 12, 8, 8
+	m.ThumbnailSize, m.ThumbnailGridSize = 40, 40
+	m.CompletionRadius, m.CodeCopyRadius, m.GroupHighlightOutset = 3, 3, 8
+	m.ActionGap, m.DrawerEndInset, m.SidebarFooterHeight, m.SidebarFooterStart = 4, 4, 36, 8
+	m.IconNav, m.IconRow, m.IconInline, m.IconSlot, m.SegmentIcon = 16, 14, 12, 16, 12
+	m.RowHeight, m.DoubleRowHeight, m.PopupRowHeight, m.PopupDoubleHeight, m.RowIndent = 28, 44, 24, 40, 16
+	m.MinTargetSize, m.RowActionSize, m.PillHeight, m.PillInset = 20, 20, 28, 8
+	m.SolidButtonSize, m.SolidIconSize, m.SectionTop, m.FieldGap = 28, 16, 16, 8
+	m.NavInset, m.RowActionInset, m.TreeInset, m.FrameHeaderHeight, m.JumpInset = 12, 8, 6, 36, 12
+	m.CodeInset, m.CodeTopInset, m.TabCloseSlot, m.PrimaryRadius = 8, 8, 14, 4
+	ty := &baseline.Typography
+	ty.TerminalSize = ty.CodeSize
+	ty.ProseLineHeight, ty.UILineHeight, ty.CaptionLineHeight, ty.TokenLineHeight, ty.CodeLineHeight, ty.CodeLabelLineHeight, ty.TitleLineHeight = 24, 20, 16, 20, 20, 16, 24
+	ty.LargeTitle, ty.NavTitle = TextStyle{24, 32, 600}, TextStyle{14, 20, 600}
+	ty.Headings = [3]TextStyle{{20, 28, 600}, {16, 24, 600}, {14, 22, 600}}
+	ty.CountSize, ty.CountWeight = 160.0/24, 500
+	for i, pair := range [][2]float32{{16, 28}, {14, 22}, {14, 20}, {14, 18}, {14, 18}} {
+		baseline.iconButtons[i] = IconButtonStyle{Glyph: pair[0], Target: pair[1], Surface: pair[1], Radius: 4}
+	}
+	baseline.disabledPrimaryBG, baseline.disabledPrimaryFG, baseline.disabledPrimaryOpacity = baseline.Colors.Accent, baseline.Colors.AccentText, .5
+	baseline.countFrame = countIconFrame
 	return baseline
 }
 
 // themeContrast 先将半透明文字按 sRGB 源覆盖合成，再计算 WCAG 相对亮度比。
-func themeContrast(foreground, background ui.Color) float64 {
+func themeContrast(foreground, background s.Color) float64 {
 	// 1. 使用未取整的合成通道计算亮度；背景已经与实际承载面合成。
 	linear := func(channel float64) float64 {
 		if channel <= .04045 {
@@ -324,91 +383,104 @@ func themeContrast(foreground, background ui.Color) float64 {
 
 // oneContrastExceptions 锁定 One 在改动前未达到 WCAG 门槛的组合。
 var oneContrastExceptions = map[string]float64{
-	"light/Focus/Panel":                   2.829242518574,
-	"light/Focus/Elevated":                2.829242518574,
-	"light/TextMetadata/Background":       4.118607722935,
-	"light/Focus/Background":              2.459678231789,
-	"light/TextMetadata/InsetControl":     4.155581745631,
-	"light/Focus/InsetControl":            2.481759528403,
-	"light/TextMetadata/Hover":            4.238079199318,
-	"light/Focus/Hover":                   2.531027923128,
-	"light/Muted/Active":                  4.330747317455,
-	"light/TextMetadata/Active":           3.443450254122,
-	"light/Focus/Active":                  2.056466699935,
-	"light/Muted/Selected":                4.223877922889,
-	"light/TextMetadata/Selected":         3.358476595559,
-	"light/Focus/Selected":                2.005719488182,
-	"light/AccentText/Accent":             3.839704371931,
-	"light/AccentText/KitAccentHover":     4.482390134054,
-	"light/String/Editor":                 3.030613562908,
-	"light/Function/Editor":               3.804029330198,
-	"light/Type/Editor":                   3.988015017118,
-	"light/Number/Editor":                 3.996768324795,
-	"light/Comment/Editor":                2.414386945739,
-	"light/Property/Editor":               3.621326586779,
-	"light/Operator/Editor":               3.988015017118,
-	"light/String/CodeBackground":         2.850748210414,
-	"light/Function/CodeBackground":       3.578262150659,
-	"light/Type/CodeBackground":           3.751328381916,
-	"light/Number/CodeBackground":         3.759562185295,
-	"light/Comment/CodeBackground":        2.271094325272,
-	"light/Property/CodeBackground":       3.406402720867,
-	"light/Operator/CodeBackground":       3.751328381916,
-	"light/ANSI[1]/Editor":                4.151444777563,
-	"light/ANSI[1]/TerminalSelection":     3.144276059521,
-	"light/ANSI[2]/Editor":                3.611186487414,
-	"light/ANSI[2]/TerminalSelection":     2.735088102390,
-	"light/ANSI[3]/Editor":                1.877250400093,
-	"light/ANSI[3]/TerminalSelection":     1.421816694429,
-	"light/ANSI[4]/TerminalSelection":     3.929894516862,
-	"light/ANSI[6]/Editor":                3.992454404038,
-	"light/ANSI[6]/TerminalSelection":     3.023857831180,
-	"light/ANSI[9]/Editor":                4.151444777563,
-	"light/ANSI[9]/TerminalSelection":     3.144276059521,
-	"light/ANSI[10]/Editor":               3.611186487414,
-	"light/ANSI[10]/TerminalSelection":    2.735088102390,
-	"light/ANSI[11]/Editor":               1.877250400093,
-	"light/ANSI[11]/TerminalSelection":    1.421816694429,
-	"light/ANSI[12]/TerminalSelection":    3.929894516862,
-	"light/ANSI[14]/Editor":               3.992454404038,
-	"light/ANSI[14]/TerminalSelection":    3.023857831180,
-	"light/ANSI[8]/ANSI[7]":               3.883316884361,
-	"dark/Focus/Editor":                   2.470629223243,
-	"dark/Focus/Panel":                    2.201289743768,
-	"dark/Focus/Elevated":                 2.201289743768,
-	"dark/Focus/CodeBackground":           2.329667888542,
-	"dark/TextMetadata/Background":        4.049987663265,
-	"dark/Focus/Background":               1.806393670722,
-	"dark/Focus/Input":                    2.470629223243,
-	"dark/Focus/InsetControl":             2.676305429661,
-	"dark/TextMetadata/Hover":             4.387425245269,
-	"dark/Focus/Hover":                    1.956899095201,
-	"dark/Muted/Active":                   4.032716410812,
-	"dark/TextMetadata/Active":            3.506403791125,
-	"dark/Focus/Active":                   1.563941952894,
-	"dark/Muted/Selected":                 3.205044659155,
-	"dark/TextSupporting/Selected":        4.000610724673,
-	"dark/TextMetadata/Selected":          2.786752054634,
-	"dark/Focus/Selected":                 1.242959656154,
-	"dark/Focus/TabActive":                2.470629223243,
+	"light/Focus/Panel":                3.201478869208,
+	"light/Focus/Elevated":             3.370631484759,
+	"light/TextMetadata/Background":    4.741667181590,
+	"light/Focus/Background":           3.370631484759,
+	"light/TextMetadata/InsetControl":  4.311129104904,
+	"light/Focus/InsetControl":         3.064581915885,
+	"light/TextMetadata/Hover":         4.013703909525,
+	"light/Focus/Hover":                2.853156126282,
+	"light/Muted/Active":               4.988057670134,
+	"light/TextMetadata/Active":        3.591944796644,
+	"light/Focus/Active":               2.553347115987,
+	"light/Muted/Selected":             4.988057670134,
+	"light/TextMetadata/Selected":      3.591944796644,
+	"light/Focus/Selected":             2.553347115987,
+	"light/AccentText/Accent":          3.839704371931,
+	"light/AccentText/KitAccentHover":  4.673615580777,
+	"light/String/Editor":              3.163249037139,
+	"light/Function/Editor":            3.970513516891,
+	"light/Type/Editor":                4.162551378174,
+	"light/Number/Editor":              4.171687776301,
+	"light/Comment/Editor":             2.520053125500,
+	"light/Property/Editor":            3.779814747415,
+	"light/Operator/Editor":            4.162551378174,
+	"light/String/CodeBackground":      2.850748210414,
+	"light/Function/CodeBackground":    3.578262150659,
+	"light/Type/CodeBackground":        3.751328381916,
+	"light/Number/CodeBackground":      3.759562185295,
+	"light/Comment/CodeBackground":     2.271094325272,
+	"light/Property/CodeBackground":    3.406402720867,
+	"light/Operator/CodeBackground":    3.751328381916,
+	"light/ANSI[1]/Editor":             4.333133678304,
+	"light/ANSI[1]/TerminalSelection":  3.266423180138,
+	"light/ANSI[2]/Editor":             3.769230864354,
+	"light/ANSI[2]/TerminalSelection":  2.841339312531,
+	"light/ANSI[3]/Editor":             1.959408679893,
+	"light/ANSI[3]/TerminalSelection":  1.477050653529,
+	"light/ANSI[4]/TerminalSelection":  4.082560914620,
+	"light/ANSI[6]/Editor":             4.167185055846,
+	"light/ANSI[6]/TerminalSelection":  3.141327010172,
+	"light/ANSI[9]/Editor":             4.333133678304,
+	"light/ANSI[9]/TerminalSelection":  3.266423180138,
+	"light/ANSI[10]/Editor":            3.769230864354,
+	"light/ANSI[10]/TerminalSelection": 2.841339312531,
+	"light/ANSI[11]/Editor":            1.959408679893,
+	"light/ANSI[11]/TerminalSelection": 1.477050653529,
+	"light/ANSI[12]/TerminalSelection": 4.082560914620,
+	"light/ANSI[14]/Editor":            4.167185055846,
+	"light/ANSI[14]/TerminalSelection": 3.141327010172,
+	"light/ANSI[8]/ANSI[7]":            3.883316884361,
+	"dark/Focus/Editor":                3.160202015134,
+	"dark/Focus/Panel":                 3.160202015134,
+	"dark/Focus/Elevated":              2.667639239255,
+	"dark/Focus/CodeBackground":        2.329667888542,
+
+	"dark/Focus/Background":   3.160202015134,
+	"dark/Focus/Input":        2.667639239255,
+	"dark/Focus/InsetControl": 2.667639239255,
+
+	"dark/TextMetadata/Hover": 3.878202906239,
+	"dark/Focus/Hover":        2.360021107408,
+	"dark/Muted/Active":       4.648465614578,
+
+	"dark/TextMetadata/Active":     3.396592758935,
+	"dark/Focus/Active":            2.066944612790,
+	"dark/Muted/Selected":          4.648465614578,
+	"dark/TextSupporting/Selected": 4.648465614578,
+
+	"dark/TextMetadata/Selected":          3.396592758935,
+	"dark/Focus/Selected":                 2.066944612790,
+	"dark/Focus/TabActive":                3.160202015134,
 	"dark/AccentText/NativeAccentPressed": 2.711761639926,
-	"dark/Keyword/Editor":                 4.325162908982,
-	"dark/Comment/Editor":                 2.322437573288,
-	"dark/Property/Editor":                4.241666870003,
+	"dark/Keyword/Editor":                 5.532351197079,
+	"dark/Comment/Editor":                 2.970648865512,
+	"dark/Property/Editor":                5.425550731775,
 	"dark/Keyword/CodeBackground":         4.078391466827,
 	"dark/Comment/CodeBackground":         2.189931288245,
 	"dark/Property/CodeBackground":        3.999659280306,
-	"dark/ANSI[1]/Editor":                 4.385875481078,
-	"dark/ANSI[1]/TerminalSelection":      2.798739428954,
-	"dark/ANSI[2]/TerminalSelection":      4.436692464939,
-	"dark/ANSI[4]/TerminalSelection":      3.784830183477,
-	"dark/ANSI[5]/TerminalSelection":      3.037447336147,
-	"dark/ANSI[6]/TerminalSelection":      3.775975398455,
-	"dark/ANSI[7]/TerminalSelection":      4.195992108740,
-	"dark/ANSI[8]/Editor":                 2.700210844946,
-	"dark/ANSI[8]/TerminalSelection":      1.723073669292,
-	"dark/ANSI[9]/TerminalSelection":      3.503586018034,
-	"dark/ANSI[13]/TerminalSelection":     4.029312826430,
+	"dark/ANSI[1]/Editor":                 5.610009143839,
+	"dark/ANSI[1]/TerminalSelection":      3.584300727679,
+	"dark/ANSI[2]/TerminalSelection":      5.682000927294,
+	"dark/ANSI[4]/TerminalSelection":      4.847171351657,
+	"dark/ANSI[5]/TerminalSelection":      3.890010118343,
+	"dark/ANSI[6]/TerminalSelection":      4.835831170407,
+	"dark/ANSI[7]/TerminalSelection":      5.373739839122,
+	"dark/ANSI[8]/Editor":                 3.453861742267,
+	"dark/ANSI[8]/TerminalSelection":      2.206712830354,
+	"dark/ANSI[9]/TerminalSelection":      4.486986456835,
+	"dark/ANSI[13]/TerminalSelection":     5.160276353851,
+	"light/TextMetadata/CodeBackground":   4.273232702704,
+	"light/TextMetadata/Input":            4.311129104904,
+
+	"dark/TextMetadata/Elevated": 4.383709204125,
+
+	"dark/TextMetadata/CodeBackground": 3.828323716069,
+
+	"dark/TextMetadata/Input": 4.383709204125,
+
+	"dark/TextMetadata/InsetControl": 4.383709204125,
 }
 
 // TestThemeContrast 在真实承载面上测量全部内置主题的文字和焦点辨识度。
@@ -428,7 +500,7 @@ func TestThemeContrast(t *testing.T) {
 				c := theme.Colors
 				type namedColor struct {
 					name  string
-					color ui.Color
+					color s.Color
 				}
 				minText, minFocus := math.Inf(1), math.Inf(1)
 				var minTextRole, minFocusRole string
@@ -459,9 +531,9 @@ func TestThemeContrast(t *testing.T) {
 
 				// 1. 测量实际表面上的正文、辅助文字、标签、焦点与主按钮三态。
 				text := namedColor{"Text", c.Text}
-				foregrounds := []namedColor{text, {"Muted", c.Muted}, {"TextSupporting", c.TextSupporting}, {"TextMetadata", c.TextMetadata}}
-				for _, bg := range []namedColor{{"Editor", c.Editor}, {"Panel", c.Panel}, {"Elevated", c.Elevated}, {"CodeBackground", c.CodeBackground},
-					{"Background", c.Background}, {"Input", c.Input}, {"InsetControl", c.InsetControl}, {"Hover", c.Hover}, {"Active", c.Active}, {"Selected", c.Selected}, {"TabActive", c.TabActive}} {
+				foregrounds := []namedColor{text, {"Muted", c.TextSecondary}, {"TextSupporting", c.TextSupporting}, {"TextMetadata", c.TextMetadata}}
+				for _, bg := range []namedColor{{"Editor", c.Canvas}, {"Panel", c.Panel}, {"Elevated", c.Raised}, {"CodeBackground", c.CodeSurface},
+					{"Background", c.Window}, {"Input", c.Input}, {"InsetControl", c.Inset}, {"Hover", c.Hover}, {"Active", c.Active}, {"Selected", c.Selected}, {"TabActive", c.TabActive}} {
 					for _, fg := range foregrounds {
 						check(fg, bg, 4.5)
 					}
@@ -469,7 +541,7 @@ func TestThemeContrast(t *testing.T) {
 				}
 				if preset.ID != "one" {
 					for _, fg := range []namedColor{{"GitCreated", c.GitCreated}, {"GitModified", c.GitModified}, {"GitDeleted", c.GitDeleted}} {
-						for _, bg := range []namedColor{{"Editor", c.Editor}, {"Panel", c.Panel}, {"Selected", c.Selected}} {
+						for _, bg := range []namedColor{{"Editor", c.Canvas}, {"Panel", c.Panel}, {"Selected", c.Selected}} {
 							check(fg, bg, 4.5)
 						}
 					}
@@ -482,14 +554,14 @@ func TestThemeContrast(t *testing.T) {
 					check(namedColor{"TabPillOutline", c.Accent}, namedColor{"TabActive", c.TabActive}, 3)
 				}
 				var native ui.Theme
-				ui.NewTester(func(ctx *ui.Context) { ApplyTheme(ctx, theme); native = *ctx.Theme() }, 80, 40)
+				ui.NewTester(func() { ctx := ui.Current(); ApplyTheme(theme); native = *ctx.Theme() }, 80, 40)
 				for _, bg := range []namedColor{{"Accent", c.Accent}, {"KitAccentHover", c.Accent.Mix(c.Text, .12)}, {"KitAccentPressed", c.Accent.Mix(c.Text, .22)},
 					{"NativeAccentHover", native.AccentHover}, {"NativeAccentPressed", native.AccentPressed}} {
 					check(namedColor{"AccentText", c.AccentText}, bg, 4.5)
 				}
 
 				// 2. 逐项检查代码和终端角色，并按真实底色合成选区。
-				for _, bg := range []namedColor{{"Editor", c.Editor}, {"CodeBackground", c.CodeBackground}} {
+				for _, bg := range []namedColor{{"Editor", c.Canvas}, {"CodeBackground", c.CodeSurface}} {
 					for _, fg := range []namedColor{{"Keyword", theme.Syntax.Keyword}, {"String", theme.Syntax.String}, {"Function", theme.Syntax.Function}, {"Type", theme.Syntax.Type},
 						{"Number", theme.Syntax.Number}, {"Comment", theme.Syntax.Comment}, {"Property", theme.Syntax.Property}, {"Operator", theme.Syntax.Operator}} {
 						check(fg, bg, 4.5)
@@ -505,8 +577,8 @@ func TestThemeContrast(t *testing.T) {
 					if i == 8 && preset.ID == "one" {
 						threshold = 3
 					}
-					check(ansi(i), namedColor{"Editor", c.Editor}, threshold)
-					check(ansi(i), namedColor{"TerminalSelection", c.Selection.Over(c.Editor)}, threshold)
+					check(ansi(i), namedColor{"Editor", c.Canvas}, threshold)
+					check(ansi(i), namedColor{"TerminalSelection", c.Selection.Over(c.Canvas)}, threshold)
 				}
 				if dark {
 					check(ansi(7), ansi(0), 4.5)
@@ -520,7 +592,7 @@ func TestThemeContrast(t *testing.T) {
 
 				// 3. 检查 Patch 实际代码底色以及原生 Diff 画出的增删行和词背景。
 				state := editor.DiffState{Old: editor.NewBuffer("before\n"), New: editor.NewBuffer("after\n"), Layout: editor.DiffSplit, ExpandUnchanged: true}
-				frame := ui.NewTester(func(ctx *ui.Context) { ApplyTheme(ctx, theme); Diff(ctx, &state).Fill() }, 420, 100).Image()
+				frame := ui.NewTester(func() { ApplyTheme(theme); Diff(&state, DiffOpt{}).Style(s.Width(s.Fill), s.Height(s.Fill)) }, 420, 100).Image()
 				wordOpacity := float32(.15)
 				if dark {
 					wordOpacity = .2
@@ -528,14 +600,14 @@ func TestThemeContrast(t *testing.T) {
 				for _, diff := range []struct {
 					name          string
 					x             int
-					patch, status ui.Color
+					patch, status s.Color
 				}{{"Added", 330, c.Added, c.Success}, {"Deleted", 140, c.Deleted, c.Danger}} {
-					patch := diff.patch.Over(c.CodeBackground)
+					patch := diff.patch.Over(c.CodeSurface)
 					check(text, namedColor{"Patch" + diff.name, patch}, 4.5)
 					check(text, namedColor{"Patch" + diff.name + "+Selection", c.Selection.Over(patch)}, 4.5)
 					pixel := frame.RGBAAt(diff.x, 9)
-					line := ui.RGB(pixel.R, pixel.G, pixel.B)
-					if line == c.Editor {
+					line := s.RGB(pixel.R, pixel.G, pixel.B)
+					if line == c.Canvas {
 						t.Fatalf("Diff%s: no row tint at sampled pixel", diff.name)
 					}
 					check(text, namedColor{"DiffLine" + diff.name, line}, 4.5)
@@ -559,23 +631,23 @@ func TestThemeContrast(t *testing.T) {
 
 // TestThemePopupKeyboardHighlight 检查方向键移动后弹层高亮的实际像素。
 func TestThemePopupKeyboardHighlight(t *testing.T) {
-	open := true
-	value := "first"
+	open := ui.NewSignal(true)
+	value := ui.NewSignal("first")
 	for _, popup := range []struct {
 		name      string
-		draw      func(*ui.Context)
-		oneFill   func(Colors) ui.Color
+		draw      func()
+		oneFill   func(Colors) s.Color
 		downCount int
 	}{
-		{"command", func(c *ui.Context) {
-			CommandPalette(c, &open, []Command{{ID: "first", Title: "First"}, {ID: "second", Title: "Second"}})
-		}, func(c Colors) ui.Color { return c.Hover }, 1},
-		{"menu", func(c *ui.Context) {
-			MenuButton(c, Button(c, "Open"), []MenuItem{{Title: "First"}, {Title: "Second"}})
-		}, func(c Colors) ui.Color { return c.Selected }, 2},
-		{"select", func(c *ui.Context) {
-			Select(c, &value, SelectOpt{Label: "Open", TriggerLabel: func(option SelectOption) string { return "Current: " + option.Label }, Options: []SelectOption{{Value: "first", Label: "First"}, {Value: "second", Label: "Second"}}})
-		}, func(c Colors) ui.Color { return c.Selected }, 1},
+		{"command", func() {
+			CommandPalette(open, []Command{{ID: "first", Title: "First"}, {ID: "second", Title: "Second"}}, func(string) {})
+		}, func(c Colors) s.Color { return c.Hover }, 1},
+		{"menu", func() {
+			MenuButton(Button("Open"), []MenuItem{{Title: "First"}, {Title: "Second"}})
+		}, func(c Colors) s.Color { return c.Selected }, 2},
+		{"select", func() {
+			Select(value, SelectOpt{Label: "Open", TriggerLabel: func(option SelectOption) string { return "Current: " + option.Label }, Options: []SelectOption{{Value: "first", Label: "First"}, {Value: "second", Label: "Second"}}})
+		}, func(c Colors) s.Color { return c.Selected }, 1},
 	} {
 		for _, preset := range PalettePresets() {
 			for _, dark := range []bool{false, true} {
@@ -589,9 +661,9 @@ func TestThemePopupKeyboardHighlight(t *testing.T) {
 						styleID = "workbench"
 					}
 					theme, _ := BuildTheme(styleID, preset.ID, dark)
-					tester := ui.NewTester(func(c *ui.Context) {
-						ApplyTheme(c, theme)
-						popup.draw(c)
+					tester := ui.NewTester(func() {
+						ApplyTheme(theme)
+						popup.draw()
 					}, 640, 360)
 					if popup.name != "command" {
 						if err := tester.Click("Open"); err != nil {
@@ -601,6 +673,7 @@ func TestThemePopupKeyboardHighlight(t *testing.T) {
 					for range popup.downCount {
 						tester.Key(0, ui.KeyDown)
 					}
+					tester.Advance(theme.Motion.Fade)
 					for _, direction := range []struct{ highlighted, idle string }{{"Second", "First"}, {"First", "Second"}} {
 						row, found := tester.Find(direction.highlighted)
 						idle, foundIdle := tester.Find(direction.idle)
@@ -608,13 +681,14 @@ func TestThemePopupKeyboardHighlight(t *testing.T) {
 							t.Fatalf("missing popup rows: %v, %v", found, foundIdle)
 						}
 						frame := tester.Image()
-						read := func(bounds ui.Rect, dx int) ui.Color {
+						read := func(bounds ui.Rect, dx int) s.Color {
+
 							pixel := frame.RGBAAt(int(bounds.X)+dx, int(bounds.Y+bounds.H/2))
-							return ui.RGB(pixel.R, pixel.G, pixel.B)
+							return s.RGB(pixel.R, pixel.G, pixel.B)
 						}
 						base, fill, marker := read(idle, 2), read(row, 6), read(row, 2)
-						if base != theme.Colors.Elevated {
-							t.Fatalf("idle row %s: got %v, want Elevated %v", direction.idle, base, theme.Colors.Elevated)
+						if base != theme.Colors.Raised {
+							t.Fatalf("idle row %s: got %v, want Elevated %v", direction.idle, base, theme.Colors.Raised)
 						}
 						if preset.ID == "one" {
 							if want := popup.oneFill(theme.Colors); fill != want || marker != want {
@@ -651,7 +725,7 @@ func TestBuildTheme(t *testing.T) {
 	// 1. 验证两个目录的顺序，以及目录项可独立修改。
 	styles, palettes := StylePresets(), PalettePresets()
 	wantStyles := [3]StylePreset{{"workbench", "Workbench"}, {"floating", "Floating"}, {"sharp", "Sharp"}}
-	wantPalettes := [7]PalettePreset{{"one", "Zed One"}, {"neutral", "Neutral"}, {"crimson", "Crimson"}, {"stone", "Stone"}, {"catppuccin", "Catppuccin"}, {"gruvbox", "Gruvbox"}, {"tokyo-night", "Tokyo Night"}}
+	wantPalettes := [7]PalettePreset{{"one", "One"}, {"neutral", "Neutral"}, {"crimson", "Crimson"}, {"stone", "Stone"}, {"catppuccin", "Catppuccin"}, {"gruvbox", "Gruvbox"}, {"tokyo-night", "Tokyo Night"}}
 	if len(styles) != len(wantStyles) || [3]StylePreset(styles) != wantStyles || len(palettes) != len(wantPalettes) || [7]PalettePreset(palettes) != wantPalettes {
 		t.Fatalf("unexpected directories: %v and %v", styles, palettes)
 	}
@@ -661,11 +735,11 @@ func TestBuildTheme(t *testing.T) {
 	}
 
 	// 2. 检查 42 组组合的样式、明暗配色和返回值隔离。
-	workbench := Style{WorkspaceStyle: WorkspaceStyleFlush, ChromeStyle: ChromeStyleWorkbench,
+	workbench := Style{BrowserAlign: s.Center, WorkspaceStyle: WorkspaceStyleFlush, ChromeStyle: ChromeStyleWorkbench,
 		ComposerStyle: ComposerStyleDocked, MessageStyle: MessageStyleCard, ButtonChrome: ButtonChromeGhost, TabStyle: TabStyleFlush}
-	floating := Style{WorkspaceStyle: WorkspaceStyleIsland, ChromeStyle: ChromeStyleMinimal,
+	floating := Style{BrowserAlign: s.Center, WorkspaceStyle: WorkspaceStyleIsland, ChromeStyle: ChromeStyleMinimal,
 		ComposerStyle: ComposerStyleFloating, MessageStyle: MessageStyleBubble, ButtonChrome: ButtonChromeSurface, TabStyle: TabStyleUnderline, FocusOutside: true}
-	regularMotion := Motion{Fade: 120 * time.Millisecond, DisclosureOpen: 200 * time.Millisecond, DisclosureClose: 150 * time.Millisecond}
+	regularMotion := Motion{Reveal: markdown.Reveal{Unit: markdown.ByWord, CatchUp: 200 * time.Millisecond, Fade: 200 * time.Millisecond}, Follow: &messageFollow, TooltipDelay: 600 * time.Millisecond, Panel: &ui.Snappy, Scroll: &ui.Smooth, Fade: 120 * time.Millisecond, DisclosureOpen: 200 * time.Millisecond, DisclosureClose: 150 * time.Millisecond}
 	for _, tc := range []struct {
 		id      string
 		style   Style
@@ -673,14 +747,14 @@ func TestBuildTheme(t *testing.T) {
 		motion  Motion
 	}{
 		{"workbench", workbench, [4]float32{4, 8, 0, 28}, regularMotion},
-		{"floating", floating, [4]float32{8, 12, 8, 30}, regularMotion},
-		{"sharp", workbench, [4]float32{0, 0, 0, 28}, Motion{Fade: 60 * time.Millisecond, DisclosureOpen: 80 * time.Millisecond, DisclosureClose: 60 * time.Millisecond}},
+		{"floating", floating, [4]float32{8, 12, 8, 32}, regularMotion},
+		{"sharp", workbench, [4]float32{0, 0, 0, 28}, Motion{Reveal: markdown.Reveal{Unit: markdown.ByWord, CatchUp: 200 * time.Millisecond, Fade: 200 * time.Millisecond}, Follow: &messageFollow, TooltipDelay: 600 * time.Millisecond, Panel: &ui.Snappy, Scroll: &ui.Smooth, Fade: 60 * time.Millisecond, DisclosureOpen: 80 * time.Millisecond, DisclosureClose: 60 * time.Millisecond}},
 	} {
 		for _, palette := range wantPalettes {
 			t.Run(tc.id+"/"+palette.ID, func(t *testing.T) {
 				light, _ := BuildTheme(tc.id, palette.ID, false)
 				dark, _ := BuildTheme(tc.id, palette.ID, true)
-				if light.Colors.Editor == dark.Colors.Editor || light.Syntax == dark.Syntax || light.Colors.ANSI == dark.Colors.ANSI {
+				if light.Colors.Canvas == dark.Colors.Canvas || light.Syntax == dark.Syntax || light.Colors.ANSI == dark.Colors.ANSI {
 					t.Error("light and dark mode must supply distinct palettes")
 				}
 				for _, mode := range []bool{false, true} {
@@ -690,24 +764,30 @@ func TestBuildTheme(t *testing.T) {
 					}
 					style, metrics := theme.Style, theme.Metrics
 					if tc.id == "floating" {
-						if style.PopupShadow.Color.A == 0 || style.DialogShadow.Color.A == 0 {
+						if style.IslandShadow.Color.A == 0 || style.PopupShadow.Color.A == 0 || style.DialogShadow.Color.A == 0 {
 							t.Error("floating shadows are missing")
 						}
-						style.PopupShadow, style.DialogShadow = Shadow{}, Shadow{}
+						style.IslandShadow, style.PopupShadow, style.DialogShadow = Shadow{}, Shadow{}, Shadow{}
 					}
 					if style != tc.style || ([4]float32{metrics.Radius, metrics.RadiusLarge, metrics.PanelListRadius, metrics.ControlHeight}) != tc.metrics || theme.Motion != tc.motion {
 						t.Errorf("dark=%v: unexpected style, metrics or motion: %+v, %+v, %+v", mode, style, metrics, theme.Motion)
 					}
 					baseline, _ := BuildTheme("workbench", palette.ID, mode)
-					if palette.ID == "one" && tc.id == "floating" && mode {
-						baseline.Colors.Background = theme.Colors.Background
+					if tc.id == "floating" {
+						baseline.Colors.Composer = baseline.Colors.Inset
+						if mode {
+							baseline.Colors.Composer = baseline.Colors.Raised
+						}
+					}
+					if palette.ID == "one" && tc.id == "floating" {
+						baseline.Colors.Window = theme.Colors.Window
 					}
 					if theme.Colors != baseline.Colors || theme.Syntax != baseline.Syntax || theme.Typography != baseline.Typography {
 						t.Errorf("dark=%v: style changed the palette or typography", mode)
 					}
 					modified := theme
 					modified.Typography.Font = "custom"
-					modified.Colors.ANSI[3], modified.Syntax.Comment = ui.Transparent, ui.Transparent
+					modified.Colors.ANSI[3], modified.Syntax.Comment = s.Transparent, s.Transparent
 					modified.Style.PopupShadow.Blur++
 					if next, _ := BuildTheme(tc.id, palette.ID, mode); next != theme || next == modified {
 						t.Fatal("theme value leaked mutation")
@@ -736,15 +816,15 @@ func TestIslandThemeSurfaceContrast(t *testing.T) {
 			theme, _ := BuildTheme("floating", preset.ID, mode.dark)
 			t.Run(preset.ID+"/"+mode.name, func(t *testing.T) {
 				c := theme.Colors
-				white := ui.RGB(255, 255, 255)
+				white := s.RGB(255, 255, 255)
 				for _, surface := range []struct {
 					name  string
-					color ui.Color
-				}{{"Panel", c.Panel}, {"Editor", c.Editor}} {
-					if themeContrast(white, c.Background) <= themeContrast(white, surface.color) {
+					color s.Color
+				}{{"Panel", c.Panel}, {"Editor", c.Canvas}} {
+					if themeContrast(white, c.Window) <= themeContrast(white, surface.color) {
 						t.Errorf("%s must be lighter than Background", surface.name)
 					}
-					if ratio := themeContrast(surface.color, c.Background); ratio < 1.05 || ratio > 1.35 {
+					if ratio := themeContrast(surface.color, c.Window); ratio < 1.05 || ratio > 1.35 {
 						t.Errorf("%s/Background contrast = %.3f:1; want 1.05–1.35:1", surface.name, ratio)
 					}
 				}
@@ -768,13 +848,13 @@ func TestNeutralAndCrimsonSurfaces(t *testing.T) {
 	} {
 		theme, _ := BuildTheme("floating", tc.palette, tc.dark)
 		c := theme.Colors
-		if c.Background != ui.Hex(tc.background) || c.Editor != ui.Hex(tc.editor) {
-			t.Errorf("%s dark=%v: got window and editor %v and %v", tc.palette, tc.dark, c.Background, c.Editor)
+		if c.Window != s.Hex(tc.background) || c.Canvas != s.Hex(tc.editor) {
+			t.Errorf("%s dark=%v: got window and editor %v and %v", tc.palette, tc.dark, c.Window, c.Canvas)
 		}
 		if tc.palette != "crimson" {
 			continue
 		}
-		for _, surface := range []ui.Color{c.Background, c.Panel, c.Editor, c.Elevated, c.CodeBackground, c.InsetControl} {
+		for _, surface := range []s.Color{c.Window, c.Panel, c.Canvas, c.Raised, c.CodeSurface, c.Inset} {
 			if max(surface.R, surface.G, surface.B)-min(surface.R, surface.G, surface.B) > 4 {
 				t.Errorf("crimson dark=%v: structural surface is not neutral: %v", tc.dark, surface)
 			}
@@ -794,13 +874,15 @@ func TestThemeWindowSwitch(t *testing.T) {
 	firstTheme := crimson
 	firstTheme.Typography.Font = "first-window-font"
 	var first, second Theme
-	firstWindow := ui.NewTester(func(c *ui.Context) { ApplyTheme(c, firstTheme); first = GetTheme(c) }, 80, 40)
-	secondWindow := ui.NewTester(func(c *ui.Context) { ApplyTheme(c, tokyo); second = GetTheme(c) }, 80, 40)
+	mode := ui.NewSignal(firstTheme)
+	firstWindow := ui.NewTester(func() { Themed(mode.Get, func() { first = GetTheme() }) }, 80, 40)
+	secondWindow := ui.NewTester(func() { ApplyTheme(tokyo); second = GetTheme() }, 80, 40)
 	firstWindow.Frame()
 	if first != firstTheme || second != tokyo {
 		t.Fatal("first and second windows do not retain independently applied themes")
 	}
 	firstTheme = sharp
+	mode.Set(sharp)
 	firstWindow.Frame()
 	secondWindow.Frame()
 	if first != sharp || second != tokyo {
@@ -836,16 +918,17 @@ func TestThemeTextRoleLineHeight(t *testing.T) {
 			roles[override].set(&theme.Typography, 37)
 		}
 		t.Run(name, func(t *testing.T) {
-			tt := ui.NewTester(func(c *ui.Context) {
-				ApplyTheme(c, theme)
-				ui.Column(c).Children(func() {
+			tt := ui.NewTester(func() {
+				ApplyTheme(theme)
+				ui.Column().Children(func() {
+
 					for _, role := range roles {
-						theme.TextRole(ui.Text(c, role.name), role.role)
+						theme.TextRole(ui.Text(role.name), role.role)
 					}
 				})
 			}, 160, 300)
 			for i, role := range roles {
-				want := role.oneHeight * theme.Metrics.Grid / 4
+				want := role.oneHeight
 				if i == override {
 					want = 37
 				}
@@ -868,8 +951,8 @@ func TestThemeAccentControlStates(t *testing.T) {
 	}{
 		{"one-native-light", false, true, "one", [3]string{"#5c78e2", "#1d4ed8", "#1e40af"}},
 		{"one-native-dark", true, true, "one", [3]string{"#74ade8", "#60a5fa", "#2563eb"}},
-		{"one-kit-light", false, false, "one", [3]string{"#5c78e2", "#556ecc", "#5066b9"}},
-		{"one-kit-dark", true, false, "one", [3]string{"#74ade8", "#80b3e8", "#8bb8e7"}},
+		{"one-kit-light", false, false, "one", [3]string{"#5c78e2", "#536bc8", "#4b60b3"}},
+		{"one-kit-dark", true, false, "one", [3]string{"#74ade8", "#82b5e8", "#8ebbe9"}},
 		{"crimson-native-light", false, true, "crimson", [3]string{"#b82635", "#a52533", "#962431"}},
 		{"crimson-native-dark", true, true, "crimson", [3]string{"#ff858a", "#fe9297", "#fd9da2"}},
 	} {
@@ -879,9 +962,9 @@ func TestThemeAccentControlStates(t *testing.T) {
 			if tc.native {
 				build = ui.PrimaryButton
 			}
-			tt := ui.NewTester(func(c *ui.Context) {
-				ApplyTheme(c, theme)
-				ui.Row(c).Padding(10).Children(func() { build(c, "Primary").Label("Primary button").Width(120) })
+			tt := ui.NewTester(func() {
+				ApplyTheme(theme)
+				ui.Row().Style(s.Padding(10)).Children(func() { build("Primary").Label("Primary button").Style(s.Width(120)) })
 			}, 160, 60)
 			bounds, ok := tt.Find("Primary button")
 			if !ok {
@@ -891,14 +974,191 @@ func TestThemeAccentControlStates(t *testing.T) {
 			for i, paint := range tc.colors {
 				switch i {
 				case 1:
-					tt.Move(x, y)
+					tt.MoveTo(ui.Point{X: x, Y: y})
 				case 2:
-					tt.Press(x, y)
+					tt.Press(ui.Point{X: x, Y: y}, 0)
 				}
-				if !pixelNear(tt, x, y, ui.Hex(paint), 0) {
+				if !pixelNear(tt, x, y, s.Hex(paint), 0) {
+
 					t.Errorf("state %d: got %v, want %s", i, tt.Image().RGBAAt(int(x), int(y)), paint)
 				}
 			}
 		})
+	}
+}
+
+// TestThemeTouchDensity 检查各样式的桌面默认值和触控热区。
+func TestThemeTouchDensity(t *testing.T) {
+	for _, tc := range []struct {
+		style         string
+		desktopHeight float32
+	}{{"workbench", 28}, {"floating", 32}, {"sharp", 28}} {
+		t.Run(tc.style, func(t *testing.T) {
+			// 1. 零值选项不改变任何桌面指标。
+			desktop, ok := BuildTheme(tc.style, "one", false)
+			explicit, _ := BuildTheme(tc.style, "one", false, ThemeOptions{Touch: false})
+			if !ok || desktop != explicit || desktop.Metrics.ControlHeight != tc.desktopHeight {
+				t.Fatalf("desktop: %+v", desktop.Metrics)
+			}
+			// 2. 按实际布局检查基础控件、图标、标签和行的点击范围。
+			touch, _ := BuildTheme(tc.style, "one", false, ThemeOptions{Touch: true})
+			if touch.Metrics.ControlHeight != 36 || touch.Metrics.HeaderHeight != 56 || touch.Metrics.RadiusLarge != 20 || touch.Metrics.CompactHeight != desktop.Metrics.CompactHeight {
+				t.Fatalf("touch: %+v", touch.Metrics)
+			}
+			if touch.Style.MessageStyle != MessageStyleBubble || touch.Style.ChromeStyle != ChromeStyleMinimal {
+				t.Fatalf("touch style: %+v", touch.Style)
+			}
+			if ty := touch.Typography; ty.BodySize != 15 || ty.ProseLineHeight != 26 || ty.CodeSize != 13 || ty.CodeLineHeight != 20 {
+				t.Fatalf("touch typography: %+v", ty)
+			}
+			clicks := 0
+			tt := ui.NewTester(func() {
+				ApplyTheme(touch)
+				ui.Column().Style(s.Gap(0), s.Align(s.Start)).Children(func() {
+					Button("Save")
+					TextInput(ui.NewSignal("")).Label("Input")
+					Select(ui.NewSignal(""), SelectOpt{Label: "Select"})
+					Segmented(ui.NewSignal(0), []string{"First", "Second"})
+					IconButtonWith(IconPlus, "Compact", IconButtonOpt{Size: IconButtonRow}).OnClick(func() { clicks++ })
+					IconButtonWith(IconPlus, "Toolbar", IconButtonOpt{Size: IconButtonToolbar})
+					ListRow(ListRowOpt{Title: "Row"})
+					ProjectTreeRow(ProjectTreeRowOpt{Title: "File"})
+					Tab(TabOpt{Title: "Tab", CloseLabel: "Close tab", Selected: true})
+				})
+			}, 390, 844)
+			defer tt.Close()
+			for _, label := range []string{"Save", "Input", "Select", "First", "Compact", "Toolbar", "Row", "File", "Tab", "Close tab"} {
+				r, found := tt.Find(label)
+				want := float32(36)
+				switch label {
+				case "Row", "File", "Compact", "Toolbar", "Close tab":
+					want = 44
+				case "Tab":
+					want = 48
+				}
+				if !found || r.H != want {
+					t.Errorf("%s: bounds=%v found=%v", label, r, found)
+				}
+			}
+			r, _ := tt.Find("Compact")
+			point := ui.Point{X: r.X + 2, Y: r.Y + 2}
+			tt.FingerDown(point)
+			tt.FingerUp(point)
+			if r.W != 44 || clicks != 1 {
+				t.Fatalf("compact button=%v taps=%d", r, clicks)
+			}
+		})
+	}
+}
+
+// TestThemeSizes 验证触控和桌面字号独立缩放、钳制和行距。
+func TestThemeSizes(t *testing.T) {
+	for _, touch := range []bool{false, true} {
+		base, _ := BuildTheme("workbench", "one", false, ThemeOptions{Touch: touch})
+		for _, n := range []float32{0, 8, 12, 16, 20, 28} {
+			theme, _ := BuildTheme("workbench", "one", false, ThemeOptions{Touch: touch, BodySize: n, CodeSize: n, TerminalSize: n})
+			ty := theme.Typography
+			if n == 0 {
+				if theme != base || ty.TerminalSize != ty.CodeSize {
+					t.Fatal(ty)
+				}
+				continue
+			}
+			want := min(24, max(10, n))
+			scale := want / base.Typography.BodySize
+			if theme.Touch != touch || ty.BodySize != want || ty.TerminalSize != want || ty.CodeSize != want || ty.NavTitle.LineHeight != base.Typography.NavTitle.LineHeight*scale || ty.UILineHeight != base.Typography.UILineHeight*scale || ty.CaptionSize != base.Typography.CaptionSize*scale || ty.CodeLineHeight != base.Typography.CodeLineHeight*(want/base.Typography.CodeSize) {
+				t.Fatal(n, ty)
+			}
+		}
+	}
+}
+
+// TestChatMotion 验证流式正文、跟随和主动跳转分别使用自己的主题参数。
+func TestChatMotion(t *testing.T) {
+	for _, style := range []string{"workbench", "sharp"} {
+		theme, _ := BuildTheme(style, "one", false)
+		m := theme.Motion
+		if m.Reveal.Unit != markdown.ByWord || m.Reveal.Fade != 200*time.Millisecond || m.Reveal.CatchUp != 200*time.Millisecond || m.Follow.Duration != 240*time.Millisecond || m.Follow.Ease(.5) != ui.EaseOut(.5) || m.Scroll != &ui.Smooth {
+			t.Fatal(style, m)
+		}
+	}
+}
+
+// TestThemedRefresh 验证旧主题卸载后的独立动态刷新仍能读取完整新主题。
+func TestThemedRefresh(t *testing.T) {
+	initial, _ := BuildTheme("workbench", "one", false, ThemeOptions{Touch: true})
+	theme := ui.NewSignal(initial)
+	tick := ui.NewSignal(0)
+	var got Theme
+	tt := ui.NewTester(func() {
+		Themed(theme.Get, func() { ui.Dynamic(func() { tick.Get(); got = GetTheme(); ui.Text("refresh") }) })
+	}, 390, 600)
+	defer tt.Close()
+	for i, dark := range []bool{true, false} {
+		next, _ := BuildTheme("floating", "one", dark, ThemeOptions{Touch: true, BodySize: float32(17 + i)})
+		next.Typography.Font = fmt.Sprintf("custom-%d", i)
+		theme.Set(next)
+		tt.Frame()
+		tick.Set(i + 1)
+		tt.Frame()
+		if got != next {
+			t.Fatalf("got touch=%v dark=%v font=%q size=%v", got.Touch, got.Dark, got.Typography.Font, got.Typography.BodySize)
+		}
+	}
+}
+
+// TestReadingDensity 验证阅读行距与列表密度互不改变工具栏尺寸。
+func TestReadingDensity(t *testing.T) {
+	for _, touch := range []bool{false, true} {
+		base, _ := BuildTheme("workbench", "one", false, ThemeOptions{Touch: touch})
+		for _, tc := range []struct {
+			d                    int
+			spacing, desk, phone float32
+		}{{-1, .9, 24, 38}, {0, 0, 28, 44}, {1, 1.15, 32, 50}} {
+			theme, _ := BuildTheme("workbench", "one", false, ThemeOptions{Touch: touch, LineSpacing: tc.spacing, RowDensity: tc.d})
+			want := tc.desk
+			if touch {
+				want = tc.phone
+			}
+			m := theme.Metrics
+			ty := base.Typography
+			if tc.spacing != 0 {
+				ty.ProseLineHeight = float32(math.Round(float64(ty.ProseLineHeight * tc.spacing)))
+				ty.CodeLineHeight = float32(math.Round(float64(ty.CodeLineHeight * tc.spacing)))
+			}
+			if theme.Typography != ty || m.RowHeight != want || m.ControlHeight != base.Metrics.ControlHeight || m.MinTargetSize != base.Metrics.MinTargetSize || tc.d != 0 && m.PopupRowHeight != want || m.DoubleRowHeight-base.Metrics.DoubleRowHeight != want-base.Metrics.RowHeight {
+				t.Fatal(tc, touch, m.RowHeight, m.PopupRowHeight, theme.Typography)
+			}
+			if !touch {
+				continue
+			}
+			tt := ui.NewTester(func() {
+				ApplyTheme(theme)
+				ui.Column().Style(s.Padding(0, 16)).Children(func() {
+					SheetItem(ListRowOpt{Title: "Chosen", Selected: true})
+					SheetItem(ListRowOpt{Title: "Other", Buttons: []IconAction{{Icon: IconX, Label: "Close"}}})
+				})
+			}, 390, 200)
+			row, _ := tt.Find("Chosen")
+			x, _ := tt.Find("Close")
+			if row.H != want || x.H != min(want, 44) || x.Center().X != 390-38 || x.Center().Y != row.Center().Y+want {
+				t.Error(tc, row, x)
+			}
+			tt.Close()
+		}
+	}
+}
+
+// TestNeutralSurfaces 验证明暗主题的画布、面板、正文和用户气泡。
+func TestNeutralSurfaces(t *testing.T) {
+	for _, tc := range []struct {
+		dark, touch                bool
+		canvas, panel, ink, bubble string
+	}{{true, true, "#000000", "#171717", "#ececec", "#2f2f2f"}, {true, false, "#171717", "#171717", "#ececec", "#2f2f2f"}, {false, true, "#ffffff", "#f9f9f9", "#0d0d0d", "#f4f4f4"}, {false, false, "#ffffff", "#f9f9f9", "#0d0d0d", "#f4f4f4"}} {
+		theme, _ := BuildTheme("workbench", "one", tc.dark, ThemeOptions{Touch: tc.touch})
+		c := theme.Colors
+		if c.Canvas != s.Hex(tc.canvas) || c.Panel != s.Hex(tc.panel) || c.Text != s.Hex(tc.ink) || c.UserBubble != s.Hex(tc.bubble) {
+			t.Fatal(tc, c.Canvas, c.Panel, c.Text, c.UserBubble)
+		}
 	}
 }

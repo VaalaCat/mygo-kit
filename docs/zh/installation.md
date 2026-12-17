@@ -78,7 +78,7 @@ func main() {
 
 - 窗口、事件循环和 `mygo.App.Run` 都是应用自己写的，本库不创建它们。
 - `ui.View(view)` 的 `view` 每帧调用一次，所以 `ApplyTheme` 也每帧调用，见[主题](/zh/theming)。
-- `kit.RegisterFonts()` 注册内置的 IBM Plex Sans 和 Lilex，见[字体与图标](/zh/typography)。
+- `kit.RegisterFonts()` 注册内置的 IBM Plex Sans 和 JetBrains Mono，见[字体与图标](/zh/typography)。
 - 想让文字显示中文界面、翻译 MyGo 自带的菜单，见[多语言](/zh/i18n)。
 
 ## 运行画廊

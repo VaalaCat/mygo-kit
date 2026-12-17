@@ -1,17 +1,32 @@
 package kit
 
 import (
+	"math"
 	"strings"
-	"unicode"
 
-	"github.com/egoist/mygo/ui"
+	"github.com/VaalaCat/mygo/style"
+	"github.com/VaalaCat/mygo/ui"
 )
 
 // menuMinWidth 是菜单面板的最小宽度。
-const menuMinWidth = 160
+const (
+	menuMinWidth = 160
+	menuTouchMin = 200
+	menuTouchMax = 280
+	menuInset    = 6
+	menuRadius   = 16
+	menuChevron  = 16
+)
 
 // MenuItem 是菜单的一个条目；Separator 为真时只画一条分隔线，其余字段忽略。
 type MenuItem struct {
+	Rows     func() []MenuItem    // 在当前位置插入随数据变化的菜单行，更新时保留菜单和其他分组。
+	Value    string               // 行尾当前值。
+	Children []MenuItem           // 二级菜单，忽略本行的选择回调。
+	KeepOpen bool                 // 操作后保留菜单，便于连续多选。
+	State    func() MenuItemState // 覆盖静态勾选、禁用、值和说明，读取调用方信号。
+	Checked  bool                 // 在行尾显示选中对勾。
+	Section  string               // 非空时只绘制分组标题，不参与选择。
 	// Icon 是条目图标，14；任一条目有图标时，没有图标的条目也留出图标位，标题对齐。
 	Icon  *ui.SVG
 	Title string
@@ -24,102 +39,122 @@ type MenuItem struct {
 	// Disabled 让条目变淡且不可选，方向键、首字母跳转都会跳过它。
 	Disabled  bool
 	Separator bool
-	// OnSelect 在条目被选中、菜单关闭的那一帧调用。
+	// OnSelect 在选择叶子项时调用；KeepOpen 不关闭菜单。
 	OnSelect func()
 }
 
-type menuButtonKey struct{}
-type contextMenuKey struct{}
-
-// menuState 是一个菜单的打开状态，保存在触发元素上；按键处理在帧之间运行，通过它把结果交给下一帧。
-type menuState struct {
-	open bool
-	// highlighted 是高亮条目在 items 里的序号，-1 表示没有。
-	highlighted int
-	// hoveredItem 是指针当前停留的条目，用来区分「指针移到了新条目」和「指针一直停在原处」，后者不抢键盘的高亮。
-	hoveredItem int
-	// chosen 是按键选中、等待下一帧执行的条目序号，-1 表示没有。
-	chosen int
-	// shown 记录上一帧菜单是否已显示，用来在打开的那一帧把焦点交给面板。
-	shown bool
-	// 右键菜单在指针处打开：pointerOpened 为真时，(pointerX, pointerY) 是指针相对目标元素左上角的位置。
-	pointerOpened      bool
-	pointerX, pointerY float32
-	// selectedText 是右键菜单打开时目标 Selectable 容器里选中的文字，非空时菜单顶部带「复制」。
-	selectedText string
+// MenuItemState 是菜单打开期间可更新的行状态。
+type MenuItemState struct {
+	Checked, Disabled  bool
+	Value, Description string
 }
 
-// newMenuState 返回关闭状态的菜单。
-func newMenuState() menuState { return menuState{highlighted: -1, hoveredItem: -1, chosen: -1} }
+func (item MenuItem) state() MenuItemState {
+	if item.State != nil {
+		return item.State()
+	}
+	return MenuItemState{Checked: item.Checked, Disabled: item.Disabled, Value: item.Value}
+}
 
-// MenuButton 给 trigger 附上点击后在下方弹出的菜单：点击触发元素开关菜单，上下键、Home/End、首字母移动高亮，
-// Enter 选中，Esc 关闭；返回值表示菜单在本帧关闭（Esc、点击外部或触发元素、Tab、选中条目），焦点回到触发元素，
-// 想把焦点放到别处的调用方在返回 true 的那一帧自己设置焦点。
-func MenuButton(c *ui.Context, trigger ui.Element, items []MenuItem) (closed bool) {
-	// 1. 点击切换开关；键盘聚焦时的点击来自 Enter 或 Space，打开后直接高亮第一项。
-	state := ui.Local(trigger, menuButtonKey{}, newMenuState)
-	if trigger.Clicked() {
-		state.open = !state.open
-		state.highlighted = -1
-		if state.open && trigger.FocusVisible() {
-			state.highlighted = nextMenuItem(items, -1, 1)
+var menuOpen = make(map[ui.Element]*ui.Signal[bool])
+
+// MenuButton 给按钮挂载菜单并返回开关。
+func MenuButton(trigger ui.Element, items []MenuItem) *ui.Signal[bool] {
+	// 1. 创建菜单开关并挂载菜单。
+	open := ui.NewSignal(false)
+	MenuButtonWith(trigger, open, items)
+	return open
+}
+
+// MenuButtonWith 给按钮挂载由调用方提供开关的菜单。
+func MenuButtonWith(trigger ui.Element, open *ui.Signal[bool], items []MenuItem) {
+	// 1. 绑定按钮的展开状态和菜单面板。
+	menuOpen[trigger] = open
+	ui.OnCleanup(func() { delete(menuOpen, trigger) })
+	ui.Effect(func() { open.Get(); trigger.Repaint() })
+	menuPanel(trigger.MenuBase(open), ui.Element{}, items)
+}
+
+// IsMenuButtonOpen 按钮的菜单是否打开？
+func IsMenuButtonOpen(trigger ui.Element) bool {
+	// 1. 没有菜单的按钮始终未打开。
+	open := menuOpen[trigger]
+	return open != nil && open.Peek()
+}
+
+// ContextMenu 在指针或键盘位置打开菜单，选中的文字可直接复制。
+func ContextMenu(target ui.Element, items []MenuItem) *ui.Signal[bool] {
+	// 1. 每次打开时读取选区。
+	open := ui.NewSignal(false)
+	menuPanel(ui.ContextMenuBase(target, open), target, items)
+	return open
+}
+
+// menuEntries 在打开时读取选区，复制操作保留当时选中的原文。
+func menuEntries(target ui.Element, entries []MenuItem) []MenuItem {
+	c := ui.Current()
+	items := entries
+	if target.Valid() {
+		if selected := selectedText(target); selected != "" {
+			items = append([]MenuItem{{Icon: IconCopy, Title: text("copy"), OnSelect: func() { c.WriteClipboard(selected) }}, {Separator: true}}, entries...)
 		}
 	}
-	// 2. 菜单显示在触发元素下方。
-	trigger.Expanded(state.open)
-	return menuPanel(c, trigger, state, items)
+	return items
 }
 
-// IsMenuButtonOpen 这个按钮的弹出菜单是否打开？在调用 MenuButton 后读取本帧结果。
-func IsMenuButtonOpen(trigger ui.Element) bool {
-	return ui.Local(trigger, menuButtonKey{}, newMenuState).open
+// renderMenuItems 按原顺序绘制固定条目和动态列表。
+func renderMenuItems(items []MenuItem, draw func(MenuItem, bool)) {
+	// 1. 仅替换有变化的分组，其他条目保留焦点与子菜单。
+	for i, item := range items {
+		if item.Rows != nil {
+			ui.Dynamic(func() { renderMenuItems(item.Rows(), draw) })
+			continue
+		}
+		draw(item, i > 0 && !items[i-1].Separator)
+	}
 }
 
-// ContextMenu 给 target 附上右键菜单：右键时在指针处弹出，目标有焦点时 Shift+F10 或菜单键在目标下方弹出，键盘和选中行为与 MenuButton 相同。
-// target 是 Selectable 文字容器时，右键同样弹出这个菜单而不是系统的文字菜单，拖选不受影响；
-// 打开时有选中文字，菜单顶部多一项「复制」，复制的就是选中的文字。Selectable 容器必须自己就是 target：挂在它的祖先上，
-// 容器内的文字仍然显示系统菜单。返回值含义同 MenuButton：菜单在本帧关闭。
-func ContextMenu(c *ui.Context, target ui.Element, items []MenuItem) (closed bool) {
-	// 1. 向 MyGo 声明 target 有右键菜单，右键就不再交给文字的系统菜单；这个空菜单没有条目、不会弹出，
-	// 它的构建函数只在右键或菜单键唤出菜单时运行，借此得知菜单被唤出。
-	state := ui.Local(target, contextMenuKey{}, newMenuState)
-	summoned := false
-	target.ContextMenu(func(*ui.Menu) { summoned = true })
-	// 2. 右键记下指针相对目标的位置和选中的文字。
-	if summoned {
-		x, y, _ := target.PointerPosition()
-		*state = newMenuState()
-		state.open, state.pointerOpened, state.pointerX, state.pointerY = true, true, x, y
-		state.selectedText = selectedText(target)
-	}
-	// 3. 键盘唤出时菜单贴着目标下缘，第一项高亮；这个快捷键由目标认领，MyGo 不再替它唤出空菜单。
-	if target.Shortcut(ui.Shift, ui.KeyF10) || target.Shortcut(0, ui.KeyContextMenu) {
-		*state = newMenuState()
-		state.open = true
-		state.selectedText = selectedText(target)
-		state.highlighted = nextMenuItem(contextMenuItems(c, state, items), -1, 1)
-	}
-	menuItems := contextMenuItems(c, state, items)
-	// 4. 指针处打开时，菜单锚在目标内一个零尺寸的点上；其余情况以目标为锚点。
-	anchor := target
-	if state.open && state.pointerOpened {
-		ui.Overlay(c, func() {
-			anchor = ui.Box(c).Key("kit-context-menu-point").Size(0, 0).AttachTo(target, ui.AnchorTopLeft, ui.AnchorTopLeft).Margin(state.pointerY, 0, 0, state.pointerX)
+// MenuSheet 为已有打开信号挂载带标题的底部菜单。
+func MenuSheet(open *ui.Signal[bool], title string, items []MenuItem) {
+	BottomSheet(open, title, func() {
+		hasIcon := false
+		for _, item := range items {
+			if item.Icon != nil && !item.Separator {
+				hasIcon = true
+				break
+			}
+		}
+
+		renderMenuItems(items, func(item MenuItem, _ bool) {
+			if item.Separator {
+				SheetSeparator()
+				return
+			}
+			if item.Section != "" {
+				SheetSection(item.Section)
+				return
+			}
+			ui.DynamicOn(item.state, func(st MenuItemState) {
+				meta := st.Value
+				if meta == "" {
+					meta = item.Shortcut
+				}
+				row := SheetItem(ListRowOpt{Title: item.Title, Selected: st.Checked, Description: st.Description, Icon: item.Icon, ReserveIconSlot: hasIcon, Meta: meta, Disabled: st.Disabled})
+				if len(item.Children) > 0 {
+					MenuButton(row, item.Children)
+					return
+				}
+				row.OnClick(func() {
+					if !item.KeepOpen {
+						open.Set(false)
+					}
+					if item.OnSelect != nil {
+						item.OnSelect()
+					}
+				})
+			})
 		})
-	}
-	return menuPanel(c, anchor, state, menuItems)
-}
-
-// contextMenuItems 返回右键菜单的条目：打开时有选中文字就在顶部加「复制」和分隔线。
-func contextMenuItems(c *ui.Context, state *menuState, items []MenuItem) []MenuItem {
-	// 1. 没有选中文字时就是调用方的条目。
-	if state.selectedText == "" {
-		return items
-	}
-	// 2. 复制的是打开菜单那一刻选中的文字。
-	copyText := state.selectedText
-	copyItem := MenuItem{Icon: IconCopy, Title: text(c, "copy"), OnSelect: func() { c.WriteClipboard(copyText) }}
-	return append([]MenuItem{copyItem, {Separator: true}}, items...)
+	})
 }
 
 // selectedText 返回 Selectable 容器当前选中的文字，段落之间用换行连接；没有选中时返回空串。
@@ -132,177 +167,370 @@ func selectedText(target ui.Element) string {
 	return strings.Join(parts, "\n")
 }
 
-// menuPanel 绘制菜单面板和条目，处理选中、悬停高亮和键盘；面板打开时拿到焦点，关闭时框架把焦点还给原来的元素。
-// 返回值表示上一帧显示的面板在本帧关闭了。
-func menuPanel(c *ui.Context, anchor ui.Element, state *menuState, items []MenuItem) (closed bool) {
-	// 1. 上一帧按键已选定条目：先关闭菜单，再在本帧执行。
-	t := GetTheme(c)
-	picked := state.chosen
-	state.chosen = -1
-	if picked >= 0 {
-		state.open = false
-	}
-	if !state.open {
-		state.highlighted, state.hoveredItem = -1, -1
-	}
-	hasIcon := false
-	for _, item := range items {
-		hasIcon = hasIcon || item.Icon != nil
-	}
-	// 2. 面板：自己绘制外观，Esc 和点击外部由 PopoverBase 关闭。
-	panel := ui.PopoverBase(c, anchor, &state.open, func(panel ui.Element) {
-		StylePopupPanel(c, panel).Role(ui.RoleMenu).Focusable().FocusRing(false).MinWidth(menuMinWidth)
-		pointerOnItem := false
-		for i, item := range items {
-			// 3. 分隔线上下各留 4，不参与导航。
-			if item.Separator {
-				MenuSeparator(c)
-				continue
-			}
-			row := stylePopupRow(&t, ui.Row(c.Key(i)), false).Gap(t.Space(2)).Role(ui.RoleMenuItem).Label(item.Title).Disabled(item.Disabled)
-			styleButtonCursor(row)
-			// 4. 指针移到新条目时跟随高亮；一直停着不动则让键盘决定高亮。
-			if !item.Disabled && row.Hovered() {
-				pointerOnItem = true
-				if state.hoveredItem != i {
-					state.hoveredItem, state.highlighted = i, i
-				}
-			}
-			highlighted := state.highlighted == i
-			row.Draw(func(p *ui.Painter, r ui.Rect) {
-				paintPopupChoice(p, r, &t, row, state.highlighted == i)
-			})
-			if highlighted {
-				panel.ActiveDescendant(row)
-			}
-			if row.Clicked() {
-				picked = i
-				state.open = false
-			}
-			// 5. 图标位、标题、右对齐的快捷键；危险项整行用危险色。
-			color := t.Colors.Text
-			if item.Danger {
-				color = t.Colors.Danger
-			} else if item.Secondary {
-				color = t.Colors.Muted
-			}
-			row.TextColor(color)
-			row.Children(func() {
-				switch {
-				case item.Icon != nil:
-					iconSlot(c, item.Icon, menuIconColor(&t, item))
-				case hasIcon:
-					ui.Box(c).Size(IconSizeLarge, IconSizeLarge).Shrink(0)
-				}
-				t.TextRole(ui.Text(c, item.Title).SingleLine().Grow(1).Shrink(1).MinWidth(0), TextUI)
-				if item.Shortcut != "" {
-					t.TextRole(ui.Text(c, item.Shortcut).SingleLine().Shrink(0), TextCaption).TextColor(t.Colors.Muted)
-				}
-			})
-		}
-		if !pointerOnItem {
-			state.hoveredItem = -1
-		}
-		panel.HandleInput(func(ev ui.InputEvent) bool { return handleMenuInput(state, items, ev) })
-	})
-	// 6. 面板在打开的那一帧拿到焦点；这要在浮层记下它打开时的焦点之后，关闭时框架才把焦点还给触发元素。
-	if panel.Valid() && !state.shown {
-		panel.Focus()
-	}
-	closed = state.shown && !panel.Valid()
-	state.shown = panel.Valid()
-	// 7. 条目被选中的那一帧调用 OnSelect。
-	if picked >= 0 && picked < len(items) && items[picked].OnSelect != nil {
-		items[picked].OnSelect()
-	}
-	return closed
-}
-
 // menuIconColor 返回条目图标颜色：危险项用危险色，其余用次要色。
-func menuIconColor(t *Theme, item MenuItem) ui.Color {
+func menuIconColor(t *Theme, item MenuItem) style.Color {
 	if item.Danger {
 		return t.Colors.Danger
 	}
-	return t.Colors.Muted
+	return t.RowIcons().Foreground
 }
 
-// handleMenuInput 处理菜单面板收到的按键和文字，返回是否已处理；它在帧之间运行，只修改 state，条目的选中留给下一帧执行。
-func handleMenuInput(state *menuState, items []MenuItem, ev ui.InputEvent) bool {
-	// 1. 方向键、Home/End、Enter、Space 和 Tab 只在没有修饰键时响应。
-	switch ev.Kind {
-	case ui.InputKeyDown:
-		// Shift+Tab 与 Tab 一样关闭菜单，焦点交给框架。
-		if ev.Key == ui.KeyTab && ev.Mods == ui.Shift {
-			state.open = false
-			return true
+// menuPanel 让按钮和长按菜单共享选区、焦点与关闭栈。
+func menuPanel(menu *ui.MenuParts, target ui.Element, entries []MenuItem) {
+	// 1. 选择触控菜单的弹出位置。
+	t := GetTheme()
+	var placement []ui.Placement
+	if t.Touch {
+		p := ui.Placement{Side: ui.SideBottom, Align: style.End, Offset: t.Space(2), EdgeMargin: t.Space(3)}
+		if target.Valid() {
+			p.Align = style.Start
+			p.Offset = 0
 		}
-		if ev.Mods != 0 {
-			return false
-		}
-		switch ev.Key {
-		case ui.KeyDown:
-			state.highlighted = nextMenuItem(items, state.highlighted, 1)
-		case ui.KeyUp:
-			state.highlighted = nextMenuItem(items, state.highlighted, -1)
-		case ui.KeyHome:
-			state.highlighted = nextMenuItem(items, -1, 1)
-		case ui.KeyEnd:
-			state.highlighted = nextMenuItem(items, -1, -1)
-		case ui.KeyEnter, ui.KeySpace:
-			if state.highlighted >= 0 {
-				state.chosen = state.highlighted
-			}
-		case ui.KeyTab:
-			state.open = false
-		default:
-			return false
-		}
-		return true
-	// 2. 首字母跳转：从当前高亮之后找标题以该字母开头的可选条目，到末尾回到开头。
-	case ui.InputText:
-		letter, ok := firstLetter(ev.Text)
-		if !ok {
-			return false
-		}
-		for step := 1; step <= len(items); step++ {
-			i := (max(state.highlighted, -1) + step + len(items)) % len(items)
-			item := items[i]
-			if item.Separator || item.Disabled {
-				continue
-			}
-			if first, ok := firstLetter(item.Title); ok && first == letter {
-				state.highlighted = i
-				return true
-			}
-		}
-		return false
+		placement = append(placement, p)
 	}
-	return false
+	// 2. 挂载按实际锚点缩放和淡入淡出的一级菜单。
+	menu.Popup(func(panel ui.Element) {
+		items := menuEntries(target, entries)
+		styleMenuCard(t, panel, menu.Trigger, target.Valid(), false)
+		closed := style.Opacity(0)
+		if !t.Motion.Reduced {
+			closed = style.Of(style.Scale(.9), closed)
+		}
+		panel.Style(ui.Animate(&ui.Transition{Animation: t.Motion.micro(), Colors: true, Pose: true, Opacity: true}), style.Enter(closed), style.Exit(closed))
+		menuRows(t, menu, panel, items, false)
+	}, placement...)
 }
 
-// nextMenuItem 返回从 from 出发、沿 direction（1 向下、-1 向上）的下一个可选条目序号，跳过禁用项和分隔线，到头后绕回；
-// from 为 -1 时 direction 为 1 取第一项、为 -1 取最后一项；没有可选条目时返回 -1。
-func nextMenuItem(items []MenuItem, from, direction int) int {
-	// 1. 最多走一圈。
-	n := len(items)
-	for step := 1; step <= n; step++ {
-		var i int
-		if from < 0 && direction < 0 {
-			i = n - step
+// styleMenuCard 限制菜单宽度和当前方向可用高度，长列表仍能滚动。
+func styleMenuCard(t Theme, panel, anchor ui.Element, context, nested bool) {
+	size := ui.Current().Size()
+	if t.Touch && nested {
+		StyleMenuPanel(panel)
+	} else {
+		StylePopupPanel(panel)
+	}
+	panel.Style(style.MinWidth(menuMinWidth), style.Overflow(style.Scroll), style.MaxHeight(func() float32 {
+		h := size.Get().Height
+		r := anchor.Bounds()
+		if nested && !t.Touch {
+			return h - t.Space(2)
+		}
+		if !context {
+			h = max(r.Y, h-r.Y-r.H)
+		}
+		gap := t.Space(2)
+		if t.Touch {
+			gap = t.Space(5)
+			if nested {
+				h += r.H
+				gap = t.Space(3)
+			}
+			if context {
+				gap = t.Space(6)
+			}
+		}
+		return max(0, h-gap)
+	}))
+	if !t.Touch {
+		return
+	}
+	panel.Style(style.Margin(0), style.Padding(menuInset-1), style.Radius(menuRadius), style.MinWidth(menuTouchMin), style.MaxWidth(menuTouchMax))
+	if nested {
+		panel.Style(style.MaxWidth(style.Auto))
+	}
+}
+
+// menuRows 只让真实菜单项参加键盘导航。子菜单由原生浮层栈控制焦点和关闭。
+func menuRows(t Theme, menu *ui.MenuParts, panel ui.Element, items []MenuItem, nested bool) {
+	// 1. 触控子菜单展开时缩小并调暗父菜单。
+	keyboard := ui.NewSignal(false)
+	dim := ui.NewSignal(false)
+	opacity := ui.AnimateTo(func() float32 {
+		if dim.Get() {
+			return .35
+		}
+		return 1
+	}, t.Motion.micro())
+	retreat := ui.NewAnimated(1, *t.Motion.Panel)
+	if t.Touch && !nested {
+		ui.Watch(dim.Get, func(open, _ bool) {
+			if open {
+				retreat.Set(.97)
+			} else {
+				retreat.Animate(1, t.Motion.disclosure(t.Motion.DisclosureClose))
+			}
+		})
+		panel.Style(style.Dynamic(func() style.Attr {
+			if dim.Get() {
+				return style.Background(t.Colors.MenuDimmed)
+			}
+			return style.Background(t.Colors.Raised)
+		}), ui.LivePose(func() style.Transform {
+			scale := retreat.Get()
+			if scale == 1 {
+				return style.Transform{}
+			}
+			return style.Transform{Scale: scale, OriginX: style.Frac(.5), OriginY: style.Frac(0)}
+		}))
+	}
+	hasIcon, hasChecks := false, false
+	for _, item := range items {
+		hasIcon = hasIcon || item.Icon != nil
+		hasChecks = hasChecks || item.Checked || item.State != nil || item.Rows != nil
+	}
+	// 2. 桌面允许悬停打开子菜单；触控要求点击，并消费点在子菜单外的手势。
+	submenuOpt := ui.SubmenuOpt{}
+	if t.Touch {
+		submenuOpt = ui.SubmenuOpt{ClickOnly: true, SwallowOutside: true}
+	}
+	decorate := func(el ui.Element) {
+		if !t.Touch {
+			return
+		}
+		if !nested {
+			el.Style(ui.LiveOpacity(opacity.Get))
+		}
+	}
+	renderMenuItems(items, func(item MenuItem, separate bool) {
+		if item.Separator {
+			MenuSeparator()
+			return
+		}
+		if item.Section != "" {
+			if separate {
+				MenuSeparator()
+			}
+			decorate(RowDescription(item.Section).Style(style.Padding(t.Space(1), t.RowInset()), style.NoShrink(true)))
+			return
+		}
+		var row ui.Element
+		var sub *ui.MenuParts
+		if !nested && len(item.Children) > 0 {
+			sub = menu.Submenu(submenuOpt)
+			row = sub.Trigger
 		} else {
-			i = ((from+direction*step)%n + n) % n
+			row = menu.Item()
+			if item.KeepOpen {
+				row.KeepOpen()
+			}
+			if item.OnSelect != nil {
+				row.OnClick(item.OnSelect)
+			}
 		}
-		if !items[i].Separator && !items[i].Disabled {
-			return i
+		st := ui.NewMemo(item.state)
+		stylePopupRow(&t, row, false).Style(style.Gap(t.Space(2))).Label(item.Title).Disabled(func() bool { return st.Get().Disabled })
+		decorate(row)
+		if hasChecks {
+			row.Checked(func() bool { return st.Get().Checked })
 		}
-	}
-	return -1
-}
-
-// firstLetter 返回文字的第一个非空白字符的小写形式。
-func firstLetter(s string) (rune, bool) {
-	for _, r := range strings.TrimSpace(s) {
-		return unicode.ToLower(r), true
-	}
-	return 0, false
+		styleButtonCursor(row)
+		if t.Touch {
+			row.Style(style.Radius(t.NestedRadius(menuRadius, menuInset)), style.Height(func() float32 {
+				if st.Get().Description != "" {
+					return t.Metrics.DoubleRowHeight
+				}
+				return t.Metrics.RowHeight
+			}), style.Pressed(style.Background(t.Colors.ActiveOverlay)), style.Dynamic(func() style.Attr {
+				if keyboard.Get() {
+					return style.FocusVisible(style.Background(t.Colors.HoverOverlay))
+				}
+				return style.Attr{}
+			})).FocusRing(false)
+			row.OnKey(func(k ui.KeyEvent) bool {
+				switch k.Key {
+				case ui.KeyUp, ui.KeyDown, ui.KeyHome, ui.KeyEnd:
+					keyboard.Set(true)
+				}
+				return false
+			})
+		} else {
+			row.Style(style.Dynamic(func() style.Attr {
+				if st.Get().Description != "" {
+					return style.Of(style.Height(style.Auto), style.MinHeight(t.Metrics.PopupRowHeight), style.Padding(t.Space(1), t.RowInset()))
+				}
+				return style.Height(t.Metrics.PopupRowHeight)
+			}))
+			row.Draw(func(p *ui.Painter, r ui.Rect) { paintPopupChoice(p, r, &t, row, row.Focused()) })
+		}
+		ink := t.Colors.Text
+		if item.Danger {
+			ink = t.Colors.Danger
+		} else if item.Secondary {
+			ink = t.Colors.TextSecondary
+		}
+		row.Style(style.TextColor(ink))
+		label := func(reserveIcon bool) {
+			if item.Icon != nil {
+				iconSlot(item.Icon, menuIconColor(&t, item))
+			} else if reserveIcon {
+				ListRowIconSlot()
+			}
+			ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(0)).Children(func() {
+				t.TextRole(ui.Text(item.Title).Style(style.SingleLine(true), style.Ellipsis("…"), style.MinWidth(0)), TextUI)
+				ui.Show(func() bool { return st.Get().Description != "" }, func() {
+					t.TextRole(ui.Text(func() string { return st.Get().Description }).Style(style.SingleLine(true), style.Ellipsis("…")), TextCaption).Style(style.TextColor(t.Colors.TextMetadata))
+				})
+			})
+		}
+		var valueText ui.Element
+		row.Children(func() {
+			label(hasIcon)
+			ui.Show(func() bool { return st.Get().Value != "" }, func() {
+				valueText = t.TextRole(ui.Text(func() string { return st.Get().Value }).Style(style.SingleLine(true), style.Shrink(1), style.MinWidth(0), style.Ellipsis("…")), TextCaption).Style(style.TextColor(t.Colors.TextMetadata))
+				if t.Touch && sub != nil {
+					valueText.Style(style.MaxWidth(style.Percent(50)))
+				}
+			})
+			if item.Shortcut != "" {
+				t.TextRole(ui.Text(item.Shortcut).Style(style.SingleLine(true), style.NoShrink(true)), TextCaption).Style(style.TextColor(t.Colors.TextSecondary))
+			}
+			if sub != nil {
+				ui.Icon(IconChevronRight).Style(style.Width(menuChevron), style.Height(menuChevron), style.NoShrink(true), style.TextColor(t.Colors.TextMetadata))
+			} else if hasChecks {
+				ui.DynamicOn(func() bool { return st.Get().Checked }, func(checked bool) {
+					if !t.Touch {
+						popupChoiceCheck(&t, checked)
+					} else if checked {
+						ui.Icon(IconCheck).Style(style.Width(t.Metrics.IconRow), style.Height(t.Metrics.IconRow), style.NoShrink(true), style.TextColor(t.Colors.Accent))
+					}
+				})
+			}
+		})
+		if sub == nil {
+			return
+		}
+		if !t.Touch {
+			sub.Popup(func(card ui.Element) {
+				styleMenuCard(t, card, row, false, true)
+				menuRows(t, sub, card, item.Children, true)
+			}, ui.Placement{Side: ui.SideRight, Offset: 2})
+			return
+		}
+		size, window, safeArea := panel.Size(), ui.Current().Size(), ui.Current().SafeArea()
+		ui.DynamicOn(func() bool { size.Get(); return panel.LayoutBounds().Center().X > window.Get().Width/2 }, func(right bool) {
+			align := style.Start
+			if right {
+				align = style.End
+			}
+			sub.Popup(func(card ui.Element) {
+				styleMenuCard(t, card, row, false, true)
+				ui.Watch(card.Size().Get, func(z, _ ui.Size) { dim.Set(z.Width > 0) })
+				ui.OnCleanup(func() { dim.Set(false) })
+				parent := panel.LayoutBounds()
+				safe := safeArea.Peek()
+				margin := t.Space(3)
+				left, rightEdge := safe.Left+margin, window.Peek().Width-safe.Right-margin
+				width := min(float32(math.Round(float64(parent.W)*1.5)), rightEdge-left)
+				height := t.Metrics.RowHeight + 2*menuInset
+				anchor := row.LayoutBounds()
+				value := valueText.LayoutBounds()
+				measure := card.Size()
+				// Enter 不接受布局宽高。按浮层实测尺寸裁剪，避免缩放文字和改变锚边。
+				closed := func() style.Inset {
+					z := measure.Get()
+					h := z.Height
+					up := card.AttachedPlacement().Side == ui.SideTop
+					if h == 0 {
+						h = height + 2*t.Space(1) + 1
+						for _, entry := range item.Children {
+							switch {
+							case entry.Separator:
+								h += 2*t.Space(1) + 1
+							case entry.state().Description != "":
+								h += t.Metrics.DoubleRowHeight
+							default:
+								h += t.Metrics.RowHeight
+							}
+						}
+						up = anchor.Center().Y > window.Peek().Height/2 && anchor.Y-menuInset+h > window.Peek().Height-t.Space(3)
+					}
+					crop := style.Inset{Radius: menuRadius}
+					if right {
+						crop.Left = width - parent.W
+					} else {
+						crop.Right = width - parent.W
+					}
+					if up {
+						crop.Top = h - height
+					} else {
+						crop.Bottom = h - height
+					}
+					return crop
+				}
+				card.Style(style.Width(width), ui.Animate(&ui.Transition{Animation: *t.Motion.Panel, Colors: true, ClipInset: true, ExitDuration: t.Motion.DisclosureClose}), style.Dynamic(func() style.Attr {
+					crop := style.Of(style.ClipInset(closed()), style.BorderColor(t.Colors.Border.Alpha(0)))
+					if !dim.Get() {
+						return style.Of(crop, style.Exit(crop))
+					}
+					return style.Of(style.ClipInset(style.Inset{Radius: menuRadius}), style.BorderColor(t.Colors.Border), style.Enter(crop), style.Exit(crop))
+				}), ui.LivePose(func() style.Transform {
+					scale := retreat.Get()
+					// 按原生浮层钳制后的横坐标补齐与父卡的差值。
+					halfRetreat := (1 - scale) * anchor.W / 2
+					anchorX, cardX := anchor.X+halfRetreat, parent.X
+					if right {
+						anchorX = anchor.X + anchor.W - halfRetreat - width
+						cardX = parent.X + parent.W - width
+					}
+					dx := cardX - max(left, min(anchorX, rightEdge-width))
+					y := anchor.Y + anchor.H - parent.Y
+					if card.AttachedPlacement().Side == ui.SideTop {
+						y -= anchor.H
+					}
+					return style.Transform{X: dx, Y: y * (1 - scale)}
+				}))
+				// 内容和箭头沿裁剪边同步平移，保留原始文字尺度。
+				move := func(offset func(style.Inset) style.Transform, final style.Transform) style.Attr {
+					return style.Of(ui.Animate(&ui.Transition{Animation: *t.Motion.Panel, Pose: true, ExitDuration: t.Motion.DisclosureClose}), style.Dynamic(func() style.Attr {
+						start := style.Pose(offset(closed()))
+						if !dim.Get() {
+							return style.Of(start, style.Exit(start))
+						}
+						return style.Of(style.Pose(final), style.Exit(start))
+					}))
+				}
+				// 浮层离场只保留自身有过渡的直接子节点。标题和箭头分开退回，避免标题跟着空容器提前卸载。
+				reserve := false
+				for _, entry := range item.Children {
+					if entry.Icon != nil {
+						reserve = true
+						break
+					}
+				}
+				iconOffset := float32(0)
+				if item.Icon == nil && hasIcon != reserve {
+					iconOffset = t.RowIcons().Slot + t.Space(2)
+					if reserve {
+						iconOffset = -iconOffset
+					}
+				}
+				header := stylePopupRow(&t, sub.Item().KeepOpen(), false).Style(style.Gap(t.Space(2)), style.TextColor(ink), style.PaddingEnd(t.RowInset()+menuChevron+t.Space(2))).Label(item.Title).OnClick(sub.Close)
+				header.Style(ui.Animate(&ui.Transition{Animation: *t.Motion.Panel, Pose: true, ClipInset: true, ExitDuration: t.Motion.DisclosureClose}), style.Dynamic(func() style.Attr {
+					c := closed()
+					start := style.Of(style.X(c.Left+iconOffset), style.Y(c.Top))
+					exit := style.Exit(start, style.ClipInset(style.Inset{Right: menuChevron}))
+					if !dim.Get() {
+						return style.Of(start, exit)
+					}
+					return exit
+				}))
+				header.Children(func() { label(reserve) })
+				// 当前值留在原触发行的相同位置，收回时与原文重合。
+				if value.W > 0 {
+					crop := closed()
+					t.TextRole(ui.Text(func() string { return st.Get().Value }), TextCaption).PassThrough(true).Style(style.Position(style.Absolute), style.Left(value.X-parent.X+crop.Left-1), style.Top(menuInset-1+value.Y-anchor.Y+crop.Top), style.Width(value.W), style.TextColor(t.Colors.TextMetadata), style.SingleLine(true), style.Ellipsis("…"), ui.Animate(&ui.Transition{Animation: t.Motion.micro(), Opacity: true, ExitDuration: t.Motion.DisclosureClose}), style.Opacity(func() float32 {
+						if dim.Get() {
+							return 0
+						}
+						return 1
+					}), style.Exit(style.Opacity(1)))
+				}
+				ui.Icon(IconChevronRight).PassThrough(true).Style(style.Position(style.Absolute), style.Top(menuInset-1+(t.Metrics.RowHeight-menuChevron)/2), style.Right(t.RowInset()+menuInset-1), style.Width(menuChevron), style.Height(menuChevron), style.TextColor(t.Colors.TextMetadata), move(func(c style.Inset) style.Transform { return style.Transform{X: -c.Right, Y: c.Top} }, style.Transform{Rotate: 90}))
+				ui.Column().Style(style.Gap(0), style.NoShrink(true), move(func(c style.Inset) style.Transform { return style.Transform{Y: c.Top} }, style.Transform{})).Children(func() {
+					MenuSeparator().Style(style.MarginX(t.RowInset()), style.MarginTop(menuInset), style.MarginBottom(t.Space(1)-2))
+					menuRows(t, sub, card, item.Children, true)
+				})
+			}, ui.Placement{Side: ui.SideBottom, Align: align, Offset: -(t.Metrics.RowHeight + menuInset), EdgeMargin: t.Space(3)})
+		})
+	})
 }

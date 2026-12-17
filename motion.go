@@ -1,30 +1,31 @@
 package kit
 
 import (
-	"github.com/egoist/mygo/ui"
+	"github.com/VaalaCat/mygo/style"
+	"github.com/VaalaCat/mygo/ui"
 	"github.com/go-text/typesetting/segmenter"
 	"strings"
 	"time"
 )
 
 // Fade 更新元素可见透明度；系统或主题请求减少动画时立即到达目标。
-func Fade(c *ui.Context, element ui.Element, visible bool) ui.Element {
-	// 1. 隐藏中的内容立即退出交互，透明度只影响绘制。
-	target := float32(0)
-	if visible {
-		target = 1
-	}
-	t := GetTheme(c)
-	if !visible {
-		element.Disabled(true)
+func Fade(element ui.Element, visible *ui.Signal[bool]) ui.Element {
+	// 1. 隐藏时立即停止交互，透明度跟随动画。
+	t := GetTheme()
+	c := ui.Current()
+	element.Disabled(func() bool { return !visible.Get() })
+	target := func() float32 {
+		if visible.Get() {
+			return 1
+		}
+		return 0
 	}
 	if t.Motion.Reduced || c.Preferences().ReduceMotion {
-		return element.Opacity(target)
+		return element.Style(ui.LiveOpacity(target))
 	}
-	return element.Opacity(element.Animate("kit-fade", target, t.Motion.Fade))
+	return element.Style(ui.LiveOpacity(ui.AnimateTo(target, t.Motion.micro())))
 }
 
-type morphKey struct{}
 type morphGlyph struct {
 	text string
 	id   uint64
@@ -37,40 +38,38 @@ type morphTextState struct {
 }
 
 // MorphText 显示单行状态文字，只对变化字素短上推并渐显；共同前后缀及中段匹配保持身份，纯追加不动画。
-func MorphText(c *ui.Context, value string) ui.Element {
+func MorphText[V ui.StringValue](value V) ui.Element {
 	// 1. 按字素更新有限匹配结果，不拆分组合字符。
-	theme := GetTheme(c)
-	root := ui.Row(c).Gap(0).AlignItems(ui.Center)
-	state := ui.Local(root, morphKey{}, func() morphTextState { return morphTextState{} })
-	if state.glyphs == nil || state.text != value {
-		state.update(value, c.Now())
-	}
-	reduced := theme.Motion.Reduced || c.Preferences().ReduceMotion
+	c := ui.Current()
+	theme := GetTheme()
+	root := ui.Row().Style(style.Gap(0), style.Align(style.Center))
 
-	// 2. 相同变化时刻的连续字素组成文本 run；节点透明度支持真正的 0。
+	state := &morphTextState{}
 	root.Children(func() {
-		for start := 0; start < len(state.glyphs); {
-			glyph := state.glyphs[start]
-			end := start + 1
-			for end < len(state.glyphs) && state.glyphs[end].born.Equal(glyph.born) {
-				end++
-			}
-			var content strings.Builder
-			for _, part := range state.glyphs[start:end] {
-				content.WriteString(part.text)
-			}
-			element := theme.TextRole(ui.Text(c.Key(glyph.id), content.String()).NoWrap().Shrink(0), TextUI)
-			if !reduced && !glyph.born.IsZero() {
-				elapsed := c.Now().Sub(glyph.born)
-				duration := theme.Motion.Fade
-				if duration > 0 && elapsed < duration {
-					alpha := max(0, min(1, float32(elapsed)/float32(duration)))
-					element.Opacity(alpha).Translate(0, 3*(1-alpha))
-					c.AnimationFrame()
+		ui.Dynamic(func() {
+			state.update(documentText(value), c.Now())
+			reduced := theme.Motion.Reduced || c.Preferences().ReduceMotion
+			for start := 0; start < len(state.glyphs); {
+				glyph := state.glyphs[start]
+				end := start + 1
+				for end < len(state.glyphs) && state.glyphs[end].born.Equal(glyph.born) {
+					end++
 				}
+				var content strings.Builder
+				for _, part := range state.glyphs[start:end] {
+					content.WriteString(part.text)
+				}
+				element := theme.TextRole(ui.Text(content.String()).Key(glyph.id).Style(style.NoWrap(true), style.NoShrink(true)), TextUI)
+				if !reduced && !glyph.born.IsZero() {
+					elapsed := c.Now().Sub(glyph.born)
+					duration := theme.Motion.Fade
+					if duration > 0 && elapsed < duration {
+						element.Style(style.Enter(style.Opacity(0), style.Y(3)), ui.Animate(&ui.Transition{Animation: theme.Motion.morph(duration - elapsed), Opacity: true, Pose: true}))
+					}
+				}
+				start = end
 			}
-			start = end
-		}
+		})
 	})
 
 	return root.Label(value)
@@ -152,4 +151,46 @@ func textGraphemes(value string) []string {
 		result = append(result, string(iterator.Grapheme().Text))
 	}
 	return result
+}
+
+// ComposerTransition 让输入区操作槽在出现与收起时只过渡宽度与透明度。
+func ComposerTransition(t Theme) style.Attr {
+	return style.Of(ui.Animate(&ui.Transition{Animation: t.Motion.micro(), Width: true, Opacity: true}), style.Enter(style.Collapse(true), style.Opacity(0)), style.Exit(style.Collapse(true), style.Opacity(0)))
+}
+
+// microTransition 由 MyGo 持有离场快照，关闭时立即交还焦点和输入，不延长模态层生命周期。
+func microTransition(t Theme, scale bool) style.Attr {
+	from := style.Opacity(0)
+	if scale {
+		from = style.Of(from, style.Scale(.97))
+	}
+	return style.Of(ui.Animate(&ui.Transition{Animation: t.Motion.micro(), Opacity: true, Pose: scale}), style.Enter(from), style.Exit(from))
+}
+
+// motionProgress 让可反向的面板和按钮共用进度，弹簧完全停止后才卸载。
+func motionProgress(open func() bool, animation ui.Animation) (*ui.Animated, func() bool) {
+	progress := ui.NewAnimated(0, animation)
+	ui.Effect(func() {
+		if open() {
+			progress.Set(1)
+		} else {
+			progress.Set(0)
+		}
+	})
+	return progress, func() bool { return open() || !progress.Settled() || progress.Get() > 0 }
+}
+
+// ContentFade 让同一位置的图标或文字内容切换时交叉淡化。
+func ContentFade(t Theme) ui.ContentTransition {
+	return ui.ContentTransition{Animation: t.Motion.micro()}
+}
+
+// FadeTransition 为动态页面或浮动提示设置成对的进退场淡化。
+func FadeTransition(t Theme) style.Attr { return microTransition(t, false) }
+
+// Banner 在所在区域右上角显示不拦截输入的轻量状态提示。
+func Banner(message string) ui.Element {
+	t := GetTheme()
+	gap := t.Space(2)
+	return ui.Box().Style(FadeTransition(t), style.Position(style.Absolute), style.Right(gap), style.Top(gap), style.Padding(t.Space(1), gap), style.Background(t.Colors.Raised), style.BorderWidth(1), style.BorderColor(t.Colors.Border)).PassThrough(true).Children(func() { t.TextRole(ui.Text(message), TextCaption).PassThrough(true) })
 }

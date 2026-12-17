@@ -2,46 +2,49 @@ package main
 
 import (
 	kit "github.com/VaalaCat/mygo-kit"
-	"github.com/egoist/mygo/ui"
+	s "github.com/VaalaCat/mygo/style"
+	"github.com/VaalaCat/mygo/ui"
 )
 
 var (
-	inputValue     string
-	invalidValue   = "not a valid name"
-	readOnlyValue  = "provider-id"
-	searchValue    string
-	longLeading    = "/Users/example/projects/workspace/packages/application/internal/desktop/very/long/nested/directory/name"
-	borderless     string
-	areaBorderless string
+	inputValue     = ui.NewSignal("")
+	invalidValue   = ui.NewSignal("not a valid name")
+	readOnlyValue  = ui.NewSignal("provider-id")
+	searchValue    = ui.NewSignal("")
+	longLeading    = ui.NewSignal("/Users/example/projects/workspace/packages/application/internal/desktop/very/long/nested/directory/name")
+	borderless     = ui.NewSignal("")
+	areaBorderless = ui.NewSignal("")
 )
 
 func init() {
-	register(page{name: "Input", order: 11, view: func(c *ui.Context) {
-		pageBody(c, func() {
-			sectionTitle(c, t(c, "TextInput"))
-			kit.TextInput(c.Key("gallery-input"), &inputValue).Label(t(c, "Name")).Placeholder(t(c, "A project name"))
-			sectionTitle(c, t(c, "TextArea"))
-			kit.TextArea(c.Key("gallery-area"), &inputValue).Label(t(c, "Description")).Placeholder(t(c, "Multi-line text and IME")).Height(100)
-			kit.Divider(c, kit.DividerHorizontal)
-			sectionTitle(c, t(c, "Invalid"))
-			kit.TextInputWith(c.Key("gallery-invalid"), &invalidValue, kit.InputOpt{Invalid: true}).Label(t(c, "Invalid name"))
+	register(page{name: "Input", order: 11, view: func() {
+		pageBody(func() {
+			sectionTitle(t("TextInput"))
+
+			kit.TextInput(inputValue).Placeholder(t("A project name")).Label(t("Name"))
+			sectionTitle(t("TextArea"))
+			kit.TextArea(inputValue).Placeholder(t("Multi-line text and IME")).Label(t("Description")).Style(s.Height(100))
+			kit.Divider(kit.DividerHorizontal)
+			sectionTitle(t("Invalid"))
+			kit.TextInputWith(invalidValue, kit.InputOpt{Invalid: true}).Label(t("Invalid name"))
 			// 只读值没有边线和底色，看起来就是一段可选中复制的文字；文字起点、28 高与普通输入一致，放进 Field 时与可编辑字段对齐。
-			sectionTitle(c, t(c, "ReadOnly (a plain selectable value, aligned with editable fields)"))
-			kit.Field(c, kit.FieldOpt{Label: t(c, "Provider ID")}, func() ui.Element {
-				return kit.TextInputWith(c.Key("gallery-readonly"), &readOnlyValue, kit.InputOpt{ReadOnly: true})
+			sectionTitle(t("ReadOnly (a plain selectable value, aligned with editable fields)"))
+			kit.Field(kit.FieldOpt{Label: t("Provider ID")}, func() ui.Element {
+				return kit.TextInputWith(readOnlyValue, kit.InputOpt{ReadOnly: true}).Element
 			})
-			kit.Field(c, kit.FieldOpt{Label: t(c, "Name (editable, for comparison)")}, func() ui.Element {
-				return kit.TextInput(c.Key("gallery-readonly-peer"), &inputValue).Placeholder(t(c, "A project name"))
+			kit.Field(kit.FieldOpt{Label: t("Name (editable, for comparison)")}, func() ui.Element {
+				return kit.TextInput(inputValue).Placeholder(t("A project name")).Element
 			})
-			sectionTitle(c, t(c, "Leading icon"))
-			kit.TextInputWith(c.Key("gallery-search"), &searchValue, kit.InputOpt{Leading: kit.IconSearch, Placeholder: t(c, "Search")}).Label(t(c, "Search"))
-			sectionTitle(c, t(c, "Leading icon with long text (the text is clipped beside the icon)"))
-			kit.TextInputWith(c.Key("gallery-long"), &longLeading, kit.InputOpt{Leading: kit.IconFolder}).Label(t(c, "Directory"))
-			sectionTitle(c, t(c, "Borderless (the surrounding box decides the look)"))
-			box := ui.Column(c).Gap(0).Padding(kit.GetTheme(c).Space(3)).Radius(kit.GetTheme(c).Metrics.RadiusLarge)
+			sectionTitle(t("Leading icon"))
+			kit.TextInputWith(searchValue, kit.InputOpt{Leading: kit.IconSearch, Placeholder: t("Search")}).Label(t("Search"))
+			sectionTitle(t("Leading icon with long text (the text is clipped beside the icon)"))
+			kit.TextInputWith(longLeading, kit.InputOpt{Leading: kit.IconFolder}).Label(t("Directory"))
+			sectionTitle(t("Borderless (the surrounding box decides the look)"))
+
+			box := ui.Column().Style(s.Gap(0), s.Padding(kit.GetTheme().Space(3)), s.Radius(kit.GetTheme().Metrics.RadiusLarge))
 			box.Children(func() {
-				kit.TextAreaWith(c.Key("gallery-borderless-area"), &areaBorderless, kit.InputOpt{Borderless: true, Placeholder: t(c, "Message")}).Label(t(c, "Message")).MinHeight(kit.GetTheme(c).Space(12))
-				kit.TextInputWith(c.Key("gallery-borderless"), &borderless, kit.InputOpt{Borderless: true, Leading: kit.IconSearch, Placeholder: t(c, "Filter")}).Label(t(c, "Filter"))
+				kit.TextAreaWith(areaBorderless, kit.InputOpt{Borderless: true, Placeholder: t("Message")}).Label(t("Message")).Style(s.MinHeight(kit.GetTheme().Space(12)))
+				kit.TextInputWith(borderless, kit.InputOpt{Borderless: true, Leading: kit.IconSearch, Placeholder: t("Filter")}).Label(t("Filter"))
 			})
 		})
 	}})

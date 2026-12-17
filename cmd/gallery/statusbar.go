@@ -2,25 +2,28 @@ package main
 
 import (
 	kit "github.com/VaalaCat/mygo-kit"
-	"github.com/egoist/mygo/ui"
+	s "github.com/VaalaCat/mygo/style"
+	"github.com/VaalaCat/mygo/ui"
 )
 
-var statusActive bool
+var statusActive = ui.NewSignal(false)
 
 func init() {
-	register(page{name: "StatusBar", order: 24, view: func(c *ui.Context) {
-		ui.Column(c).Grow(1).Children(func() {
-			ui.Spacer(c)
-			kit.StatusBar(c, func() {
-				button := kit.StatusButton(c.Key("status-left"), kit.IconPanelLeft, t(c, "Toggle sidebar"), statusActive)
-				kit.Tooltip(c, button, t(c, "Toggle sidebar"))
-				if button.Clicked() {
-					statusActive = !statusActive
-				}
-				ui.Text(c, t(c, "Connected"))
-				ui.Spacer(c)
-				kit.StatusButton(c.Key("status-bottom"), kit.IconPanelBottom, t(c, "Terminal"), false)
-				kit.StatusButton(c.Key("status-right"), kit.IconPanelRight, t(c, "Outline"), true)
+	register(page{name: "StatusBar", order: 24, view: func() {
+		ui.Column().Style(s.Grow(1)).Children(func() {
+			ui.Spacer()
+			kit.StatusBar(func() {
+				ui.DynamicOn(statusActive.Get, func(active bool) {
+					button := kit.StatusButton(kit.IconPanelLeft, t("Toggle sidebar"), active)
+					kit.Tooltip(button, t("Toggle sidebar"))
+					button.OnClick(func() {
+						statusActive.Set(!statusActive.Peek())
+					})
+				})
+				ui.Text(t("Connected"))
+				ui.Spacer()
+				kit.StatusButton(kit.IconPanelBottom, t("Terminal"), false)
+				kit.StatusButton(kit.IconPanelRight, t("Outline"), true)
 			})
 		})
 	}})

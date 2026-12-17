@@ -1,7 +1,8 @@
 package kit
 
 import (
-	"github.com/egoist/mygo/ui"
+	s "github.com/VaalaCat/mygo/style"
+	"github.com/VaalaCat/mygo/ui"
 	"slices"
 	"strings"
 	"testing"
@@ -20,24 +21,26 @@ func TestMotion(t *testing.T) {
 		}
 	}
 	// 2. 纯追加立即显示，替换渐显在规定时间结束。
-	text := "hello"
+	text := ui.NewSignal("hello")
 	theme := OneLight()
-	tt := ui.NewTester(func(c *ui.Context) { ApplyTheme(c, theme); MorphText(c, text) }, 400, 100)
-	text = "hello world"
+	mode := ui.NewSignal(theme)
+	tt := ui.NewTester(func() { Themed(mode.Get, func() { MorphText(text) }) }, 400, 100)
+	text.Set("hello world")
 	tt.Frame()
 	if !tt.HasText("hello world") {
 		t.Fatal(tt.Texts())
 	}
-	text = "changed"
+	text.Set("changed")
 	tt.Frame()
 	tt.Advance(time.Second)
-	if tt.FramePending() {
+	if tt.FrameRequested() {
 		t.Fatal("animation never stopped")
 	}
 	theme.Motion.Reduced = true
-	text = "静态文字"
+	mode.Set(theme)
+	text.Set("静态文字")
 	tt.Frame()
-	if !tt.HasText(text) || tt.FramePending() {
+	if !tt.HasText(text.Peek()) || tt.FrameRequested() {
 		t.Fatal("reduced motion still animates")
 	}
 }
@@ -45,29 +48,32 @@ func TestMotion(t *testing.T) {
 // TestMorphStableGlyphs 验证共同后缀在变化首帧仍保持可见，不随变化字符一起淡入。
 func TestMorphStableGlyphs(t *testing.T) {
 	// 1. 读取 a.ts 改成 b.ts 时，扩展名保持原有像素。
-	value := "读取a.ts"
+	value := ui.NewSignal("读取a.ts")
 	prefixWidth := float32(0)
 	changedStart, changedWidth := float32(0), float32(0)
-	tt := ui.NewTester(func(c *ui.Context) {
+	tt := ui.NewTester(func() {
+
 		theme := OneLight()
 		theme.Typography.Font = "monospace"
-		ApplyTheme(c, theme)
-		prefixWidth, _ = c.MeasureText(0, ui.Span{Text: "读取a.", Font: "monospace", Size: 14})
-		changedStart, _ = c.MeasureText(0, ui.Span{Text: "读取", Font: "monospace", Size: 14})
-		changedWidth, _ = c.MeasureText(0, ui.Span{Text: "b", Font: "monospace", Size: 14})
-		MorphText(c, value)
+		ApplyTheme(theme)
+
+		prefixWidth = ui.ShapeText("读取a.", s.Of(s.Font("monospace"), s.FontSize(14)), 0).Width
+		changedStart = ui.ShapeText("读取", s.Of(s.Font("monospace"), s.FontSize(14)), 0).Width
+		changedWidth = ui.ShapeText("b", s.Of(s.Font("monospace"), s.FontSize(14)), 0).Width
+		MorphText(value)
 	}, 400, 100)
 	before := tt.Image()
-	r, ok := tt.Find(value)
+	r, ok := tt.Find(value.Peek())
 	if !ok {
 		t.Fatal(tt.Texts())
 	}
-	value = "读取b.ts"
+	value.Set("读取b.ts")
 	tt.Frame()
 	after := tt.Image()
 	ink := 0
 	for y := 0; y < int(r.H); y++ {
 		for x := int(prefixWidth); x < int(r.W); x++ {
+
 			a := before.RGBAAt(int(r.X)+x, int(r.Y)+y)
 			b := after.RGBAAt(int(r.X)+x, int(r.Y)+y)
 			if a != b {
@@ -107,12 +113,50 @@ func TestMorphStableGlyphs(t *testing.T) {
 		t.Fatalf("changed glyph did not fade: %d -> %d", initialInk, finalInk)
 	}
 	// 3. 超长变化不做二次复杂度匹配或动画，但保留全文。
-	value = strings.Repeat("a", 300)
+	value.Set(strings.Repeat("a", 300))
 	tt.Frame()
 	tt.Advance(time.Second)
-	value = strings.Repeat("b", 300)
+	value.Set(strings.Repeat("b", 300))
 	tt.Frame()
-	if !tt.HasText(value) || tt.FramePending() {
+	if !tt.HasText(value.Peek()) || tt.FrameRequested() {
 		t.Fatal("long text did not fall back to static display")
+	}
+}
+
+// TestMotionPresets 验证两套微过渡时长与面板弹簧、滚动曲线互不干扰。
+func TestMotionPresets(t *testing.T) {
+	for _, tc := range []struct {
+		id string
+		ms int
+	}{{"workbench", 120}, {"floating", 120}, {"sharp", 60}} {
+		theme, _ := BuildTheme(tc.id, "one", false)
+		m := theme.Motion
+		if m.micro().Duration != time.Duration(tc.ms)*time.Millisecond || m.TooltipDelay != 600*time.Millisecond || m.Panel.Spring != ui.Snappy.Spring || m.Scroll.Spring != ui.Smooth.Spring || theme.Colors.Scrim != s.RGBA(0, 0, 0, .4) {
+			t.Fatal(tc, m)
+		}
+	}
+}
+
+// TestDisclosureProgress 验证自定义正文读取同一套展开、收起进度。
+func TestDisclosureProgress(t *testing.T) {
+	for _, instant := range []bool{false, true} {
+		open := ui.NewSignal(false)
+		var progress *ui.Animated
+		tt := ui.NewTester(func() { ApplyTheme(OneLight()); progress = DisclosureProgress(open, instant); Banner("Running") }, 390, 200)
+		open.Set(true)
+		tt.Frame()
+		if (progress.Peek() == 1) != instant {
+			t.Errorf("instant=%v progress=%v", instant, progress.Peek())
+		}
+		tt.Advance(time.Second)
+		if progress.Peek() != 1 || !tt.HasText("Running") {
+			t.Fatal(tt.Texts())
+		}
+		open.Set(false)
+		tt.Advance(time.Second)
+		if progress.Peek() != 0 {
+			t.Fatal(progress.Peek())
+		}
+		tt.Close()
 	}
 }

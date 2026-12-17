@@ -2,88 +2,92 @@ package main
 
 import (
 	kit "github.com/VaalaCat/mygo-kit"
-	"github.com/egoist/mygo/ui"
+	s "github.com/VaalaCat/mygo/style"
+	"github.com/VaalaCat/mygo/ui"
 )
 
 var (
-	fieldName, fieldBadName, fieldBaseURL = "my-provider", "not a valid id", "https://api.example.com/v1"
-	fieldProtocol                         = "openai-chat"
-	fieldInherit                          = true
+	fieldName, fieldBadName, fieldBaseURL = ui.NewSignal("my-provider"), ui.NewSignal("not a valid id"), ui.NewSignal("https://api.example.com/v1")
+	fieldProtocol                         = ui.NewSignal("openai-chat")
+	fieldInherit                          = ui.NewSignal(true)
 
-	settingsAppearance                                        = 0
-	settingsReduceMotion, settingsNotify                      bool
-	settingsTheme                                             = "One Light"
-	settingsProviderID, settingsProviderURL, settingsProvider = "openai", "https://api.openai.com/v1", "openai-chat"
+	settingsAppearance                                        = ui.NewSignal(0)
+	settingsReduceMotion, settingsNotify                      = ui.NewSignal(false), ui.NewSignal(false)
+	settingsTheme                                             = ui.NewSignal("One Light")
+	settingsProviderID, settingsProviderURL, settingsProvider = ui.NewSignal("openai"), ui.NewSignal("https://api.openai.com/v1"), ui.NewSignal("openai-chat")
 )
 
 func init() {
-	register(page{name: "Field", order: 52, view: func(c *ui.Context) {
-		theme := kit.GetTheme(c)
-		pageBody(c, func() {
-			sectionTitle(c, t(c, "Field: label above, description or error below (16 between fields)"))
-			ui.Column(c).Width(360).Gap(theme.Space(4)).Children(func() {
-				kit.Field(c.Key("name"), kit.FieldOpt{Label: t(c, "Provider ID"), Description: t(c, "Used in config.yaml and as the model prefix.")}, func() ui.Element {
-					return kit.TextInputWith(c.Key("name-input"), &fieldName, kit.InputOpt{Placeholder: "openai"})
+	register(page{name: "Field", order: 52, view: func() {
+		theme := kit.GetTheme()
+		pageBody(func() {
+			sectionTitle(t("Field: label above, description or error below (16 between fields)"))
+
+			ui.Column().Style(s.Width(360), s.Gap(theme.Space(4))).Children(func() {
+				kit.Field(kit.FieldOpt{Label: t("Provider ID"), Description: t("Used in config.yaml and as the model prefix.")}, func() ui.Element {
+					return kit.TextInputWith(fieldName, kit.InputOpt{Placeholder: "openai"}).Element
 				})
-				kit.Field(c.Key("bad"), kit.FieldOpt{Label: t(c, "Name"), Description: t(c, "Hidden while there is an error."), Error: t(c, "Only letters, digits and dashes.")}, func() ui.Element {
-					return kit.TextInputWith(c.Key("bad-input"), &fieldBadName, kit.InputOpt{Invalid: true})
+				kit.Field(kit.FieldOpt{Label: t("Name"), Description: t("Hidden while there is an error."), Error: t("Only letters, digits and dashes.")}, func() ui.Element {
+					return kit.TextInputWith(fieldBadName, kit.InputOpt{Invalid: true}).Element
 				})
-				kit.Field(c.Key("url"), kit.FieldOpt{Label: t(c, "Base URL")}, func() ui.Element {
-					return kit.TextInputWith(c.Key("url-input"), &fieldBaseURL, kit.InputOpt{ReadOnly: true})
+				kit.Field(kit.FieldOpt{Label: t("Base URL")}, func() ui.Element {
+					return kit.TextInputWith(fieldBaseURL, kit.InputOpt{ReadOnly: true}).Element
 				})
-				kit.Field(c.Key("protocol"), kit.FieldOpt{Label: t(c, "Protocol"), Description: t(c, "Wire format of the provider.")}, func() ui.Element {
-					return kit.Select(c.Key("protocol-select"), &fieldProtocol, kit.SelectOpt{Bordered: true, Options: []kit.SelectOption{{Value: "openai-chat", Label: "OpenAI Chat"}, {Value: "anthropic", Label: "Anthropic"}}})
+				kit.Field(kit.FieldOpt{Label: t("Protocol"), Description: t("Wire format of the provider.")}, func() ui.Element {
+					return kit.Select(fieldProtocol, kit.SelectOpt{Bordered: true, Options: []kit.SelectOption{{Value: "openai-chat", Label: "OpenAI Chat"}, {Value: "anthropic", Label: "Anthropic"}}})
 				})
-				kit.Field(c.Key("inherit"), kit.FieldOpt{Label: t(c, "Inherit settings"), Description: t(c, "Use the default provider's headers.")}, func() ui.Element {
-					return kit.Switch(c.Key("inherit-switch"), &fieldInherit, "")
+				kit.Field(kit.FieldOpt{Label: t("Inherit settings"), Description: t("Use the default provider's headers.")}, func() ui.Element {
+					return kit.Switch(fieldInherit, "")
 				})
 			})
-			kit.Divider(c, kit.DividerHorizontal)
-			sectionTitle(c, t(c, "FieldMessage"))
-			ui.Column(c).Gap(theme.Space(1)).Children(func() {
-				kit.FieldMessage(c, kit.MessageDescription, t(c, "A description in muted text."))
-				kit.FieldMessage(c, kit.MessageWarning, t(c, "A warning in the warning color."))
-				kit.FieldMessage(c, kit.MessageError, t(c, "An error in the danger color."))
+			kit.Divider(kit.DividerHorizontal)
+			sectionTitle(t("FieldMessage"))
+
+			ui.Column().Style(s.Gap(theme.Space(1))).Children(func() {
+				kit.FieldMessage(kit.MessageDescription, t("A description in muted text."))
+				kit.FieldMessage(kit.MessageWarning, t("A warning in the warning color."))
+				kit.FieldMessage(kit.MessageError, t("An error in the danger color."))
 			})
-			kit.Divider(c, kit.DividerHorizontal)
-			sectionTitle(c, t(c, "InlineHint"))
-			ui.Column(c).Width(280).Background(theme.Colors.Panel).Children(func() {
-				kit.InlineHint(c.Key("loading"), t(c, "Loading…"), true)
-				kit.InlineHint(c.Key("empty"), t(c, "No conversations yet"), false)
+			kit.Divider(kit.DividerHorizontal)
+			sectionTitle(t("InlineHint"))
+
+			ui.Column().Style(s.Width(280), s.Background(theme.Colors.Panel)).Children(func() {
+				kit.InlineHint(t("Loading…"), true)
+				kit.InlineHint(t("No conversations yet"), false)
 			})
 		})
 	}})
-	register(page{name: "Settings form", order: 53, view: func(c *ui.Context) {
-		theme := kit.GetTheme(c)
+	register(page{name: "Settings form", order: 53, view: func() {
+		theme := kit.GetTheme()
 		options := []kit.SelectOption{{Value: "One Light", Label: "One Light"}, {Value: "One Dark", Label: "One Dark"}}
-		kit.SettingPage(c, t(c, "Settings"), func() {
-			kit.Button(c.Key("revert"), t(c, "Revert"))
-			kit.PrimaryButton(c.Key("apply"), t(c, "Apply"))
+		kit.SettingPage(t("Settings"), func() {
+			kit.Button(t("Revert"))
+			kit.PrimaryButton(t("Apply"))
 		}, func() {
-			kit.SettingSection(c.Key("general"), t(c, "General"), func() {
-				kit.SettingRow(c.Key("appearance"), t(c, "Appearance"), t(c, "System follows the operating system."), func() {
-					kit.Segmented(c.Key("appearance-segmented"), &settingsAppearance, []string{t(c, "System"), t(c, "Light"), t(c, "Dark")}).Label(t(c, "Appearance"))
-				})
-				kit.SettingRow(c.Key("theme"), t(c, "Color theme"), "", func() {
-					kit.Select(c.Key("theme-select"), &settingsTheme, kit.SelectOpt{Bordered: true, Options: options}).Label(t(c, "Color theme")).Width(theme.Space(40))
-				})
-				kit.SettingRow(c.Key("motion"), t(c, "Reduce motion"), t(c, "Turns off transitions and spinners."), func() {
-					kit.Switch(c.Key("motion-switch"), &settingsReduceMotion, "").Label(t(c, "Reduce motion"))
-				})
-				kit.SettingRow(c.Key("notify"), t(c, "Notify when a turn finishes"), "", func() {
-					kit.Switch(c.Key("notify-switch"), &settingsNotify, "").Label(t(c, "Notify"))
-				})
+			kit.SettingSection(t("General"), func() {
+				kit.FormRow(kit.FormRowOpt{Title: t("Appearance"), Description: t("System follows the operating system."), Kind: kit.FormKindValue, Control: func() {
+					kit.Segmented(settingsAppearance, []string{t("System"), t("Light"), t("Dark")}).Label(t("Appearance"))
+				}})
+				kit.FormRow(kit.FormRowOpt{Title: t("Color theme"), Description: "", Kind: kit.FormKindValue, Control: func() {
+					kit.Select(settingsTheme, kit.SelectOpt{Bordered: true, Options: options}).Label(t("Color theme")).Style(s.Width(theme.Space(40)))
+				}})
+				kit.FormRow(kit.FormRowOpt{Title: t("Reduce motion"), Description: t("Turns off transitions and spinners."), Kind: kit.FormKindValue, Control: func() {
+					kit.Switch(settingsReduceMotion, "").Label(t("Reduce motion"))
+				}})
+				kit.FormRow(kit.FormRowOpt{Title: t("Notify when a turn finishes"), Description: "", Kind: kit.FormKindValue, Control: func() {
+					kit.Switch(settingsNotify, "").Label(t("Notify"))
+				}})
 			})
-			kit.SettingSection(c.Key("provider"), t(c, "Model provider"), func() {
-				ui.Column(c).Padding(theme.Space(3)).Gap(theme.Space(4)).Children(func() {
-					kit.Field(c.Key("provider-id"), kit.FieldOpt{Label: t(c, "Provider ID")}, func() ui.Element {
-						return kit.TextInputWith(c.Key("provider-id-input"), &settingsProviderID, kit.InputOpt{ReadOnly: true})
+			kit.SettingSection(t("Model provider"), func() {
+				ui.Column().Style(s.Padding(theme.Space(3)), s.Gap(theme.Space(4))).Children(func() {
+					kit.Field(kit.FieldOpt{Label: t("Provider ID")}, func() ui.Element {
+						return kit.TextInputWith(settingsProviderID, kit.InputOpt{ReadOnly: true}).Element
 					})
-					kit.Field(c.Key("provider-url"), kit.FieldOpt{Label: t(c, "Base URL"), Description: t(c, "Include the /v1 suffix.")}, func() ui.Element {
-						return kit.TextInputWith(c.Key("provider-url-input"), &settingsProviderURL, kit.InputOpt{})
+					kit.Field(kit.FieldOpt{Label: t("Base URL"), Description: t("Include the /v1 suffix.")}, func() ui.Element {
+						return kit.TextInputWith(settingsProviderURL, kit.InputOpt{}).Element
 					})
-					kit.Field(c.Key("provider-protocol"), kit.FieldOpt{Label: t(c, "Protocol")}, func() ui.Element {
-						return kit.Select(c.Key("provider-protocol-select"), &settingsProvider, kit.SelectOpt{Bordered: true, Options: []kit.SelectOption{{Value: "openai-chat", Label: "OpenAI Chat"}, {Value: "anthropic", Label: "Anthropic"}}})
+					kit.Field(kit.FieldOpt{Label: t("Protocol")}, func() ui.Element {
+						return kit.Select(settingsProvider, kit.SelectOpt{Bordered: true, Options: []kit.SelectOption{{Value: "openai-chat", Label: "OpenAI Chat"}, {Value: "anthropic", Label: "Anthropic"}}})
 					})
 				})
 			})

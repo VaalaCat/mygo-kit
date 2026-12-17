@@ -2,35 +2,39 @@ package main
 
 import (
 	kit "github.com/VaalaCat/mygo-kit"
-	"github.com/egoist/mygo/ui"
+	s "github.com/VaalaCat/mygo/style"
+	"github.com/VaalaCat/mygo/ui"
 )
 
-var progressValue float32 = .42
+var progressValue = ui.NewSignal(float32(.42))
 
 func init() {
-	register(page{name: "Progress", order: 23, view: func(c *ui.Context) {
-		pageBody(c, func() {
-			ui.Row(c).Gap(16).AlignItems(ui.Center).Children(func() {
+	register(page{name: "Progress", order: 23, view: func() {
+		pageBody(func() {
+			ui.Row().Style(s.Gap(16), s.Align(s.Center)).Children(func() {
 				for _, value := range []float32{0, .14, .25, .5, .84, .85, .94, .95, 1} {
-					kit.ProgressRing(c, value, 20)
+					kit.ProgressRing(value, 20)
 				}
 			})
-			sectionTitle(c, t(c, "ProgressBar (4 high)"))
-			ui.Column(c).Gap(8).Width(320).Children(func() {
-				for _, value := range []float32{0, .25, progressValue, 1} {
-					kit.ProgressBar(c, value)
-				}
+			sectionTitle(t("ProgressBar (4 high)"))
+			ui.Column().Style(s.Gap(8), s.Width(320)).Children(func() {
+				kit.ProgressBar(0)
+				kit.ProgressBar(.25)
+				ui.DynamicOn(progressValue.Get, func(v float32) { kit.ProgressBar(v) })
+				kit.ProgressBar(1)
 			})
-			sectionTitle(c, t(c, "Context usage"))
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				kit.ProgressRing(c, progressValue, 16)
-				ui.Text(c, t(c, "Context window")).TextColor(kit.GetTheme(c).Colors.Muted)
-				if kit.Button(c.Key("less"), "−10%").Clicked() {
-					progressValue = max(progressValue-.1, 0)
-				}
-				if kit.Button(c.Key("more"), "+10%").Clicked() {
-					progressValue = min(progressValue+.1, 1)
-				}
+			sectionTitle(t("Context usage"))
+			ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+				ui.DynamicOn(progressValue.Get, func(v float32) { kit.ProgressRing(v, 16) })
+
+				ui.Text(t("Context window")).Style(s.TextColor(kit.GetTheme().Colors.TextSecondary))
+
+				kit.Button("−10%").OnClick(func() {
+					progressValue.Set(max(progressValue.Peek()-.1, 0))
+				})
+				kit.Button("+10%").OnClick(func() {
+					progressValue.Set(min(progressValue.Peek()+.1, 1))
+				})
 			})
 		})
 	}})

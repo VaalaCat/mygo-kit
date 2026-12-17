@@ -1,17 +1,31 @@
 package kit
 
 import (
-	"github.com/egoist/mygo/ui"
+	s "github.com/VaalaCat/mygo/style"
+	"github.com/VaalaCat/mygo/ui"
 )
 
 // ListRowOpt 描述 ListRow 的内容和状态。
 type ListRowOpt struct {
+	ReserveIconSlot bool // 同组有图标时，纯文字行保留相同的前导位。
+	Group           bool // 分组头由展开状态确定箭头。
+	Expanded        bool
+	Meta            string        // 与标题同行的元信息。
+	LiveMeta        func() string // 非空时替代 Meta，原位更新文字。
+	Buttons         []IconAction  // 行尾最多两项操作。
+
+	// PopoverHighlight 是浮层中各行共用的高亮项；为空时按普通列表行绘制。
+	PopoverHighlight *ui.Signal[ui.Element]
+	// Setting 使用设置小节的齐边样式。
+	Setting bool
+	Dialog  bool // 弹窗列表在窄屏下沿用底部面板的操作列。
 	// Icon 是行首图标，14，画在 16 宽的图标位中央；为空时不留图标位。
 	Icon *ui.SVG
 	// Leading 绘制固定 16 宽的前置位，替代 Icon；空函数仍保留位置。
 	Leading     func()
 	Title       string
-	TitleSuffix string // 紧接标题的次要文字。
+	LiveTitle   func() string // 非空时替代 Title，原位更新文字。
+	TitleSuffix string        // 紧接标题的次要文字。
 	// Description 非空时显示两行：普通行高 44，菜单行高 40。说明用 12/16 次要色单行截断。
 	Description string
 	Selected    bool
@@ -20,92 +34,153 @@ type ListRowOpt struct {
 	Depth int
 	// Trailing 画行尾的状态或徽标；单行时与标题按基线对齐，两行时在整行垂直居中。
 	Trailing func()
-	// Actions 画行尾的操作按钮（28 见方的 IconButton）；只在悬停、选中或键盘聚焦到行内时显示，不显示时仍占位，行内容不会跳动。
-	Actions func()
 }
 
 // RowTitle 绘制列表和表单的主标题或选中值。
-func RowTitle(c *ui.Context, title string) ui.Element {
-	t := GetTheme(c)
-	return t.TextRole(ui.Text(c, title), TextUI).TextColor(t.Colors.Text)
+func RowTitle(title string) ui.Element {
+	t := GetTheme()
+
+	return t.TextRole(ui.Text(title), TextUI).Style(s.TextColor(t.Colors.Text))
 }
 
 // RowDescription 绘制行内说明、路径和计数，使用小号次要文字。
-func RowDescription(c *ui.Context, description string) ui.Element {
-	t := GetTheme(c)
-	return t.TextRole(ui.Text(c, description), TextCaption).TextColor(t.Colors.Muted)
+func RowDescription(description string) ui.Element {
+	t := GetTheme()
+
+	return t.TextRole(ui.Text(description), TextCaption).Style(s.TextColor(t.Colors.TextSecondary))
 }
 
 // ListRow 创建整行列表项：28 高（带说明时 44），整行是一个按钮，调用方用 Clicked 响应选择，用 FillWidth、Key、Label 调整。
 // 图标在 16 宽的图标位里居中，标题和行尾文字按基线对齐；Popover 内沿用菜单行高及对勾。
-func ListRow(c *ui.Context, opt ListRowOpt) ui.Element {
-	return listRow(c, opt, false)
+func ListRow(opt ListRowOpt) ui.Element {
+	return listRow(opt, false)
 }
 
 // PanelListRow 绘制面板列表项，保留普通行的布局，使用直角选中底色和焦点边线。
-func PanelListRow(c *ui.Context, opt ListRowOpt) ui.Element {
-	return listRow(c, opt, true)
+func PanelListRow(opt ListRowOpt) ui.Element {
+	return listRow(opt, true)
 }
 
-func listRow(c *ui.Context, opt ListRowOpt, panel bool) ui.Element {
+func listRow(opt ListRowOpt, panel bool) ui.Element {
 	// 1. 行高、缩进和内边距：文字起点在 12 加每级 16；有图标按钮时右侧留 8（按钮自带 7 内留白且避开 3~7 的悬浮滚动条），无按钮留 12。
-	t := GetTheme(c)
-	height, top := t.Metrics.ControlHeight, float32(0)
+	t := GetTheme()
+	height, top := t.Metrics.RowHeight, float32(0)
 	if opt.Description != "" {
-		// 两行的文字块 36 高，上下各留 Space(1)，行共 44 高。
-		height, top = t.Metrics.HeaderHeight+t.Space(2), t.Space(1)
+		height, top = t.Metrics.DoubleRowHeight, t.Space(1)
 	}
-	right := t.Space(3)
-	if opt.Actions != nil {
-		right = t.Space(2)
+	right := t.RowInset()
+	if len(opt.Buttons) > 0 {
+		right = t.Metrics.RowActionInset
+		if opt.Dialog && t.Touch && t.isSheetDialog(ui.Current().Size().Peek().Width) {
+			right = 0
+		}
 	}
-	row := ui.ButtonBase(c).Gap(t.Space(2)).Justify(ui.Start).AlignItems(ui.Center).Radius(0).Label(opt.Title + opt.TitleSuffix).Disabled(opt.Disabled)
-	popover := *ui.Local(c.Root(), popoverRowsKey{}, func() *popoverChoices { return nil }) != nil
+	row := ui.ButtonBase().Style(s.Gap(t.Space(2)), s.Justify(s.Start), s.Align(s.Center), s.Radius(0)).Disabled(opt.Disabled)
+	if opt.LiveTitle == nil {
+		row.Label(opt.Title + opt.TitleSuffix)
+	} else {
+		row.Label(func() string { return opt.LiveTitle() + opt.TitleSuffix })
+	}
+	titleText := func() ui.Element {
+		if opt.LiveTitle == nil {
+			return TextWithMutedSuffix(opt.Title, opt.TitleSuffix)
+		}
+		if opt.TitleSuffix == "" {
+			return ui.Text(opt.LiveTitle)
+		}
+		return ui.RichText(func() { ui.Text(opt.LiveTitle); ui.Text(opt.TitleSuffix).Style(s.TextColor(t.Colors.TextSecondary)) })
+	}
+
+	popover := opt.PopoverHighlight != nil
+	setting := !popover && opt.Setting
 	if popover {
 		stylePopupRow(&t, row, opt.Description != "")
 	} else {
-		row.Height(height).Padding(top, right, top, t.Space(3)+float32(opt.Depth)*t.Space(4))
+		left := t.RowInset()
+		if setting && !t.Touch {
+			left, right = 0, 0
+		}
+
+		row.Style(s.Height(height), s.Padding(top, right, top, left+float32(opt.Depth)*t.Metrics.RowIndent))
 	}
-	if !popover && *settingSectionRows(c) {
-		styleSelectableRow(c, row, opt.Selected, 0, 0)
+	if popover {
+		StylePopoverRow(row, opt.Selected, opt.PopoverHighlight)
+	} else if setting {
+		row.Checked(opt.Selected).FocusRing(false)
+		styleButtonCursor(row)
+		// 分组外框裁剪首尾行；行自身只负责主题指定的高亮圆角。
+		styleSurfaceInteraction(t, row, opt.Selected, -t.Metrics.GroupHighlightOutset, t.Metrics.GroupHighlightRadius, false)
 	} else if panel {
-		StylePanelListRow(c, row, opt.Selected)
+		StylePanelListRow(row, opt.Selected)
 	} else {
-		StyleSelectableRow(c, row, opt.Selected)
+		StyleSelectableRow(row, opt.Selected)
 	}
 	// 2. 操作按钮是否显示在构建子元素之前确定，避免本帧子元素改变悬停判断。
-	showActions := opt.Selected || row.Hovered() || row.FocusWithin()
 	row.Children(func() {
-		if opt.Leading != nil {
-			ui.Row(c).Size(IconSizeLarge, IconSizeLarge).Shrink(0).Center().Children(opt.Leading)
+		if opt.Group {
+			icon := IconChevronRight
+			if opt.Expanded {
+				icon = IconChevronDown
+			}
+			iconSlot(icon, t.Colors.TextSecondary)
+			row.Expanded(opt.Expanded)
+		} else if opt.Leading != nil {
+			ListRowIconSlot().Children(opt.Leading)
 		} else if opt.Icon != nil {
-			iconSlot(c, opt.Icon, t.Colors.Muted)
+			iconSlot(opt.Icon, t.RowIcons().Foreground)
+		} else if opt.ReserveIconSlot {
+			ListRowIconSlot()
+		}
+		titleInk, weight := t.Colors.Text, s.Weight(400)
+		if opt.Group {
+			if t.Touch {
+				weight = s.Semibold
+			} else {
+				titleInk = t.Colors.TextSupporting
+			}
 		}
 		// 3. 单行：标题与行尾按基线对齐；两行：标题和说明竖排，行尾在整行居中。
 		if opt.Description == "" {
-			ui.Row(c).Grow(1).Shrink(1).MinWidth(0).Gap(t.Space(2)).AlignItems(ui.Baseline).Children(func() {
-				t.TextRole(TextWithMutedSuffix(c, opt.Title, opt.TitleSuffix), TextUI).TextColor(t.Colors.Text).SingleLine().Grow(1).Shrink(1).MinWidth(0)
+			align := s.Baseline
+			if t.Touch && opt.Trailing != nil {
+				align = s.Center
+			}
+			ui.Row().Style(s.Grow(1), s.Shrink(1), s.MinWidth(0), s.Overflow(s.ClipX), s.Gap(t.Space(2)), s.Align(align)).Children(func() {
+				t.TextRole(titleText(), TextUI).Style(s.TextColor(titleInk), s.FontWeight(weight), s.Ellipsis("…"), s.SingleLine(true), s.Grow(1), s.Shrink(1), s.MinWidth(0))
 				if opt.Trailing != nil {
 					opt.Trailing()
 				}
 			})
 		} else {
-			ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(0).Children(func() {
-				t.TextRole(TextWithMutedSuffix(c, opt.Title, opt.TitleSuffix), TextUI).TextColor(t.Colors.Text).SingleLine()
-				RowDescription(c, opt.Description).SingleLine()
+			ui.Column().Style(s.Grow(1), s.Shrink(1), s.MinWidth(0), s.Overflow(s.ClipX), s.Gap(0)).Children(func() {
+				t.TextRole(titleText(), TextUI).Style(s.TextColor(titleInk), s.FontWeight(weight), s.Ellipsis("…"), s.SingleLine(true))
+				RowDescription(opt.Description).Style(s.SingleLine(true), s.MinWidth(0), s.Shrink(1), s.Ellipsis("…"))
 			})
 			if opt.Trailing != nil {
-				ui.Row(c).Shrink(0).Gap(t.Space(2)).AlignItems(ui.Center).Children(opt.Trailing)
+				ui.Row().Style(s.NoShrink(true), s.Gap(t.Space(2)), s.Align(s.Center)).Children(opt.Trailing)
 			}
 		}
 		if popover && opt.Trailing == nil {
-			popupChoiceCheck(c, &t, opt.Selected)
+			popupChoiceCheck(&t, opt.Selected)
 		}
-		// 4. 操作按钮不显示时透明并让指针穿过，仍占着位置。
-		if opt.Actions != nil {
-			actions := ui.Row(c).Shrink(0).Gap(t.Space(1)).AlignItems(ui.Center).Children(IconButtonGroup(c, IconButtonCompact, opt.Actions))
-			if !showActions {
-				actions.Opacity(0).PassThrough()
+		if opt.LiveMeta != nil || opt.Meta != "" {
+			var meta ui.Element
+			if opt.LiveMeta != nil {
+				meta = ui.Text(opt.LiveMeta)
+			} else {
+				meta = ui.Text(opt.Meta)
+			}
+			t.TextRole(meta.Style(s.SingleLine(true), s.Shrink(1), s.MinWidth(0), s.Ellipsis("…"), s.Overflow(s.ClipX)), TextToken).Style(s.TextColor(t.Colors.TextMetadata))
+		}
+		// 4. 同一行最多两个操作，桌面未选中时仅在悬停或聚焦时显示。
+		if len(opt.Buttons) > 0 {
+			actions := ui.Row().Style(s.Gap(t.Metrics.ActionGap), s.NoShrink(true), s.Align(s.Center)).Children(func() {
+				for _, a := range opt.Buttons[:min(2, len(opt.Buttons))] {
+					a.render(IconButtonRow)
+				}
+			})
+			if !t.Touch && !opt.Selected {
+				RevealListRowActions(row, actions)
 			}
 		}
 	})
@@ -113,40 +188,76 @@ func listRow(c *ui.Context, opt ListRowOpt, panel bool) ui.Element {
 }
 
 // StyleSelectableRow 给侧栏行绘制选中底色和焦点边线，弹层行使用弹层高亮样式。
-func StyleSelectableRow(c *ui.Context, row ui.Element, selected bool) {
-	t := GetTheme(c)
-	styleSelectableRow(c, row, selected, t.Space(1), t.Metrics.Radius)
+func StyleSelectableRow[V bool | func() bool](row ui.Element, selected V) {
+	t := GetTheme()
+	styleSelectableRow(row, selected, t.Metrics.RowHighlightInset, t.Metrics.Radius)
 }
 
-// StylePanelListRow 给侧栏和 Dock 行使用整宽的直角底色和焦点边线。
-func StylePanelListRow(c *ui.Context, row ui.Element, selected bool) {
-	t := GetTheme(c)
-	styleSelectableRow(c, row, selected, 0, t.Metrics.PanelListRadius)
+// PanelListInset 返回浮卡列表与面板边缘之间的留白。
+func (t Theme) PanelListInset() float32 {
+	// 1. 普通面板保留整宽列表。
+	if t.Style.WorkspaceStyle == WorkspaceStyleIsland {
+		return t.Space(1)
+	}
+	return 0
 }
 
-func styleSelectableRow(c *ui.Context, row ui.Element, selected bool, inset, radius float32) {
-	t := GetTheme(c)
+// StylePanelListRow 为侧栏和 Dock 行绘制选中底色和焦点边线。
+func StylePanelListRow[V bool | func() bool](row ui.Element, selected V) {
+	t := GetTheme()
+	styleSelectableRow(row, selected, 0, t.Metrics.PanelListRadius)
+}
+
+func styleSelectableRow[V bool | func() bool](row ui.Element, selected V, inset, radius float32) {
+	t := GetTheme()
 	styleButtonCursor(row)
 	row.Checked(selected).FocusRing(false)
-	if choices := *ui.Local(c.Root(), popoverRowsKey{}, func() *popoverChoices { return nil }); choices != nil {
-		index := choices.count
-		choices.count++
-		if row.Hovered() {
-			choices.hovered = index
-		}
-		if row.FocusVisible() {
-			choices.focused = index
-		}
-		row.Draw(func(p *ui.Painter, r ui.Rect) {
-			paintPopupChoice(p, r, &t, row, choices.highlighted == index)
-		})
-		return
-	}
+
 	styleSurfaceInteraction(t, row, selected, inset, radius, true)
 }
 
+// StylePopoverRow 设置菜单行的选中状态和共享高亮。
+func StylePopoverRow(row ui.Element, selected bool, choices *ui.Signal[ui.Element]) {
+	// 1. 设置选中状态和高亮。
+	row.Checked(selected)
+	stylePopoverHighlight(row, choices)
+}
+
+// stylePopoverHighlight 绘制浮层内的指针和键盘高亮。
+func stylePopoverHighlight(row ui.Element, choices *ui.Signal[ui.Element]) {
+	// 1. 注册指针和焦点事件，并绘制共享的高亮项。
+	t := GetTheme()
+	styleButtonCursor(row)
+	row.FocusRing(false)
+	row.OnHover(func(in bool) {
+		if in {
+			choices.Set(row)
+		} else if choices.Peek() == row {
+			choices.Set(ui.Element{})
+		}
+	})
+	row.OnFocus(func(in bool) {
+		if in && row.FocusVisible() {
+			choices.Set(ui.Element{})
+		}
+	})
+	ui.Effect(func() { choices.Get(); row.Repaint() })
+	row.Draw(func(p *ui.Painter, r ui.Rect) {
+		highlight := choices.Peek()
+		paintPopupChoice(p, r, &t, row, highlight == row || !highlight.Valid() && row.FocusVisible())
+	})
+}
+
 // styleSurfaceInteraction 在所在表面上叠加悬停、按下底色，按主题绘制键盘焦点。
-func styleSurfaceInteraction(t Theme, row ui.Element, selected bool, inset, radius float32, keepFocusInHitArea bool) {
+func styleSurfaceInteraction[V bool | func() bool](t Theme, row ui.Element, selected V, inset, radius float32, keepFocusInHitArea bool) {
+	isSelected := func() bool { return false }
+	switch value := any(selected).(type) {
+	case bool:
+		isSelected = func() bool { return value }
+	case func() bool:
+		isSelected = value
+		ui.Effect(func() { value(); row.Repaint() })
+	}
 	paintRect := func(r ui.Rect) ui.Rect {
 		if keepFocusInHitArea {
 			return surfaceRowRect(r, &t, inset)
@@ -154,91 +265,109 @@ func styleSurfaceInteraction(t Theme, row ui.Element, selected bool, inset, radi
 		return insetRowRect(r, inset)
 	}
 	row.Draw(func(p *ui.Painter, r ui.Rect) {
-		if row.IsDisabled() {
+		if p.Disabled() {
 			return
 		}
-		var bg ui.Color
+		var bg s.Color
+
 		switch {
-		case selected:
+		case isSelected():
 			bg = t.Colors.Selected
-		case row.Pressed():
+		case p.Pressed():
 			bg = t.Colors.ActiveOverlay
-		case row.Hovered():
+		case p.Hovered():
 			bg = t.Colors.HoverOverlay
 		}
 		p.Fill(paintRect(r), bg, radius)
 	}).DrawOver(func(p *ui.Painter, r ui.Rect) {
-		if row.FocusVisible() && !row.IsDisabled() {
+		if row.FocusVisible() && !p.Disabled() {
 			paintFocusRing(p, paintRect(r), &t, radius)
 		}
 	})
 }
 
 func styleListRowLead(lead ui.Element, t Theme) ui.Element {
-	return lead.Padding(0).Gap(t.Space(2)).AlignItems(ui.Center)
+	return lead.Style(s.Padding(0), s.Gap(t.Space(2)), s.Align(s.Center))
 }
 
 // StyleInlineListRow 绘制内容列里的单行项，沿用菜单项内边距，悬停底色占满行宽。
-func StyleInlineListRow(c *ui.Context, row ui.Element) ui.Element {
-	t := GetTheme(c)
-	styleSelectableRow(c, row, false, 0, t.Metrics.Radius)
-	return styleListRowLead(row.FillWidth().Height(t.Metrics.ControlHeight).Shrink(0).Justify(ui.Start), t).Padding(0, menuRowInset(t))
+func StyleInlineListRow(row ui.Element) ui.Element {
+	t := GetTheme()
+	styleSelectableRow(row, false, 0, t.Metrics.Radius)
+
+	return styleListRowLead(row.Style(s.Width(s.Fill), s.Height(t.Metrics.ControlHeight), s.NoShrink(true), s.Justify(s.Start)), t).Style(s.Padding(0, t.RowInset()))
 }
 
-// RevealListRowActions 在光标、焦点或菜单位于行内时显示按钮；隐藏时保留布局和键盘焦点顺序。
+// RevealListRowActions 在触控端常显操作；桌面端只在悬停、聚焦或菜单打开时显示。
 func RevealListRowActions(row ui.Element, buttons ...ui.Element) {
-	if row.Hovered() || row.FocusWithin() {
+	if GetTheme().Touch {
 		return
 	}
-	for _, button := range buttons {
-		if button.FocusVisible() || IsMenuButtonOpen(button) {
-			return
+	hover := ui.NewSignal(false)
+	row.OnHover(hover.Set)
+	hidden := func() bool {
+		if hover.Get() || row.FocusWithin() {
+			return false
 		}
+		for _, button := range buttons {
+			if button.FocusVisible() {
+				return false
+			}
+			if open := menuOpen[button]; open != nil && open.Get() {
+				return false
+			}
+		}
+		return true
 	}
 	for _, button := range buttons {
-		button.Opacity(0).PassThrough()
+		button.Style(ui.LiveOpacity(func() float32 {
+			if hidden() {
+				return 0
+			}
+			return 1
+		})).PassThrough(hidden)
 	}
 }
 
 // StyleListSectionHeader 给可折叠组头设置指针；拖放目标和键盘焦点只标记标题行。
-func StyleListSectionHeader(c *ui.Context, header ui.Element, titleHeight float32, dropTarget bool) {
-	t := GetTheme(c)
+func StyleListSectionHeader(header ui.Element, titleHeight float32, dropTarget bool) {
+	t := GetTheme()
 	titleRect := func(r ui.Rect) ui.Rect {
 		r.H = min(r.H, titleHeight)
 		return insetRowRect(r, t.Space(1))
 	}
-	header.Cursor(ui.CursorPointer).FocusRing(false).Draw(func(p *ui.Painter, r ui.Rect) {
+
+	header.Style(s.Cursor(s.CursorPointer)).FocusRing(false).Draw(func(p *ui.Painter, r ui.Rect) {
 		if dropTarget {
 			p.Fill(titleRect(r), t.Colors.HoverOverlay, t.Metrics.Radius)
 		}
 	}).DrawOver(func(p *ui.Painter, r ui.Rect) {
-		if header.FocusVisible() && !header.IsDisabled() {
+		if header.FocusVisible() && !p.Disabled() {
 			paintFocusRing(p, titleRect(r), &t, t.Metrics.Radius)
 		}
 	})
 }
 
-// menuRowInset 返回菜单项内容的横向内边距。
-func menuRowInset(t Theme) float32 { return t.Space(2) }
-
 // stylePopupRow 统一菜单和选择项的点击区；两行项在 40 点内居中排列。
 func stylePopupRow(t *Theme, row ui.Element, twoLines bool) ui.Element {
-	row.Shrink(0).Padding(0, menuRowInset(*t)).AlignItems(ui.Center).Radius(t.Metrics.Radius)
+	row.Style(s.NoShrink(true), s.Padding(0, t.RowInset()), s.Align(s.Center), s.Radius(t.Metrics.Radius))
 	if twoLines {
-		return row.Height(t.Metrics.HeaderHeight + t.Space(1))
+		return row.Style(s.Height(t.Metrics.PopupDoubleHeight))
 	}
-	return row.Height(t.Space(6))
+
+	return row.Style(s.Height(t.Metrics.PopupRowHeight))
 }
 
 // StyleSelectOption 绘制弹层选项：方向键和指针共用高亮，当前值用行尾对勾标记。
-func StyleSelectOption(c *ui.Context, row ui.Element, selected bool, content func()) {
-	t := GetTheme(c)
+func StyleSelectOption(row ui.Element, selected bool, content func()) {
+	t := GetTheme()
 	inset := t.Space(1)
-	stylePopupRow(&t, row, false).Checked(selected).FocusRing(false).Gap(inset).Draw(func(p *ui.Painter, r ui.Rect) {
-		paintPopupChoice(p, r, &t, row, row.Highlighted())
+
+	stylePopupRow(&t, row, false).Checked(selected).FocusRing(false).Style(s.Gap(inset)).Draw(func(p *ui.Painter, r ui.Rect) {
+		paintPopupChoice(p, r, &t, row, row.Focused())
 	}).Children(func() {
-		ui.Row(c).Grow(1).Shrink(1).MinWidth(0).AlignItems(ui.Center).Gap(t.Space(2)).Justify(ui.SpaceBetween).Children(content)
-		popupChoiceCheck(c, &t, selected)
+		ui.Row().Style(s.Grow(1), s.Shrink(1), s.MinWidth(0), s.Align(s.Center), s.Gap(t.Space(2)), s.Justify(s.SpaceBetween)).Children(content)
+		popupChoiceCheck(&t, selected)
 	})
 }
 
@@ -246,17 +375,18 @@ func StyleSelectOption(c *ui.Context, row ui.Element, selected bool, content fun
 func paintPopupChoice(p *ui.Painter, r ui.Rect, t *Theme, row ui.Element, highlighted bool) {
 	// 1. One 沿用原底色；其余主题在弹层底色上叠加交互色。
 	if t.isOne {
-		bg := controlBackground(t, controlState{Disabled: row.IsDisabled(), Pressed: row.Pressed(), Selected: highlighted})
+		bg := controlBackground(t, controlState{Disabled: p.Disabled(), Pressed: p.Pressed(), Selected: highlighted})
 		p.Fill(r, bg, t.Metrics.Radius)
 		return
 	}
-	if row.IsDisabled() {
+	if p.Disabled() {
 		return
 	}
-	if row.Pressed() {
-		p.Fill(r, t.Colors.ActiveOverlay.Over(t.Colors.Elevated), t.Metrics.Radius)
+
+	if p.Pressed() {
+		p.Fill(r, t.Colors.ActiveOverlay.Over(t.Colors.Raised), t.Metrics.Radius)
 	} else if highlighted {
-		p.Fill(r, t.Colors.AccentSubtle.Over(t.Colors.Elevated), t.Metrics.Radius)
+		p.Fill(r, t.Colors.AccentSubtle.Over(t.Colors.Raised), t.Metrics.Radius)
 	}
 
 	// 2. 沿行左缘画 2pt 强调色标记，上下各留 4pt。
@@ -266,18 +396,19 @@ func paintPopupChoice(p *ui.Painter, r ui.Rect, t *Theme, row ui.Element, highli
 }
 
 // popupChoiceCheck 在选项右缘保留等宽的对勾位置。
-func popupChoiceCheck(c *ui.Context, t *Theme, selected bool) {
+func popupChoiceCheck(t *Theme, selected bool) {
+	icons := t.RowIcons()
 	if selected {
-		ui.Icon(c, IconCheck).Size(IconSizeDefault, IconSizeDefault).Shrink(0).TextColor(t.Colors.Muted)
+		ui.Icon(IconCheck).Style(s.Width(icons.Leading), s.Height(icons.Leading), s.NoShrink(true), s.TextColor(icons.Foreground))
 	} else {
-		ui.Box(c).Size(IconSizeDefault, IconSizeDefault).Shrink(0)
+		ui.Box().Style(s.Width(icons.Leading), s.Height(icons.Leading), s.NoShrink(true))
 	}
 }
 
 // surfaceRowRect 返回行底色的矩形；外焦点保留在滚动视口可见的命中区内。
 func surfaceRowRect(r ui.Rect, t *Theme, inset float32) ui.Rect {
 	// 1. 外环在底色四周使用命中区留白。
-	if t.Style.FocusOutside {
+	if t.Style.FocusOutside && !t.Touch {
 		inset = max(inset, outsideFocusWidth)
 		r.Y += outsideFocusWidth
 		r.H = max(0, r.H-2*outsideFocusWidth)
@@ -291,17 +422,18 @@ func insetRowRect(r ui.Rect, inset float32) ui.Rect {
 	return r
 }
 
-// iconSlot 绘制行首图标位：14 的图标在 16 见方的盒子里居中，图标位左缘就是所在列的文字起点基准。
-func iconSlot(c *ui.Context, icon *ui.SVG, color ui.Color) ui.Element {
-	// 1. 盒子固定 16，图标取默认 14，居中。
-	return ListRowIconSlot(c).Children(func() {
-		ui.Icon(c, icon).Size(IconSizeDefault, IconSizeDefault).Shrink(0).TextColor(color)
+// iconSlot 绘制行首图标位：图标在主题指定的槽位中居中，图标位左缘就是所在列的文字起点基准。
+func iconSlot(icon *ui.SVG, color s.Color) ui.Element {
+	icons := GetTheme().RowIcons()
+	return ListRowIconSlot().Children(func() {
+		ui.Icon(icon).Style(s.Width(icons.Leading), s.Height(icons.Leading), s.NoShrink(true), s.TextColor(color))
 	})
 }
 
-// ListRowIconSlot 返回与过程标题共用的 16 点居中图标位。
-func ListRowIconSlot(c *ui.Context) ui.Element {
-	return ui.Row(c).Size(IconSizeLarge, IconSizeLarge).Shrink(0).Center()
+// ListRowIconSlot 返回与过程标题共用的居中图标位。
+func ListRowIconSlot() ui.Element {
+	slot := GetTheme().RowIcons().Slot
+	return ui.Row().Style(s.Width(slot), s.Height(slot), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center))
 }
 
 // ProjectTreeRowOpt 指定工作区文件行的内容、深度与面板选择状态。
@@ -310,79 +442,108 @@ type ProjectTreeRowOpt struct {
 	Icon                   *ui.SVG
 	Depth                  int
 	Selected, PanelFocused bool
-	// Status 是右侧 Git 状态缩写（M/A/D/R/?），没有改动时不占位。
+	// PanelFocusWithin 跟随面板内的焦点变化；设置时优先于静态的 PanelFocused。
+	PanelFocusWithin func() bool
+	// Status 是 Git 状态缩写（M/A/D/R/?）；有图标时放行尾，否则占用行首图标位。
 	Status string
 }
 
 // ProjectTreeList 共享同一内容列，宽度至少占满视口，可滚动到最宽一行的末尾。
-func ProjectTreeList(c *ui.Context, rows func()) ui.Element {
-	scroll := ui.ScrollBoth(c).MinHeight(0).Gap(0).Padding(0)
-	scroll.Children(func() { ui.Column(c).AlignSelf(ui.Start).MinWidth(scroll.Bounds().W).Shrink(0).Gap(0).Children(rows) })
+func ProjectTreeList(rows func()) ui.Element {
+	// 1. 滚动视口在浮卡内留出外距，行背景随整列滚动。
+	inset := GetTheme().PanelListInset()
+
+	scroll := ui.ScrollView().Style(s.Overflow(s.ScrollBoth), s.MinHeight(0), s.Gap(0), s.Padding(inset))
+	scroll.Children(func() {
+		width := func() s.Length { return s.Px(max(0, scroll.Size().Get().Width-2*inset)) }
+
+		ui.Column().Style(s.AlignSelf(s.Start), s.MinWidth(width), s.NoShrink(true), s.Gap(0)).Children(rows)
+	})
 	return scroll
 }
 
 // ProjectTreeRow 绘制整宽的文件行，背景不随层级缩进。
-func ProjectTreeRow(c *ui.Context, opt ProjectTreeRowOpt) ui.Element {
-	t := GetTheme(c)
-	const inset float32 = 6
-	right := inset
-	if opt.Status != "" {
-		right += t.Space(3)
+func ProjectTreeRow(opt ProjectTreeRowOpt) ui.Element {
+	// 1. 文件树和改动列表共用行高、缩进和图标列。
+	t := GetTheme()
+	inset, gap, indent := t.Metrics.TreeInset, float32(6), t.Space(5)
+	if t.Style.WorkspaceStyle == WorkspaceStyleIsland {
+		gap, indent = t.Space(1), t.Space(4)
 	}
-	row := ui.ButtonBase(c).Label(opt.Title).AlignSelf(ui.Stretch).Height(t.Space(6)).Shrink(0).AlignItems(ui.Center).Justify(ui.Start).Gap(inset).Padding(0, right, 0, inset+t.Space(5)*float32(opt.Depth))
-	width, _ := c.MeasureText(0, ui.Span{Text: opt.Title, Font: t.Typography.Font, Size: t.Typography.BodySize})
-	width += right + inset + t.Space(5)*float32(opt.Depth)
-	if opt.Icon != nil {
-		width += inset + IconSizeLarge
+
+	left, right := inset+indent*float32(opt.Depth), inset
+	trailing := opt.Status != "" && opt.Icon != nil
+
+	width := ui.ShapeText(opt.Title, s.Of(s.Font(t.Typography.Font), s.FontSize(t.Typography.BodySize)), 0).Width
+	if opt.Icon != nil || opt.Status != "" {
+		width += gap + IconSizeLarge
 	}
-	if opt.Status != "" {
-		w, _ := c.MeasureText(0, ui.Span{Text: opt.Status, Font: t.Typography.Font, Size: t.Typography.CaptionSize})
-		width += w + inset
-	}
-	row.MinWidth(width)
-	StyleProjectTreeRow(c, row, opt.Selected, opt.PanelFocused)
-	row.Children(func() {
-		if opt.Icon != nil {
-			ui.Icon(c, opt.Icon).Size(IconSizeLarge, IconSizeLarge).Shrink(0).TextColor(t.Colors.Muted)
+	if trailing {
+		if t.Style.WorkspaceStyle != WorkspaceStyleIsland {
+			right += t.Space(3)
 		}
-		t.TextRole(ui.Text(c, opt.Title).SingleLine().NoWrap().Grow(1).Shrink(0), TextUI).TextColor(t.Colors.Muted)
-		if opt.Status != "" {
-			color := t.Colors.GitModified
-			switch opt.Status {
-			case "A", "?":
-				color = t.Colors.GitCreated
-			case "D":
-				color = t.Colors.GitDeleted
-			case "R":
-				color = t.Colors.Accent
-			}
-			t.TextRole(ui.Text(c, opt.Status).Shrink(0), TextCaption).TextColor(color)
+		w := ui.ShapeText(opt.Status, s.Of(s.Font(t.Typography.Font), s.FontSize(t.Typography.CaptionSize)), 0).Width
+		width += w + gap
+	}
+
+	row := ui.ButtonBase().Label(opt.Title).Style(s.AlignSelf(s.Stretch), s.Height(t.Metrics.PopupRowHeight), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Start), s.Gap(gap), s.Padding(0, right, 0, left), s.MinWidth(width+left+right))
+	styleProjectTreeRow(row, opt)
+	// 2. 状态和图标共用行首位置；同时显示时状态放在文件名右边。
+	row.Children(func() {
+		color := t.Colors.GitModified
+		switch opt.Status {
+		case "A", "?":
+			color = t.Colors.GitCreated
+		case "D":
+			color = t.Colors.GitDeleted
+		case "R":
+			color = t.Colors.Accent
+		}
+		if opt.Icon != nil {
+			ui.Icon(opt.Icon).Style(s.Width(IconSizeLarge), s.Height(IconSizeLarge), s.NoShrink(true), s.TextColor(t.Colors.TextSecondary))
+		} else if opt.Status != "" {
+			t.TextRole(ui.Text(opt.Status).Style(s.Width(IconSizeLarge), s.NoShrink(true), s.TextAlign(s.Center)), TextCaption).Style(s.TextColor(color))
+		}
+
+		t.TextRole(ui.Text(opt.Title).Style(s.SingleLine(true), s.NoWrap(true), s.Grow(1), s.NoShrink(true)), TextUI).Style(s.TextColor(t.Colors.TextSecondary))
+		if trailing {
+			t.TextRole(ui.Text(opt.Status).Style(s.NoShrink(true)), TextCaption).Style(s.TextColor(color))
 		}
 	})
 	return row
 }
 
-// StyleProjectTreeRow 设置文件层级行和改动行的选中底色、悬停和焦点。
-func StyleProjectTreeRow(c *ui.Context, row ui.Element, selected, panelFocused bool) {
-	// 1. 在行的命中区内绘制底色，并为外焦点留出空间。
-	t := GetTheme(c)
+// styleProjectTreeRow 设置文件层级行和改动行的选中底色、悬停和焦点。
+func styleProjectTreeRow(row ui.Element, opt ProjectTreeRowOpt) {
+	// 1. 面板焦点变化时只重绘选中行。
+	selected, panelFocused := opt.Selected, opt.PanelFocused
+	if selected && opt.PanelFocusWithin != nil {
+		ui.Effect(func() {
+			panelFocused = opt.PanelFocusWithin()
+			row.Repaint()
+		})
+	}
+	// 2. 在行的命中区内绘制底色，并为外焦点留出空间。
+	t := GetTheme()
 	radius := t.Metrics.PanelListRadius
-	row.Checked(selected).Cursor(ui.CursorPointer).FocusRing(false).Radius(radius)
+
+	row.Checked(selected).Style(s.Cursor(s.CursorPointer), s.Radius(radius)).FocusRing(false)
 	row.Draw(func(p *ui.Painter, r ui.Rect) {
 		r = surfaceRowRect(r, &t, 0)
+
 		switch {
 		case selected && panelFocused:
 			p.Fill(r, t.Colors.Selected, radius)
 		case selected:
 			p.Fill(r, t.Colors.Selected.Alpha(.55), radius)
-		case row.Hovered():
+		case p.Hovered():
 			p.Fill(r, t.Colors.Hover, radius)
 		}
 	}).DrawOver(func(p *ui.Painter, r ui.Rect) {
-		if row.FocusVisible() && !row.IsDisabled() {
+		if row.FocusVisible() && !p.Disabled() {
 			paintFocusRing(p, surfaceRowRect(r, &t, 0), &t, radius)
 		} else if selected && panelFocused {
-			p.Stroke(surfaceRowRect(r, &t, 0), t.Colors.BorderSelected, radius, 1)
+			p.Border(surfaceRowRect(r, &t, 0), t.Colors.BorderSelected, 1, radius)
 		}
 	})
 }

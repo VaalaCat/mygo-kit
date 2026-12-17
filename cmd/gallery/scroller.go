@@ -6,62 +6,53 @@ import (
 	"time"
 
 	kit "github.com/VaalaCat/mygo-kit"
-	"github.com/egoist/mygo/ui"
+	s "github.com/VaalaCat/mygo/style"
+	"github.com/VaalaCat/mygo/ui"
 )
-
-// scrollerDemo 保存画廊里的 1000 条消息和流式追加状态。
-type scrollerDemo struct {
-	messages  []string
-	streaming bool
-	lastTick  time.Time
-	topLoads  int
-}
-
-var (
-	scrollerRows = ui.ListState{Key: func(i int) any { return i }}
-	scroller     = newScrollerDemo()
-)
-
-// newScrollerDemo 生成长短不一的示例消息。
-func newScrollerDemo() *scrollerDemo {
-	d := &scrollerDemo{}
-	for i := 0; i < 1000; i++ {
-		d.messages = append(d.messages, fmt.Sprintf("Message %04d. %s", i, strings.Repeat("The quick brown fox jumps over the lazy dog. ", 1+i%4)))
-	}
-	return d
-}
 
 func init() {
-	register(page{name: "MessageScroller", order: 40, view: func(c *ui.Context) {
-		theme := kit.GetTheme(c)
-		// 1. 流式开启时每 120ms 向最后一条追加文字，每 12 次另起一条新消息。
-		if scroller.streaming && c.Now().Sub(scroller.lastTick) >= 120*time.Millisecond {
-			scroller.lastTick = c.Now()
-			last := len(scroller.messages) - 1
-			if strings.Count(scroller.messages[last], " ") > 24 {
-				scroller.messages = append(scroller.messages, "Streaming reply:")
-			} else {
-				scroller.messages[last] += " token"
+	register(page{name: "MessageScroller", order: 40, view: func() {
+		// 1. 消息以信号为稳定键，流式回复只更新最后一行。
+		c := ui.Current()
+		theme := kit.GetTheme()
+		initial := make([]*ui.Signal[string], 1000)
+		for i := range initial {
+			initial[i] = ui.NewSignal(fmt.Sprintf("Message %04d. %s", i, strings.Repeat("The quick brown fox jumps over the lazy dog. ", 1+i%4)))
+		}
+		messages := ui.NewSignalFunc(initial, nil)
+		streaming := ui.NewSignal(false)
+		topLoads := ui.NewSignal(0)
+		ui.Watch(streaming.Get, func(on, _ bool) {
+			if !on {
+				return
 			}
-		}
-		if scroller.streaming {
-			c.After(120 * time.Millisecond)
-		}
-		// 2. 工具栏加消息列表。
-		ui.Column(c).Grow(1).Children(func() {
-			kit.Header(c, fmt.Sprintf(t(c, "%d messages · top reached %d times"), len(scroller.messages), scroller.topLoads), func() {
-				label := "Start streaming"
-				if scroller.streaming {
-					label = "Stop streaming"
+			var cancel, tick func()
+			tick = func() {
+				items := messages.Peek()
+				last := items[len(items)-1]
+				if strings.Count(last.Peek(), " ") > 24 {
+					messages.Set(append(items, ui.NewSignal("Streaming reply:")))
+				} else {
+					last.Set(last.Peek() + " token")
 				}
-				if kit.Button(c, t(c, label)).Clicked() {
-					scroller.streaming = !scroller.streaming
-				}
-			})
-			kit.MessageScroller(c, &scrollerRows, len(scroller.messages), kit.MessageScrollerOpt{OnReachTop: func() { scroller.topLoads++ }}, func(i int) {
-				ui.Column(c).Padding(theme.Space(2), theme.Space(3)).Radius(theme.Metrics.RadiusLarge).Background(theme.Colors.Panel).Children(func() {
-					ui.Text(c, scroller.messages[i])
+				cancel = c.After(120*time.Millisecond, tick)
+			}
+			tick()
+			ui.OnCleanup(func() { cancel() })
+		})
+		// 2. 工具栏显示消息数和翻到顶部的次数。
+		ui.Column().Style(s.Grow(1)).Children(func() {
+			ui.Dynamic(func() {
+				kit.Header(fmt.Sprintf(t("%d messages · top reached %d times"), len(messages.Get()), topLoads.Get()), func() {
+					label := "Start streaming"
+					if streaming.Get() {
+						label = "Stop streaming"
+					}
+					kit.Button(t(label)).OnClick(func() { streaming.Set(!streaming.Peek()) })
 				})
+			})
+			kit.MessageScroller(messages, func(message *ui.Signal[string]) *ui.Signal[string] { return message }, kit.MessageScrollerOpt[*ui.Signal[string], *ui.Signal[string]]{OnReachTop: func() { topLoads.Set(topLoads.Peek() + 1) }}, func(message *ui.Signal[string], _ ui.ListRow) {
+				ui.Column().Style(s.Padding(theme.Space(2), theme.Space(3)), s.Radius(theme.Metrics.RadiusLarge), s.Background(theme.Colors.Panel)).Children(func() { ui.Text(message) })
 			})
 		})
 	}})

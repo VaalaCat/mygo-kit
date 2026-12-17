@@ -3,7 +3,7 @@ package kit
 import (
 	"testing"
 
-	"github.com/egoist/mygo/ui"
+	"github.com/VaalaCat/mygo/ui"
 )
 
 // TestFacts 验证事实组的标签和值显示，且所有值共用一条左对齐线。
@@ -18,7 +18,7 @@ func TestFacts(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			tt := ui.NewTester(func(c *ui.Context) { ApplyTheme(c, OneLight()); Facts(c, test.facts...) }, 400, 120)
+			tt := ui.NewTester(func() { ApplyTheme(OneLight()); Facts(test.facts...) }, 400, 120)
 			left := float32(-1)
 			for _, fact := range test.facts {
 				if !tt.HasText(fact.Label) {

@@ -78,7 +78,7 @@ A few notes:
 
 - Your application provides windows, the event loop, and `mygo.App.Run`. The library does not create them.
 - `ui.View(view)` calls `view` once per frame, so call `ApplyTheme` each frame too. See [Theming](/theming).
-- `kit.RegisterFonts()` registers the built-in IBM Plex Sans and Lilex fonts. See [Typography & Icons](/typography).
+- `kit.RegisterFonts()` registers the built-in IBM Plex Sans and JetBrains Mono fonts. See [Typography & Icons](/typography).
 - To display the interface in Chinese and translate MyGo’s built-in menus, see [Localization](/i18n).
 
 ## Run the gallery

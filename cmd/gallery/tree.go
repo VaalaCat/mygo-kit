@@ -2,11 +2,11 @@ package main
 
 import (
 	kit "github.com/VaalaCat/mygo-kit"
-	"github.com/egoist/mygo/ui"
+	s "github.com/VaalaCat/mygo/style"
+	"github.com/VaalaCat/mygo/ui"
 )
 
 var (
-	treeState    ui.OutlineState[string]
 	treeChildren = map[string][]string{
 		"workspace": {"cmd", "internal", "README.md"},
 		"cmd":       {"gallery", "server"},
@@ -15,11 +15,11 @@ var (
 )
 
 func init() {
-	register(page{name: "Tree", order: 37, view: func(c *ui.Context) {
-		kit.Tree(c, &treeState, []string{"workspace"}, func(id string) []string { return treeChildren[id] }, func(id string) {
-			ui.Row(c).Height(28).Padding(0, 8).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, id).SingleLine()
+	register(page{name: "Tree", order: 37, view: func() {
+		kit.Tree([]string{"workspace"}, func(id string) string { return id }, func(id string) []string { return treeChildren[id] }, func(id string, _ ui.TreeRow) {
+			ui.Row().Style(s.Height(28), s.Padding(0, 8), s.Align(s.Center)).Children(func() {
+				ui.Text(id).Style(s.SingleLine(true))
 			})
-		}).Grow(1)
+		}).Style(s.Grow(1))
 	}})
 }

@@ -3,7 +3,7 @@ package kit
 import (
 	"embed"
 
-	"github.com/egoist/mygo/ui"
+	"github.com/VaalaCat/mygo/ui"
 )
 
 //go:embed icons/*.svg
@@ -11,12 +11,22 @@ var iconFiles embed.FS
 
 // Lucide 线性图标，统一 1.5 描边，颜色跟随文字。
 var (
+	IconCrosshair = mustIcon("crosshair")
+	IconCamera    = mustIcon("camera")
+	IconMail      = mustIcon("mail")
+	IconMonitor   = mustIcon("monitor")
+	IconServer    = mustIcon("server")
+	IconEyeOff    = mustIcon("eye-off")
+	IconRelay     = mustIcon("relay")
+	IconMenu      = mustIcon("menu")
+
 	IconPanelLeft     = mustIcon("panel-left")
 	IconPanelRight    = mustIcon("panel-right")
 	IconPanelBottom   = mustIcon("panel-bottom")
 	IconColumns2      = mustIcon("columns-2")
 	IconRows2         = mustIcon("rows-2")
 	IconPlus          = mustIcon("plus")
+	IconSquarePen     = mustIcon("square-pen")
 	IconMinus         = mustIcon("minus")
 	IconSettings      = mustIcon("settings")
 	IconSearch        = mustIcon("search")
@@ -68,6 +78,7 @@ var (
 	IconQuote         = mustIcon("quote")
 	IconBraces        = mustIcon("braces")
 	IconRotateCcw     = mustIcon("rotate-ccw")
+	IconPause         = mustIcon("pause")
 	IconCirclePause   = mustIcon("circle-pause")
 	IconCircleStop    = mustIcon("circle-stop")
 	IconRefresh       = mustIcon("refresh-cw")

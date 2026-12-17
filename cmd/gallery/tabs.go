@@ -2,16 +2,19 @@ package main
 
 import (
 	kit "github.com/VaalaCat/mygo-kit"
-	"github.com/egoist/mygo/ui"
+	s "github.com/VaalaCat/mygo/style"
+	"github.com/VaalaCat/mygo/ui"
 )
 
-var tabsSelected int
+var tabsSelected = ui.NewSignal(0)
 
 func init() {
-	register(page{name: "Tabs", order: 14, view: func(c *ui.Context) {
-		ui.Column(c).Grow(1).Gap(0).Children(func() {
-			kit.Tabs(c, &tabsSelected, []string{t(c, "General"), t(c, "Editor"), t(c, "Advanced")})
-			ui.Text(c, []string{t(c, "General settings"), t(c, "Editor settings"), t(c, "Advanced settings")}[tabsSelected]).Padding(16)
+	register(page{name: "Tabs", order: 14, view: func() {
+		ui.Column().Style(s.Grow(1), s.Gap(0)).Children(func() {
+			kit.Tabs(tabsSelected, []string{t("General"), t("Editor"), t("Advanced")})
+			ui.Text(func() string {
+				return []string{t("General settings"), t("Editor settings"), t("Advanced settings")}[tabsSelected.Get()]
+			}).Style(s.Padding(16))
 		})
 	}})
 }

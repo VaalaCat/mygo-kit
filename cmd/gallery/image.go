@@ -4,8 +4,10 @@ import (
 	"image"
 	"image/color"
 
+	s "github.com/VaalaCat/mygo/style"
+
 	kit "github.com/VaalaCat/mygo-kit"
-	"github.com/egoist/mygo/ui"
+	"github.com/VaalaCat/mygo/ui"
 )
 
 var (
@@ -26,9 +28,9 @@ func newGalleryImage() kit.ImageResource {
 }
 
 func init() {
-	register(page{name: "Images", order: 34, view: func(c *ui.Context) {
+	register(page{name: "Images", order: 34, view: func() {
 		picture := galleryImage
-		picture.Alt = t(c, picture.Alt)
-		kit.ImagePreview(c, picture, &imagePreview).Grow(1)
+		picture.Alt = t(picture.Alt)
+		kit.ImagePreview(picture, &imagePreview).Style(s.Grow(1))
 	}})
 }
