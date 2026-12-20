@@ -1,5 +1,5 @@
-github.com/VaalaCat/mygo v1.0.0-beta.14.vaala.1 h1:1AecBSivFOqLD26QgYZ+lgGJ6Iky30sI8o4j940//R0=
-github.com/VaalaCat/mygo v1.0.0-beta.14.vaala.1/go.mod h1:4ZSNAnzFxvAkmK6ELW8dY67RbZvUUd9rXqdI1VUa/+U=
+github.com/VaalaCat/mygo v1.0.0-beta.14.vaala.2 h1:KijKVFOXqPV6PBc/m32D75dBG/vkHkqkNLrwpDQY354=
+github.com/VaalaCat/mygo v1.0.0-beta.14.vaala.2/go.mod h1:4ZSNAnzFxvAkmK6ELW8dY67RbZvUUd9rXqdI1VUa/+U=
 github.com/charmbracelet/colorprofile v0.4.2 h1:BdSNuMjRbotnxHSfxy+PCSa4xAmz7szw70ktAtWRYrY=
 github.com/charmbracelet/colorprofile v0.4.2/go.mod h1:0rTi81QpwDElInthtrQ6Ni7cG0sDtwAd4C4le060fT8=
 github.com/charmbracelet/ultraviolet v0.0.0-20260303162955-0b88c25f3fff h1:uY7A6hTokHPJBHfq7rj9Y/wm+IAjOghZTxKfVW6QLvw=

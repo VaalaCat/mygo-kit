@@ -744,3 +744,104 @@ func TestSheetTouchFocus(t *testing.T) {
 		})
 	}
 }
+
+// TestBottomSheetModelEntrance 检查长列表在不同首帧时序下的滑入轨迹。
+func TestBottomSheetModelEntrance(t *testing.T) {
+	ui.TakeTurn(t)
+	var first [4]float32
+	for _, tc := range []struct {
+		count   int
+		atFrame bool
+	}{{50, false}, {50, true}, {200, false}, {500, false}} {
+		t.Run(fmt.Sprintf("models=%d/atFrame=%t", tc.count, tc.atFrame), func(t *testing.T) {
+			// 1. 在帧间或布局前打开同样的搜索面板。
+			theme, _ := BuildTheme("workbench", "one", false, ThemeOptions{Touch: true})
+			open, query := ui.NewSignal(false), ui.NewSignal("")
+			options := make([]SelectOption, tc.count)
+			for i := range options {
+				options[i] = SelectOption{Label: fmt.Sprintf("Model %d", i), Icon: IconBot}
+			}
+			var c *ui.Context
+			tt := ui.NewTester(func() {
+				c = ui.Current()
+				ApplyTheme(theme)
+				BottomSheet(open, "Models", func() {
+					SheetSearch(query, SearchFieldOpt{Placeholder: "Filter"})
+					SelectOptions(SelectOptionsOpt{Options: options, Query: query.Get})
+				})
+			}, 390, 844)
+			defer tt.Close()
+			if tc.atFrame {
+				c.After(16*time.Millisecond, func() { open.Set(true) })
+			} else {
+				open.Set(true)
+			}
+			// 2. 从布局首帧起，在 0、80、160、320ms 读取搜索框位置。
+			var y [4]float32
+			for i, frames := range []int{1, 5, 5, 10} {
+				for range frames {
+					tt.Frame()
+				}
+				field, ok := tt.Find("Filter")
+				if !ok {
+					t.Fatal("未找到搜索框")
+				}
+				y[i] = field.Y
+			}
+			t.Logf("搜索框 Y：%v", y)
+			if y[0] < 844 || y[1] >= 844 || y[1] <= y[2] || y[2] <= y[3] {
+				t.Fatalf("未从底部平滑滑入：%v", y)
+			}
+			if first == [4]float32{} {
+				first = y
+			} else if first != y {
+				t.Fatalf("搜索框轨迹 %v，期望 %v", y, first)
+			}
+			tt.Advance(time.Second)
+			panel, _ := tt.Find("Models")
+			row, ok := tt.Find("Model 0")
+			if panel.H != 844*.75 || !ok || row.Y < panel.Y || row.Y+row.H > 844 {
+				t.Fatalf("panel=%v first=%v", panel, row)
+			}
+		})
+	}
+}
+
+// TestBottomSheetShrink 检查滑入途中和停稳后缩短正文时，面板都从实际高度平滑收缩。
+func TestBottomSheetShrink(t *testing.T) {
+	ui.TakeTurn(t)
+	for _, count := range []int{6, 18, 500} {
+		t.Run(fmt.Sprint(count), func(t *testing.T) {
+			// 1. 初始内容有短有长，长列表在展开后筛选。
+			rows := ui.NewSignal(count)
+			tt := ui.NewTester(func() {
+				theme, _ := BuildTheme("workbench", "one", false, ThemeOptions{Touch: true})
+				ApplyTheme(theme)
+				BottomSheet(ui.NewSignal(true), "Models", func() {
+					ui.Dynamic(func() {
+						for range rows.Get() {
+							SheetItem(ListRowOpt{Title: "Model"})
+						}
+					})
+				})
+			}, 390, 844)
+			defer tt.Close()
+			tt.Frame()
+			if count > 6 {
+				tt.Advance(time.Second)
+			}
+			// 2. 无论原始内容多高，减至一行后都不能先向上冲或直接跳到终点。
+			initial, _ := tt.Find("Models")
+			rows.Set(1)
+			for range 5 {
+				tt.Frame()
+			}
+			partway, _ := tt.Find("Models")
+			tt.Advance(time.Second)
+			final, _ := tt.Find("Models")
+			if !(initial.H > partway.H && partway.H > final.H && final.H > 0) {
+				t.Fatalf("height: %v -> %v -> %v", initial.H, partway.H, final.H)
+			}
+		})
+	}
+}

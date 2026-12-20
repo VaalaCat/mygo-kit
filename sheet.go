@@ -115,22 +115,32 @@ func measuredSheet(open *ui.Signal[bool], title string, build func(measure func(
 	c := ui.Current()
 	size, safe := c.Size(), c.SafeArea()
 	height := ui.NewAnimated(0, *t.Motion.Panel)
-	target := ui.NewSignal(float32(0))
 	const nativeGrabberHeight = 5 + 12 // mobile.Sheet 的抓手与下方留白。
 	mobile.Sheet(open, mobile.SheetOptions{Label: title, Background: t.Colors.Raised, DetentsFunc: func() []float32 {
-		return []float32{min(.75, max(1, min(target.Get(), height.Get()))/max(1, size.Get().Height))}
+		return []float32{min(.75, max(1, height.Get())/max(1, size.Get().Height))}
 	}}, func() {
-		// 2. 内容变短而面板尚未收缩的这一帧，空出的高度留在标题上方，正文和页脚一起贴底。
+		// 2. 面板收缩时，空出的高度留在标题上方，正文和页脚一起贴底。
 		ui.Spacer()
 		var parts []func() ui.Size
 		build(func(el ui.Element) { parts = append(parts, el.Size().Get) })
+		// 3. 首次布局直接使用封顶后的高度，之后只对可见高度的变化做过渡。
 		ui.Watch(func() float32 {
-			h := nativeGrabberHeight + safe.Get().Bottom
+			var h float32
 			for _, part := range parts {
 				h += part().Height
 			}
-			return h
-		}, func(h, _ float32) { target.Set(h); height.Set(h) })
+			if h == 0 {
+				return 0
+			}
+			return min(h+nativeGrabberHeight+safe.Get().Bottom, .75*size.Get().Height)
+		}, func(h, previous float32) {
+			if previous == 0 {
+				height.Jump(h)
+				height.Stop() // 首次测高不向后续调整传递拖动速度。
+				return
+			}
+			height.Set(h)
+		})
 		ui.OnCleanup(func() { height.Jump(0) })
 	})
 }
