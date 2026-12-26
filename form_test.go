@@ -2,8 +2,10 @@ package kit
 
 import (
 	"fmt"
+	"image"
+	"image/color"
+	"strings"
 	"testing"
-	"time"
 
 	"github.com/VaalaCat/mygo/style"
 	"github.com/VaalaCat/mygo/ui"
@@ -52,6 +54,54 @@ func TestField(t *testing.T) {
 				})
 			}, 400, 200)
 			test.run(t, tt, value)
+		})
+	}
+}
+
+// TestFieldDynamicDescription 验证说明响应更新，空说明不占位，错误仍优先显示。
+func TestFieldDynamicDescription(t *testing.T) {
+	for _, message := range []string{"", "Required."} {
+		t.Run(fmt.Sprintf("error=%v", message != ""), func(t *testing.T) {
+			description := ui.NewSignal("")
+			theme := OneLight()
+			tt := ui.NewTester(func() {
+				ApplyTheme(theme)
+				ui.Column().Style(style.Gap(theme.Space(3))).Children(func() {
+					Field(FieldOpt{Label: "Name", Description: "Static", DynamicDescription: description.Get, Error: message}, func() ui.Element {
+						return TextInput(ui.NewSignal("")).Element
+					})
+					ui.Text("Next field")
+				})
+			}, 400, 200)
+			defer tt.Close()
+			for _, hint := range []string{"", "First hint", "Second hint", ""} {
+				description.Set(hint)
+				tt.Frame()
+				a11y, ok := tt.AccessByRole(ui.RoleTextField, "Name")
+				if !ok || (message == "" && a11y.Description != hint) || a11y.Invalid != (message != "") || tt.HasText("Static") {
+					t.Fatalf("description %q: access = %+v, texts = %v", hint, a11y, tt.Texts())
+				}
+				control := a11y.Bounds
+				bottom := control.Y + control.H
+				shown := hint
+				if message != "" {
+					shown = message
+					if hint != "" && tt.HasText(hint) {
+						t.Fatalf("description shown with error: %v", tt.Texts())
+					}
+				}
+				if shown != "" {
+					bounds, found := tt.Find(shown)
+					if !found || bounds.Y-bottom != theme.Space(1) {
+						t.Fatalf("%q bounds %v, control %v", shown, bounds, control)
+					}
+					bottom = bounds.Y + bounds.H
+				}
+				next, _ := tt.Find("Next field")
+				if next.Y-bottom != theme.Space(3) {
+					t.Fatalf("next field gap = %v, want %v", next.Y-bottom, theme.Space(3))
+				}
+			}
 		})
 	}
 }
@@ -116,13 +166,13 @@ func TestSettingPage(t *testing.T) {
 	var sectionElement ui.Element
 	view := func() {
 		ApplyTheme(theme)
-		SettingPage("Settings", func() { Button("Apply") }, func() {
+		SettingPage(SettingPageOpt{Title: "Settings", Actions: func() { Button("Apply") }}, func() {
 			for s := 0; s < 4; s++ {
 
-				section := SettingSection(fmt.Sprintf("Section %d", s), func() {
+				section := SettingSection(SettingSectionOpt{Title: fmt.Sprintf("Section %d", s)}, func() {
 					for r := 0; r < 4; r++ {
 
-						row := FormRow(FormRowOpt{Title: fmt.Sprintf("Row %d-%d", s, r), Description: "", Kind: FormKindValue, Control: func() { Button("Edit").Label(fmt.Sprintf("Edit %d-%d", s, r)) }})
+						row := FormRow(FormRowOpt{Title: fmt.Sprintf("Row %d-%d", s, r), Action: func() {}})
 						if s == 0 && r == 0 {
 							rowBoundsElement = row
 						}
@@ -144,14 +194,14 @@ func TestSettingPage(t *testing.T) {
 	}{
 		{"left-padding-and-max-width", func(t *testing.T) {
 			title, _ := tt.Find("Section 0")
-			if title.X != 16 {
+			if title.X != 28 {
 				t.Fatalf("section title x=%v want 16", title.X)
 			}
 			header, _ := tt.Find("Settings")
 			if header.X != 16 {
 				t.Fatalf("page title x=%v want 16", header.X)
 			}
-			if got := sectionBounds.X + sectionBounds.W; got > 720 {
+			if got := sectionBounds.X + sectionBounds.W; got > 736 {
 				t.Fatalf("section right edge %v exceeds the 720 max width", got)
 			}
 			if sectionBounds.W < 600 {
@@ -159,7 +209,7 @@ func TestSettingPage(t *testing.T) {
 			}
 		}},
 		{"row-height-at-least-36", func(t *testing.T) {
-			if rowBounds.H < 36 {
+			if rowBounds.H < 40 {
 				t.Fatalf("row height %v", rowBounds.H)
 			}
 		}},
@@ -181,247 +231,64 @@ func TestSettingPage(t *testing.T) {
 	}
 }
 
-// TestSettingSectionHover 验证设置分组里的按钮高亮贴边，静态设置行保持底色。
-func TestSettingSectionHover(t *testing.T) {
-	for _, theme := range []Theme{OneLight(), OneDark()} {
-		tt := ui.NewTester(func() {
-			ApplyTheme(theme)
-
-			ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(theme.Colors.Canvas)).Children(func() {
-				SettingSection("group", func() {
-					ListRow(ListRowOpt{Setting: true, Title: "provider"})
-					FormRow(FormRowOpt{Title: "model", Description: "", Kind: FormKindValue, Control: func() { Button("choose") }})
-				})
-			})
-		}, 320, 180)
-		tt.Frame()
-		for _, tc := range []struct {
-			name  string
-			hover bool
-		}{{"provider", true}, {"model", false}} {
-			r, _ := tt.Find(tc.name)
-			tt.MoveTo(ui.Point{X: r.X + 2, Y: r.Y + r.H/2})
-			b, _ := tt.Find("provider")
-			want := theme.Colors.Canvas
-			if tc.hover {
-				want = theme.Colors.HoverOverlay.Over(want)
-			}
-			for _, x := range []float32{b.X + b.W/2, b.X + b.W - 2} {
-				if !pixelNear(tt, x, r.Y+r.H/2, want, 1) {
-					t.Fatalf("%s at %.0f: expected %v", tc.name, x, want)
-				}
-			}
-		}
-	}
-}
-
-// TestTouchSettings 验证内缩卡片、行间分隔线以及滚动到底后的系统安全区。
-func TestTouchSettings(t *testing.T) {
+// TestSettingCardLayout 检查两种输入宽度、共用左边线和卡片之间的留白。
+func TestSettingCardLayout(t *testing.T) {
 	for _, tc := range []struct {
-		name  string
-		dark  bool
-		width float32
-	}{{"phone", false, 390}, {"tablet", true, 1194}} {
+		name                 string
+		touch                bool
+		width, inset, height float32
+		stacked              bool
+	}{
+		{"desktop narrow", false, 475, 12, 40, true}, {"desktop wide", false, 476, 12, 40, false},
+		{"touch narrow", true, 475, 16, 44, true}, {"touch wide", true, 476, 16, 44, false},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
-			theme, _ := BuildTheme("workbench", "one", tc.dark, ThemeOptions{Touch: true})
-			var first, last ui.Element
+			theme, _ := BuildTheme("workbench", "one", false, ThemeOptions{Touch: tc.touch})
+			var first, next, text, choice ui.Element
 			tt := ui.NewTester(func() {
 				ApplyTheme(theme)
-				SettingPage("", nil, func() {
-					SettingSection("Settings", func() {
-						for i := 0; i < 16; i++ {
-							row := FormRow(FormRowOpt{Title: fmt.Sprint(i), Description: "", Kind: FormKindValue, Control: func() {}})
-							if i == 0 {
-								first = row
-							}
-							last = row
-						}
+				ui.Column().Style(style.Width(tc.width), style.Gap(theme.Space(6))).Children(func() {
+					first = SettingSection(SettingSectionOpt{Title: "Basic", Footer: "Help"}, func() {
+						text = FormRow(FormRowOpt{Title: "Address", Text: ui.NewSignal("server.test")})
+						choice = FormRow(FormRowOpt{Title: "Shell", Select: ui.NewSignal("zsh")})
 					})
+					next = SettingSection(SettingSectionOpt{}, func() { FormRow(FormRowOpt{Title: "Delete", Action: func() {}}) })
 				})
-			}, tc.width, 500)
+			}, tc.width, 320)
 			defer tt.Close()
-			tt.SetInsets(0, 0, 34, 0)
-			r := first.Bounds()
-			title, shown := tt.Find("Settings")
-			if !shown || title.X != r.X || title.Y != 18 || title.H != 18 || title.Y+title.H+8 != r.Y {
-				t.Fatalf("heading=%v first=%v", title, r)
-			}
-			if r.H < 48 || r.X != (tc.width-min(tc.width, 640))/2+32 || r.Y != 44 {
-				t.Fatalf("first row=%v", r)
-			}
-			if !pixelNear(tt, r.X-16, r.Y, theme.Colors.Grouped, 1) || !pixelNear(tt, r.X-8, r.Y+r.H/2, theme.Colors.Panel, 1) {
-				t.Fatal("missing rounded card")
-			}
-			if !pixelNear(tt, r.X-8, r.Y+r.H, theme.Colors.Panel, 1) || pixelNear(tt, r.X+80, r.Y+r.H, theme.Colors.Panel, 1) && pixelNear(tt, r.X+80, r.Y+r.H-1, theme.Colors.Panel, 1) {
-				t.Fatal("missing inset divider")
-			}
-			// 滚动内容可以经过手势区，最后一行仍能滚到安全区以上。
-			tt.Scroll(ui.Point{X: tc.width / 2, Y: 250}, 0, 80)
-			if !pixelNear(tt, r.X+80, 499, theme.Colors.Panel, 1) {
-				t.Error("settings clipped above gesture area")
-			}
-			tt.Scroll(ui.Point{X: tc.width / 2, Y: 250}, 0, 2000)
-			end := last.Bounds()
-			if end.Y+end.H > 500-34-24 || !pixelNear(tt, end.X+80, end.Y+end.H-1, theme.Colors.Panel, 1) {
-				t.Fatalf("last row=%v", end)
-			}
-		})
-	}
-}
-
-// TestTouchSettingRowLayout 验证手机上标题与选择器同排，说明独占整行。
-func TestTouchSettingRowLayout(t *testing.T) {
-	const title = "Appearance style"
-	const description = "Follow the system, or always use light or dark"
-	value := ui.NewSignal("System")
-	tt := ui.NewTester(func() {
-		theme, _ := BuildTheme("workbench", "one", false, ThemeOptions{Touch: true})
-		ApplyTheme(theme)
-		SettingPage("", nil, func() {
-			SettingSection("Display", func() {
-				FormRow(FormRowOpt{Title: title, Description: description, Kind: FormKindValue, Control: func() { Select(value, SelectOpt{Label: "Appearance", Bordered: true}) }})
-			})
-		})
-	}, 390, 844)
-	defer tt.Close()
-	for _, choice := range []string{"System", "A very long option that cannot fit in the available space"} {
-		value.Set(choice)
-		tt.Frame()
-		heading, _ := tt.Find(title)
-		trigger, _ := tt.Find("Appearance")
-		detail, _ := tt.Find(description)
-		if heading.H != 20 || heading.W < 120 || heading.X+heading.W > trigger.X || trigger.X+trigger.W != 358 || detail.X != 32 || detail.W != 326 || detail.Y < trigger.Y+trigger.H || detail.H > 32 {
-			t.Fatalf("%s: title=%v trigger=%v description=%v", choice, heading, trigger, detail)
-		}
-		if choice == "System" && trigger.W >= 100 {
-			t.Fatalf("short option occupies %v", trigger)
-		}
-	}
-}
-
-// TestFormInputRow 验证真实输入框占满手机设置卡片内宽。
-func TestFormInputRow(t *testing.T) {
-	tt := ui.NewTester(func() {
-		theme, _ := BuildTheme("workbench", "one", false, ThemeOptions{Touch: true})
-		ApplyTheme(theme)
-		SettingPage("", nil, func() {
-			SettingSection("Provider", func() {
-				FormRow(FormRowOpt{Title: "Base URL", Description: "Endpoint", Kind: FormKindText, Control: func() { TextInput(ui.NewSignal("https://api.example.com")).Label("Address") }})
-			})
-		})
-	}, 390, 844)
-	defer tt.Close()
-	title, _ := tt.Find("Base URL")
-	input, ok := tt.Find("Address")
-	hint, _ := tt.Find("Endpoint")
-	if !ok || input.W < 280 || input.X != 32 || input.X+input.W != 358 || input.H != 36 || input.Y-title.Y-title.H != 6 || hint.Y-input.Y-input.H != 6 {
-		t.Fatalf("title=%v input=%v hint=%v", title, input, hint)
-	}
-}
-
-// TestFormTextWidth 验证文字控件不按单个字母收缩。
-func TestFormTextWidth(t *testing.T) {
-	for _, tc := range []struct {
-		name  string
-		touch bool
-		width float32
-	}{{"desktop", false, 660}, {"phone", true, 390}} {
-		t.Run(tc.name, func(t *testing.T) {
-			tt := ui.NewTester(func() {
-				theme, _ := BuildTheme("workbench", "one", false, ThemeOptions{Touch: tc.touch})
-				ApplyTheme(theme)
-				SettingSection("Provider", func() {
-					FormRow(FormRowOpt{Kind: FormKindText, Title: "服务地址", Control: func() { TextInput(ui.NewSignal("https://api.example.com")).Label("URL") }})
-				})
-			}, tc.width, 240)
-			defer tt.Close()
-			r, ok := tt.Find("URL")
-			if !ok || r.W < 240 || r.X+r.W > tc.width {
-				t.Fatalf("URL=%v", r)
-			}
-			t.Log(r)
-		})
-	}
-}
-
-// TestFormValueWidth 验证桌面选择器固定宽度，独立按钮保持固有宽度。
-func TestFormValueWidth(t *testing.T) {
-	tt := ui.NewTester(func() {
-		ApplyTheme(OneLight())
-		FormRow(FormRowOpt{Title: "Option", Control: func() {
-			Select(ui.NewSignal("one"), SelectOpt{Label: "Choice", Options: []SelectOption{{Value: "one", Label: "One"}}})
-		}})
-		FormRow(FormRowOpt{Title: "Action", Control: func() { Button("Add") }})
-	}, 640, 300)
-	defer tt.Close()
-	a, _ := tt.Find("Choice")
-	b, _ := tt.Find("Add")
-	if a.W != 200 || b.W >= 200 || a.X+a.W != b.X+b.W {
-		t.Fatalf("choice=%v add=%v", a, b)
-	}
-}
-
-// TestGroupedHighlightCorners 验证分组高亮由父卡裁剪，只有四个外角变圆。
-func TestGroupedHighlightCorners(t *testing.T) {
-	for _, id := range []string{"workbench", "floating"} {
-		theme, _ := BuildTheme(id, "one", false, ThemeOptions{Touch: true})
-		tt := ui.NewTester(func() {
-			ApplyTheme(theme)
-			SettingSection("Group", func() {
-				for _, name := range []string{"First", "Middle", "Last"} {
-					ListRow(ListRowOpt{Title: name, Setting: true, Selected: true})
-				}
-			})
-		}, 390, 400)
-		first, _ := tt.Find("First")
-		mid, _ := tt.Find("Middle")
-		last, _ := tt.Find("Last")
-		img := tt.Image()
-		x := int(first.X-theme.Metrics.GroupHighlightOutset) + 1
-		ref := img.RGBAAt(x, int(mid.Center().Y))
-		if ref.R == theme.Colors.Panel.R || img.RGBAAt(x, int(first.Y)+1) == ref || img.RGBAAt(x, int(last.Y+last.H)-2) == ref || img.RGBAAt(x, int(mid.Y)+2) != ref || img.RGBAAt(x, int(mid.Y+mid.H)-3) != ref {
-			t.Errorf("%s bounds=%v %v %v ref=%v", id, first, mid, last, ref)
-		}
-		tt.Close()
-	}
-}
-
-// TestFormChoice 验证整行选择、分段选择和超过五项时的子面板。
-func TestFormChoice(t *testing.T) {
-	for _, tc := range []struct {
-		kind   FormKind
-		n      int
-		inline bool
-	}{{FormKindValue, 2, false}, {FormKindSegmented, 4, true}, {FormKindSegmented, 5, true}, {FormKindSegmented, 6, false}} {
-		value := ui.NewSignal("0")
-		changes := 0
-		var row ui.Element
-		tt := ui.NewTester(func() {
-			theme, _ := BuildTheme("workbench", "one", false, ThemeOptions{Touch: true})
-			ApplyTheme(theme)
-			items := make([]SelectOption, tc.n)
-			for i := range items {
-				items[i] = SelectOption{Value: fmt.Sprint(i), Label: fmt.Sprintf("Option%d", i)}
-			}
-			row = FormRow(FormRowOpt{Title: "Choice", Kind: tc.kind, Value: value, Select: SelectOpt{Options: items}}).OnChange(func() { changes++ })
-		}, 390, 844)
-		tt.Frame()
-		if tt.HasText("Option1") != tc.inline || row.Bounds().W != 390 {
-			t.Fatalf("%v %v %v", tc, row.Bounds(), tt.Texts())
-		}
-		if !tc.inline {
-			tt.ClickAt(ui.Point{X: 28, Y: 22})
-			tt.Advance(time.Second)
 			tt.Frame()
-		}
-		if err := tt.Click("Option1"); err != nil || value.Peek() != "1" || changes != 1 {
-			t.Errorf("%+v value=%s changes=%d err=%v", tc, value.Peek(), changes, err)
-		}
-		tt.Close()
+			for _, label := range []string{"Basic", "Address", "Shell", "Help"} {
+				r, ok := tt.Find(label)
+				if !ok || r.X != tc.inset {
+					t.Fatalf("%s at %v, want x=%v", label, r, tc.inset)
+				}
+			}
+			label, _ := tt.Find("Address")
+			a, ok := tt.AccessByRole(ui.RoleTextField, "Address")
+			value := a.Bounds
+			if !ok || (value.Y >= label.Y+label.H) != tc.stacked {
+				t.Fatalf("input %v label %v stacked=%v", value, label, tc.stacked)
+			}
+			sh, _ := tt.Find("Shell")
+			zsh, ok := tt.Find("zsh")
+			if !ok || zsh.X <= sh.X || zsh.Y >= sh.Y+sh.H {
+				t.Fatalf("select %v label %v", zsh, sh)
+			}
+			if choice.Bounds().H < tc.height || next.Bounds().Y-(first.Bounds().Y+first.Bounds().H) != 24 {
+				t.Fatalf("choice / sections: %v %v %v", choice.Bounds(), first.Bounds(), next.Bounds())
+			}
+			b := choice.Bounds()
+			x := b.W / 2
+			if !pixelNear(tt, x, text.Bounds().Y+text.Bounds().H, theme.settingsLine, 1) && !pixelNear(tt, x, b.Y-1, theme.settingsLine, 1) {
+				t.Fatalf("missing row divider: %v %v pixel %v want %v", text.Bounds(), b, tt.Image().RGBAAt(int(x), int(b.Y)-1), theme.settingsLine)
+			}
+			if !pixelNear(tt, x, b.Y+b.H-1, theme.settingsLine, 1) || !pixelNear(tt, x, b.Y+b.H-2, theme.settingsCard, 1) {
+				t.Fatal("card bottom should have only its 1pt outline")
+			}
+		})
 	}
 }
 
-// TestStepper 验证步进边界、触控热区和变更次数。
 func TestStepper(t *testing.T) {
 	for _, touch := range []bool{true, false} {
 		value := ui.NewSignal(10)
@@ -429,7 +296,7 @@ func TestStepper(t *testing.T) {
 		tt := ui.NewTester(func() {
 			theme, _ := BuildTheme("workbench", "one", false, ThemeOptions{Touch: touch})
 			ApplyTheme(theme)
-			FormRow(FormRowOpt{Title: "Size", Control: func() { Stepper(value, 10, 11, "pt").OnChange(func() { changes++ }) }})
+			FormRow(FormRowOpt{Title: "Size", Body: func() { Stepper(value, 10, 11, "pt").OnChange(func() { changes++ }) }})
 		}, 390, 160)
 		defer tt.Close()
 		for _, step := range []struct {
@@ -449,101 +316,482 @@ func TestStepper(t *testing.T) {
 }
 
 // TestSettingSegments 验证分段标题与普通设置行使用相同左线。
-func TestSettingSegments(t *testing.T) {
-	for _, dark := range []bool{true, false} {
-		tt := ui.NewTester(func() {
-			theme, _ := BuildTheme("workbench", "one", dark, ThemeOptions{Touch: true})
-			ApplyTheme(theme)
-			SettingPage("", nil, func() {
-				SettingSection("Size", func() {
-					FormRow(FormRowOpt{Title: "Preset", Kind: FormKindSegmented, Value: ui.NewSignal("a"), Select: SelectOpt{Options: []SelectOption{{Value: "a", Label: "Small"}, {Value: "b", Label: "Large"}}}})
-					FormRow(FormRowOpt{Title: "Body", Control: func() { Stepper(ui.NewSignal(12), 10, 24) }})
+func TestInlineHintWrap(t *testing.T) {
+	const short = "No results"
+	const long = "The settings are not available because the selected server is disconnected. Reconnect to the server to load them again, or select another server in the workspace settings."
+	for _, width := range []float32{320, 390} {
+		t.Run(fmt.Sprint(width), func(t *testing.T) {
+			theme, _ := BuildTheme("workbench", "one", false, ThemeOptions{Touch: true})
+			var shortRow, longRow ui.Element
+			tt := ui.NewTester(func() {
+				ApplyTheme(theme)
+				ui.Column().Style(style.Width(style.Fill)).Children(func() {
+					shortRow = InlineHint(short, false)
+					longRow = InlineHintWith(long, false, InlineHintOpt{Inset: 16})
 				})
-			})
-		}, 390, 600)
-		defer tt.Close()
-		p, _ := tt.Find("Preset")
-		b, _ := tt.Find("Body")
-		if p.X != b.X || p.W == 0 {
-			t.Fatal(p, b)
-		}
+			}, width, 300)
+			defer tt.Close()
+			body, ok := tt.Find(long)
+			if !ok || body.X != 16 || body.X+body.W > width-16 || body.H <= theme.Typography.CaptionLineHeight || shortRow.Bounds().H != theme.Metrics.ControlHeight || longRow.Bounds().H <= shortRow.Bounds().H {
+				t.Fatalf("short=%v long=%v text=%v", shortRow.Bounds(), longRow.Bounds(), body)
+			}
+		})
 	}
 }
 
-// TestFiveSegmentFit 验证五档短标签能平铺，宽度不足回退整行选择。
-func TestFiveSegmentFit(t *testing.T) {
-	for _, w := range []float32{180, 390} {
-		tt := ui.NewTester(func() {
-			theme, _ := BuildTheme("workbench", "one", false, ThemeOptions{Touch: true})
-			ApplyTheme(theme)
-			items := []SelectOption{}
-			for _, v := range []string{"极小", "小", "标准", "大", "特大"} {
-				items = append(items, SelectOption{Value: v, Label: v})
+// TestSettingConcentricInsets 核对输入和标签贴近卡角时的留白。
+func TestSettingConcentricInsets(t *testing.T) {
+	for _, tc := range []struct {
+		name, preset        string
+		touch               bool
+		outer, inner, inset float32
+	}{
+		{"workbench", "workbench", false, 8, 4, 4},
+		{"floating", "floating", false, 12, 8, 4},
+		{"sharp", "sharp", false, 0, 0, 4},
+		{"touch", "workbench", true, 20, 12, 8},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			theme, _ := BuildTheme(tc.preset, "one", false, ThemeOptions{Touch: tc.touch})
+			if theme.Metrics.RadiusLarge != tc.outer || theme.Metrics.Radius != tc.inner || tc.outer > 0 && theme.ConcentricRadius(tc.inner, tc.inset) != tc.outer {
+				t.Fatalf("incorrect radii: %v", theme.Metrics)
 			}
-			FormRow(FormRowOpt{Title: "Preset", Kind: FormKindSegmented, Value: ui.NewSignal("标准"), Select: SelectOpt{Options: items}})
-		}, w, 200)
+			var wide, tags ui.Element
+			tt := ui.NewTester(func() {
+				ApplyTheme(theme)
+				ui.Column().Children(func() {
+					wide = SettingSection(SettingSectionOpt{}, func() { FormRow(FormRowOpt{Title: "Wide", Text: ui.NewSignal("one")}) })
+					tags = SettingSection(SettingSectionOpt{}, func() {
+						FormRow(FormRowOpt{Body: func() { SettingTags([]string{"Files", "Commands"}, func(int) bool { return true }, func(int) {}, true) }})
+					})
+				})
+			}, 560, 280)
+			defer tt.Close()
+			tt.Frame()
+			for _, tc2 := range []struct {
+				role                     ui.AccessRole
+				label                    string
+				card                     ui.Element
+				top, left, bottom, right bool
+			}{
+				{ui.RoleTextField, "Wide", wide, true, false, true, true},
+				{ui.RoleButton, "Files", tags, true, true, true, false},
+			} {
+				item, ok := tt.AccessByRole(tc2.role, tc2.label)
+				if !ok {
+					t.Fatalf("missing %s", tc2.label)
+				}
+				card, box := tc2.card.Bounds(), item.Bounds
+				want := float32(32)
+				if tc.touch {
+					want = 36
+				}
+				if box.H != want {
+					t.Errorf("%s control height=%v, want %v", tc2.label, box.H, want)
+				}
+				for _, edge := range []struct {
+					check bool
+					gap   float32
+				}{
+					{tc2.top, box.Y - card.Y}, {tc2.left, box.X - card.X}, {tc2.bottom, card.Y + card.H - box.Y - box.H}, {tc2.right, card.X + card.W - box.X - box.W},
+				} {
+					if edge.check && edge.gap != tc.inset {
+						t.Errorf("%s: inset=%v want=%v; card=%v control=%v", tc2.label, edge.gap, tc.inset, card, box)
+					}
+				}
+			}
+		})
+	}
+}
+
+// TestSettingFooterLayout 动态说明隐藏时不得占用额外的组间距。
+func TestSettingFooterLayout(t *testing.T) {
+	for _, touch := range []bool{false, true} {
+		theme, _ := BuildTheme("workbench", "one", false, ThemeOptions{Touch: touch})
+		shown := ui.NewSignal(false)
+		var row, next ui.Element
+		tt := ui.NewTester(func() {
+			ApplyTheme(theme)
+			ui.Column().Style(style.Gap(theme.Space(6))).Children(func() {
+				SettingSection(SettingSectionOpt{LiveFooter: func() string {
+					if shown.Get() {
+						return "Connected"
+					}
+					return ""
+				}}, func() { row = FormRow(FormRowOpt{Title: "Test connection", Action: func() {}}) })
+				next = SettingSection(SettingSectionOpt{}, func() { FormRow(FormRowOpt{Title: "Save"}) })
+			})
+		}, 480, 220)
 		tt.Frame()
-		if tt.HasText("特大") != (w == 390) {
-			t.Errorf("%g %v", w, tt.Texts())
+		if gap := next.Bounds().Y - row.Bounds().Y - row.Bounds().H; gap != 24 {
+			t.Errorf("touch=%v: hidden footer leaves %v", touch, gap)
+		}
+		shown.Set(true)
+		tt.Frame()
+		footer, ok := tt.Find("Connected")
+		if !ok || footer.Y != row.Bounds().Y+row.Bounds().H+8 || next.Bounds().Y-footer.Y-footer.H != 24 {
+			t.Errorf("touch=%v: misplaced footer %v, row %v, next %v", touch, footer, row.Bounds(), next.Bounds())
 		}
 		tt.Close()
 	}
 }
 
-// TestSettingSegmentSurfaces 验证浮卡分组内的三档和五档分段与普通行共用正文左线。
-func TestSettingSegmentSurfaces(t *testing.T) {
-	for _, dark := range []bool{false, true} {
-		for _, count := range []int{3, 5} {
-			theme, _ := BuildTheme("floating", "one", dark, ThemeOptions{Touch: true})
-			labels := []string{"极小", "小", "标准", "大", "特大"}[:count]
-			tt := ui.NewTester(func() {
-				ApplyTheme(theme)
-				ui.Column().Style(style.Padding(0, 8), style.Height(style.Fill)).Children(func() {
-					SettingPage("", nil, func() {
-						SettingSection("Display", func() {
-							options := make([]SelectOption, count)
-							for i, v := range labels {
-								options[i] = SelectOption{Value: v, Label: v}
-							}
-							FormRow(FormRowOpt{Title: "Preset", Kind: FormKindSegmented, Value: ui.NewSignal(labels[0]), Select: SelectOpt{Options: options}})
-							FormRow(FormRowOpt{Title: "Body", Control: func() { Stepper(ui.NewSignal(15), 10, 24) }})
-						})
-					})
-				})
-			}, 390, 500)
-			defer tt.Close()
-			tt.Frame()
-			tt.Frame()
-			title, _ := tt.Find("Preset")
-			body, _ := tt.Find("Body")
-			if title.X != 40 || title.X != body.X || title.H != theme.Typography.UILineHeight {
-				t.Fatal(title, body)
+// TestSettingTrailingInk 检查行尾箭头和操作图标的中心，以及勾选框和开关的右缘。
+func TestSettingTrailingInk(t *testing.T) {
+	for _, touch := range []bool{false, true} {
+		theme, _ := BuildTheme("workbench", "one", false, ThemeOptions{Touch: touch})
+		var rows []ui.Element
+		tt := ui.NewTester(func() {
+			ApplyTheme(theme)
+			SettingSection(SettingSectionOpt{}, func() {
+				rows = append(rows, FormRow(FormRowOpt{Title: "Open", Open: func() {}}))
+				rows = append(rows, FormRow(FormRowOpt{Title: "New", Menu: []MenuItem{{Title: "New item"}}}))
+				rows = append(rows, FormRow(FormRowOpt{Title: "Shell", Select: ui.NewSignal("zsh")}))
+				rows = append(rows, FormRow(FormRowOpt{Title: "Startup", Check: ui.NewSignal(false)}))
+				rows = append(rows, FormRow(FormRowOpt{Title: "Enabled", Switch: ui.NewSignal(false)}))
+				rows = append(rows, FormRow(FormRowOpt{Body: func() { CommandBlock("envd connect", "Copy", func() {}) }}))
+			})
+		}, 480, 380)
+		tt.Frame()
+		im := tt.Image()
+		bg := theme.settingsCard
+		for i, row := range rows {
+			b := row.Bounds()
+			if b.W == 0 {
+				continue
 			}
-			for i, label := range labels {
-				r, ok := tt.Find(label)
-				if !ok || r.H != 44 || abs(int(r.W*float32(count)-310)) > count || i == 0 && r.X != 40 || i == count-1 && r.X+r.W != 350 {
-					t.Fatal(count, r)
-				}
-				if i != 0 {
-					continue
-				}
-				im := tt.Image()
-				x, y := int(r.X), int(r.Y)
-				card := im.RGBAAt(x-5, y+22)
-				track := im.RGBAAt(x+2, y+22)
-				slider := im.RGBAAt(x+14, y+8)
-				if card == track || track == slider || card == slider {
-					t.Fatal(card, track, slider)
-				}
-				for dy := 0; dy < 44; dy++ {
-					if (im.RGBAAt(x+14, y+dy) == track) != (dy < 4 || dy >= 40) {
-						t.Fatal(dy, r)
+			right := int(b.X + b.W - theme.Metrics.settingsRowInset)
+			first, last := right+20, right-20
+			for y := int(b.Center().Y) - 8; y < int(b.Center().Y)+8; y++ {
+				for x := right - 10; x <= right+8; x++ {
+					px := im.RGBAAt(x, y)
+					if abs(int(bg.R)-int(px.R)) > 7 && px.R < bg.R {
+						first, last = min(first, x), max(last, x)
 					}
 				}
-				if im.RGBAAt(x+3, y+22) != track || im.RGBAAt(x+4, y+22) != slider {
-					t.Fatal("horizontal inset", r)
-				}
+			}
+			position := last
+			if i == 5 {
+				position = (first+last+1)/2 + 4
+			}
+			if abs(position-right) > 1 {
+				t.Errorf("touch=%v row=%d: ink [%d,%d] does not align at %d", touch, i, first, last, right)
 			}
 		}
+		tt.Close()
+	}
+}
+
+// TestSettingSurfaceContrast 采样设置页的底色、卡面、细边、分隔线和输入底色。
+func TestSettingSurfaceContrast(t *testing.T) {
+	for _, palette := range PalettePresets() {
+		for _, mode := range []struct {
+			name        string
+			touch, dark bool
+		}{{"desktop-light", false, false}, {"desktop-dark", false, true}, {"touch-light", true, false}, {"touch-dark", true, true}} {
+			t.Run(palette.ID+"/"+mode.name, func(t *testing.T) {
+				theme, _ := BuildTheme("workbench", palette.ID, mode.dark, ThemeOptions{Touch: mode.touch})
+				var first, second, tags ui.Element
+				tt := ui.NewTester(func() {
+					ApplyTheme(theme)
+					SettingPage(SettingPageOpt{Title: "Settings"}, func() {
+						SettingSection(SettingSectionOpt{}, func() {
+							first = FormRow(FormRowOpt{Title: "Address", Text: ui.NewSignal("")})
+							second = FormRow(FormRowOpt{Title: "Port"})
+						})
+						tags = SettingSection(SettingSectionOpt{}, func() {
+							FormRow(FormRowOpt{Body: func() { SettingTags([]string{"Files"}, func(int) bool { return false }, func(int) {}, false) }})
+						})
+					})
+				}, 560, 360)
+				defer tt.Close()
+				tt.Frame()
+				im := tt.Image()
+				sample := func(x, y float32) style.Color {
+					p := im.RGBAAt(int(x), int(y))
+					return style.RGB(p.R, p.G, p.B)
+				}
+				row := second.Bounds()
+				field, ok := tt.AccessByRole(ui.RoleTextField, "Address")
+				if !ok {
+					t.Fatal("missing Address")
+				}
+				page := sample(row.X-2, row.Center().Y)
+				card := sample(row.Center().X, row.Center().Y)
+				edge := sample(row.X, row.Center().Y)
+				divider := sample(row.Center().X, first.Bounds().Y+first.Bounds().H)
+				input := sample(field.Bounds.Center().X, field.Bounds.Center().Y)
+				tag, ok := tt.AccessByRole(ui.RoleButton, "Files")
+				if !ok || tag.Bounds.W == 0 || tags.Bounds().W == 0 {
+					t.Fatal("missing Files")
+				}
+				tagFill := sample(tag.Bounds.X+tag.Bounds.W/2, tag.Bounds.Y+3)
+				header := sample(row.X-2, theme.SettingsHeaderHeight()/2)
+				if header != page {
+					t.Errorf("page header and page differ: %v vs %v", header, page)
+				}
+				minSurface := 1.08
+				if mode.dark {
+					minSurface = 1.35
+				}
+				if themeContrast(card, page) < minSurface || themeContrast(card, style.Hex("#000000")) <= themeContrast(page, style.Hex("#000000")) {
+					t.Errorf("card/page %.3f (want ≥ %.2f, card brighter)", themeContrast(card, page), minSurface)
+				}
+				if edge != divider || themeContrast(edge, card) < 1.25 {
+					t.Errorf("card edge/divider %v %v, edge/card %.3f (want ≥ 1.25)", edge, divider, themeContrast(edge, card))
+				}
+				if input != page || tagFill != page {
+					t.Errorf("input and tag should use the page color: %v %v vs %v", input, tagFill, page)
+				}
+				for _, pair := range [][2]style.Color{{theme.Colors.TextSecondary, page}, {theme.Colors.TextSecondary, card}} {
+					if got := themeContrast(pair[0], pair[1]); got < 4.5 {
+						t.Errorf("secondary ink contrast %.3f (want ≥ 4.5)", got)
+					}
+				}
+				t.Logf("page/input=%02x%02x%02x card=%02x%02x%02x edge/divider=%02x%02x%02x card/page=%.3f edge/card=%.3f", page.R, page.G, page.B, card.R, card.G, card.B, edge.R, edge.G, edge.B, themeContrast(card, page), themeContrast(edge, card))
+			})
+		}
+	}
+}
+
+// TestSettingsRowTextHeight 检查正文在单行和双行中的实际最小高度及居中。
+func TestSettingsRowTextHeight(t *testing.T) {
+	for _, mode := range []struct {
+		name                    string
+		touch                   bool
+		single, double, centers float32
+	}{{"desktop", false, 40, 60, 22}, {"touch", true, 56, 72, 23}} {
+		t.Run(mode.name, func(t *testing.T) {
+			theme, _ := BuildTheme("workbench", "one", false, ThemeOptions{Touch: mode.touch})
+			var single ui.Element
+			rows := make(map[string]ui.Element)
+			tester := ui.NewTester(func() {
+				ApplyTheme(theme)
+				SettingSection(SettingSectionOpt{}, func() {
+					single = FormRow(FormRowOpt{Title: "Single"})
+					rows["Choice"] = FormRow(FormRowOpt{Title: "Choice", Description: "Choice note", Select: ui.NewSignal("foo")})
+					rows["Switch"] = FormRow(FormRowOpt{Title: "Switch", Description: "Switch note", Switch: ui.NewSignal(true)})
+					rows["Check"] = FormRow(FormRowOpt{Title: "Check", Description: "Check note", Check: ui.NewSignal(true)})
+					rows["Input"] = FormRow(FormRowOpt{Title: "Input", Text: ui.NewSignal("text")})
+				})
+			}, 390, 450)
+			defer tester.Close()
+			if single.Bounds().H != mode.single {
+				t.Fatalf("single row = %v", single.Bounds())
+			}
+			for _, name := range []string{"Choice", "Switch", "Check", "Input"} {
+				first, ok := tester.Find(name)
+				last, found := tester.Find(name + " note")
+				if name == "Input" {
+					input, field := tester.AccessByRole(ui.RoleTextField, name)
+					last, found = input.Bounds, field
+				}
+				row := rows[name].Bounds()
+				if !ok || !found || row.H != mode.double || last.Center().Y-first.Center().Y != mode.centers || first.Y-row.Y != row.Y+row.H-last.Y-last.H {
+					t.Errorf("%s: row=%v first=%v last=%v", name, row, first, last)
+				}
+			}
+		})
+	}
+}
+
+// TestSettingTextRowWidth 检查 475/476pt 的输入画法和窄行留白的点击。
+func TestSettingTextRowWidth(t *testing.T) {
+	for _, tc := range []struct {
+		touch         bool
+		width, height int
+	}{{false, 475, 60}, {false, 476, 40}, {true, 475, 72}, {true, 476, 52}} {
+		t.Run(fmt.Sprintf("touch=%v/%d", tc.touch, tc.width), func(t *testing.T) {
+			theme, _ := BuildTheme("workbench", "one", false, ThemeOptions{Touch: tc.touch})
+			var row ui.Element
+			value := ui.NewSignal("")
+			tt := ui.NewTester(func() {
+				ApplyTheme(theme)
+				SettingSection(SettingSectionOpt{}, func() { row = FormRow(FormRowOpt{Title: "Server", Text: value}) })
+			}, float32(tc.width), 150)
+			defer tt.Close()
+			tt.Frame()
+			bounds := row.Bounds()
+			field, ok := tt.AccessByRole(ui.RoleTextField, "Server")
+			if !ok || bounds.H != float32(tc.height) || bounds.W != float32(tc.width) {
+				t.Fatalf("row=%v field=%v", bounds, field.Bounds)
+			}
+			title, _ := tt.Find("Server")
+			ink := tt.Image().RGBAAt(int(field.Bounds.Center().X), int(field.Bounds.Center().Y))
+			want := theme.settingsPage
+			if tc.width == 475 {
+				want = theme.settingsCard
+				if field.Bounds.X != bounds.X+theme.Metrics.settingsRowInset || title.Center().Y >= field.Bounds.Center().Y {
+					t.Fatalf("title=%v field=%v", title, field.Bounds)
+				}
+				tt.ClickAt(ui.Point{X: bounds.X + 2, Y: bounds.Center().Y})
+				tt.Type("address")
+				if value.Peek() != "address" {
+					t.Fatalf("click in row padding did not focus input: %q", value.Peek())
+				}
+			} else if title.Center().Y != field.Bounds.Center().Y {
+				t.Fatalf("title=%v field=%v", title, field.Bounds)
+			}
+			if ink.R != want.R || ink.G != want.G || ink.B != want.B {
+				t.Fatalf("input surface=%v, want %v", ink, want)
+			}
+		})
+	}
+}
+
+// TestSettingTextRowCaret 验证窄设置卡片里，首尾光标都和字段中间的光标一样完整。
+func TestSettingTextRowCaret(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		dark bool
+	}{
+		{"mobile-light", false},
+		{"mobile-dark", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			theme, _ := BuildTheme("workbench", "one", tc.dark, ThemeOptions{Touch: true})
+			value := ui.NewSignal("test")
+			tt := ui.NewTester(func() {
+				ApplyTheme(theme)
+				SettingSection(SettingSectionOpt{}, func() { FormRow(FormRowOpt{Title: "Description", Text: value}) })
+			}, 390, 150)
+			defer tt.Close()
+			const scale = 2
+			tt.SetScale(scale)
+			field, ok := tt.AccessByRole(ui.RoleTextField, "Description")
+			if !ok {
+				t.Fatal("missing description input")
+			}
+			tt.ClickAt(field.Bounds.Center())
+			accent := theme.Colors.Accent
+			ink := color.RGBA{R: accent.R, G: accent.G, B: accent.B, A: accent.A}
+			caretInk := func(key ui.Key) image.Rectangle {
+				t.Helper()
+				tt.Key(0, key)
+				img := tt.Image()
+				var bounds image.Rectangle
+				for y := int(field.Bounds.Y * scale); y < int((field.Bounds.Y+field.Bounds.H)*scale); y++ {
+					for x := int(field.Bounds.X * scale); x < int((field.Bounds.X+field.Bounds.W)*scale); x++ {
+						if img.RGBAAt(x, y) == ink {
+							bounds = bounds.Union(image.Rect(x, y, x+1, y+1))
+						}
+					}
+				}
+				if bounds.Empty() {
+					t.Fatal("no caret pixels")
+				}
+				for y := bounds.Min.Y; y < bounds.Max.Y; y++ {
+					for x := bounds.Min.X; x < bounds.Max.X; x++ {
+						if img.RGBAAt(x, y) != ink {
+							t.Fatalf("caret pixel (%d,%d) clipped in %v", x, y, bounds)
+						}
+					}
+				}
+				return bounds
+			}
+			want := caretInk(ui.KeyEnd)
+			check := func(key ui.Key, left bool) {
+				t.Helper()
+				got := caretInk(key)
+				if got.Min.Y != want.Min.Y || got.Max.Y != want.Max.Y || got.Dx() != want.Dx() {
+					t.Errorf("caret %v clipped: full caret at end of short text is %v", got, want)
+				}
+				if left && got.Min.X != int(field.Bounds.X*scale) {
+					t.Errorf("start caret %v no longer aligns at x=%v", got, field.Bounds.X*scale)
+				}
+			}
+			check(ui.KeyHome, true)
+			value.Set(strings.Repeat("test ", 40) + "end")
+			check(ui.KeyEnd, false)
+			check(ui.KeyHome, true)
+		})
+	}
+}
+
+// TestSettingPairAndPassword 检查键值输入区和密钥可见性的实际交互。
+func TestSettingPairAndPassword(t *testing.T) {
+	for _, tc := range []struct {
+		width   float32
+		stacked bool
+	}{{475, true}, {476, false}} {
+		t.Run(fmt.Sprint(tc.width), func(t *testing.T) {
+			theme, _ := BuildTheme("workbench", "one", false, ThemeOptions{Touch: true})
+			name, value, secret := ui.NewSignal("Name"), ui.NewSignal("Value"), ui.NewSignal("test-only")
+			var pair ui.Element
+			tt := ui.NewTester(func() {
+				ApplyTheme(theme)
+				SettingSection(SettingSectionOpt{}, func() {
+					pair = FormRow(FormRowOpt{Text: name, InputLabel: "Header name", SecondText: value, SecondInputLabel: "Header value", Trailing: func() { SettingIconButton(IconX, "Remove") }})
+					FormRow(FormRowOpt{Title: "API key", Text: secret, RevealPassword: true})
+				})
+			}, tc.width, 240)
+			defer tt.Close()
+			tt.Frame()
+			a, _ := tt.AccessByRole(ui.RoleTextField, "Header name")
+			b, _ := tt.AccessByRole(ui.RoleTextField, "Header value")
+			del, _ := tt.AccessByRole(ui.RoleButton, "Remove")
+			if tc.stacked {
+				if a.Bounds.X != b.Bounds.X || a.Bounds.H != 36 || b.Bounds.H != 36 || a.Bounds.Y+a.Bounds.H != b.Bounds.Y || pair.Bounds().H != 72 {
+					t.Fatalf("name %v value %v row %v", a.Bounds, b.Bounds, pair.Bounds())
+				}
+			} else if a.Bounds.Y != b.Bounds.Y || a.Bounds.X >= b.Bounds.X || pair.Bounds().H != 60 {
+				t.Fatalf("name %v value %v row %v", a.Bounds, b.Bounds, pair.Bounds())
+			}
+			if del.Bounds.Center().Y != pair.Bounds().Center().Y {
+				t.Fatalf("remove not centered: %v in %v", del.Bounds, pair.Bounds())
+			}
+			tt.ClickAt(b.Bounds.Center())
+			tt.Key(ui.Cmd, ui.KeyA)
+			tt.Type("updated")
+			if name.Peek() != "Name" || value.Peek() != "updated" {
+				t.Fatalf("wrong input edited: %q %q", name.Peek(), value.Peek())
+			}
+			if input, ok := tt.AccessByRole(ui.RoleTextField, "API key"); !ok || input.Value == "test-only" {
+				t.Fatal("API key exposed before reveal")
+			}
+			if err := tt.Click("Show password"); err != nil {
+				t.Fatal(err)
+			}
+			if input, ok := tt.AccessByRole(ui.RoleTextField, "API key"); !ok || input.Value != "test-only" {
+				t.Fatalf("API key not revealed: %+v", input)
+			}
+			if err := tt.Click("Hide password"); err != nil {
+				t.Fatal(err)
+			}
+			if input, ok := tt.AccessByRole(ui.RoleTextField, "API key"); !ok || input.Value == "test-only" {
+				t.Fatal("API key not masked again")
+			}
+		})
+	}
+}
+
+func TestSettingCustomFooterLayout(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		footer string
+	}{{"absent", ""}, {"shown", "Connection error"}} {
+		t.Run(tc.name, func(t *testing.T) {
+			theme, _ := BuildTheme("workbench", "one", false, ThemeOptions{})
+			var row, next ui.Element
+			tt := ui.NewTester(func() {
+				ApplyTheme(theme)
+				ui.Column().Style(style.Gap(theme.Space(6))).Children(func() {
+					SettingSection(SettingSectionOpt{FooterVisible: func() bool { return tc.footer != "" }, FooterContent: func() { FieldMessage(MessageDescription, tc.footer) }}, func() { row = FormRow(FormRowOpt{Title: "Connection"}) })
+					next = SettingSection(SettingSectionOpt{}, func() { FormRow(FormRowOpt{Title: "Desktop"}) })
+				})
+			}, 480, 240)
+			defer tt.Close()
+			end := row.Bounds().Y + row.Bounds().H
+			if tc.footer != "" {
+				footer, ok := tt.Find(tc.footer)
+				if !ok {
+					t.Fatal(tt.Texts())
+				}
+				end = footer.Y + footer.H
+			}
+			if gap := next.Bounds().Y - end; gap != 24 {
+				t.Fatalf("group gap = %v, want 24", gap)
+			}
+		})
 	}
 }

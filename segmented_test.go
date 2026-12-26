@@ -153,9 +153,9 @@ func TestSegmentedWidth(t *testing.T) {
 			}
 		}},
 		{"icon-widens-segment", SegmentedOpt{}, true, func(t *testing.T, track, first, second ui.Rect) {
-			// 图标 12 加图标与文字的间隙 4；这里只比较第一段，它比不带图标时多出 16。
+			// 小型图标 14 与 4 点间距合计为 18。
 			plain := hugWidth(theme, labels[0], false)
-			if got := first.W - plain; got != IconSizeSmall+theme.Space(1) {
+			if got := first.W - plain; got != 18 {
 				t.Fatalf("icon segment is %v wide, plain %v", first.W, plain)
 			}
 		}},

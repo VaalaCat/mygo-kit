@@ -15,10 +15,12 @@ import (
 // MarkdownOpt 指定流式显示、共享选区和应用提供的图片及链接行为。
 type MarkdownOpt struct {
 	// OnView 在创建原生阅读器时交付视图，排版后可用 ExcerptBounds 查询摘录相对阅读器的局部坐标。
-	OnView         func(*markdown.ViewElement)
-	Embedded       bool // 工具详情已有外框，省略独立阅读器装饰。
-	Streaming      bool
-	ShareSelection bool
+	OnView func(*markdown.ViewElement)
+	// OnExcerptBounds 交付正文和表格共用的摘录查询，坐标以原生阅读器为原点。
+	OnExcerptBounds func(find func(excerpt string) (ui.Rect, bool))
+	Embedded        bool // 工具详情已有外框，省略独立阅读器装饰。
+	Streaming       bool
+	ShareSelection  bool
 	// Paragraph 供调用方在可选择正文上观察输入，不接管框架的选区。
 	Paragraph func(ui.Element, []ui.Span, bool)
 	// Highlight 返回当前摘录与强调色透明度，变化时仅重绘命中矩形。
@@ -31,8 +33,10 @@ type MarkdownOpt struct {
 	LocalLink func(destination string) func()
 	// Image 读取指定地址的资源；读取的信号变化时只更新该图片。
 	Image func(string) ImageResource
-	// OnImage 接收图片地址、替代文字和图片标记在 Markdown 源码中的字节偏移。
-	OnImage                  func(url, alt string, offset int)
+	// ImageMounted 提供真实的图片控件及其源码位置。
+	ImageMounted func(url, alt string, offset int, image ui.Element)
+	// OnImage 接收被点击的图片及其源码位置。
+	OnImage                  func(url, alt string, offset int, image ui.Element)
 	CopyLabel, CodeCopyLabel string
 	footnotes                map[int]ui.Element
 }
@@ -82,16 +86,23 @@ func markdownView[V ui.StringValue, D ui.BoolValue](source V, done D, opt Markdo
 	}
 	// 2. 交给原生视图跟踪流式正文和链接。
 	opt.footnotes = map[int]ui.Element{}
-	options := &markdown.Options{ShareSelection: true, OnLink: opt.OnLink, LinkMenu: opt.LinkMenu, Preview: opt.Preview}
-	options.OnTask = opt.OnTask
-	if opt.LocalLink != nil {
-		options.OnLink = func(dest string) {
+	tableTexts := map[ui.Element][]ui.Element{}
+	options := &markdown.Options{ShareSelection: true, LinkMenu: opt.LinkMenu, Preview: opt.Preview, OnTask: opt.OnTask}
+	options.OnLink = func(dest string) bool {
+		if opt.LocalLink != nil {
 			if open := opt.LocalLink(dest); open != nil {
 				open()
-				return
+				return true
 			}
-			openMarkdownLink(dest, opt)
 		}
+		if strings.HasPrefix(dest, "#") {
+			return false
+		}
+		if opt.OnLink != nil {
+			opt.OnLink(dest)
+			return true
+		}
+		return false
 	}
 	options.Reveal = &t.Motion.Reveal
 	th := markdown.DefaultTheme(ui.Untrack(c.Theme))
@@ -150,7 +161,7 @@ func markdownView[V ui.StringValue, D ui.BoolValue](source V, done D, opt Markdo
 				end = 0
 				ui.Row().Style(mygostyle.Padding(0, t.Space(1), 0, t.Space(3)), mygostyle.Align(mygostyle.Center), mygostyle.NoShrink(true)).Unselectable().Children(func() {
 					t.TextRole(ui.Text(block.Language).Style(mygostyle.Grow(1), mygostyle.SingleLine(true), mygostyle.MinWidth(0), mygostyle.Ellipsis("…")), TextCodeLabel).Style(mygostyle.TextColor(t.Colors.TextSecondary))
-					frameCopyButton(frame, opt.CodeCopyLabel, block.Open, copyCode)
+					frameCopyButton(opt.CodeCopyLabel, block.Open, copyCode)
 				})
 			}
 			ui.Column().Style(mygostyle.PaddingEnd(end)).Children(func() {
@@ -175,13 +186,13 @@ func markdownView[V ui.StringValue, D ui.BoolValue](source V, done D, opt Markdo
 				}
 			})
 			if opt.Embedded {
-				frameCopyButton(frame, opt.CodeCopyLabel, block.Open, copyCode).Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Top(0), mygostyle.InsetEnd(0)).Unselectable()
+				frameCopyButton(opt.CodeCopyLabel, block.Open, copyCode).Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Top(0), mygostyle.InsetEnd(0)).Unselectable()
 				return
 			}
 			if t.Touch {
 				return
 			}
-			copyButton := frameCopyButton(frame, opt.CodeCopyLabel, block.Open, copyCode, t.Metrics.CodeCopyRadius).Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Top(copyInset), mygostyle.InsetEnd(copyInset), mygostyle.Background(t.Colors.CodeSurface)).Unselectable()
+			copyButton := frameCopyButton(opt.CodeCopyLabel, block.Open, copyCode, t.Metrics.CodeCopyRadius).Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Top(copyInset), mygostyle.InsetEnd(copyInset), mygostyle.Background(t.Colors.CodeSurface)).Unselectable()
 			RevealListRowActions(frame, copyButton)
 		})
 	}
@@ -192,13 +203,15 @@ func markdownView[V ui.StringValue, D ui.BoolValue](source V, done D, opt Markdo
 			opt.footnotes[block.Parent] = ui.Box().Style(mygostyle.Height(0))
 		}
 		if block.Kind == parser.Table {
-			markdownTable(d, index, opt)
+			table, elements := markdownTable(d, index, opt)
+			tableTexts[table] = elements
+			ui.OnCleanup(func() { delete(tableTexts, table) })
 			return true
 		}
 		if block.Kind == parser.Paragraph {
 			for _, in := range d.Inlines(index) {
 				if in.Kind == parser.Image {
-					markdownParagraph(d, index, opt)
+					markdownParagraph(d, index, opt, nil)
 					return true
 				}
 			}
@@ -216,6 +229,28 @@ func markdownView[V ui.StringValue, D ui.BoolValue](source V, done D, opt Markdo
 		if opt.OnView != nil {
 			opt.OnView(view)
 		}
+		findExcerpt := func(excerpt string) (bounds, clip ui.Rect, found bool) {
+			// 1. 合并原生正文和各表格按显示顺序找到的摘录。
+			bounds, found = view.ExcerptBounds(excerpt)
+			origin := view.Bounds()
+			clip = origin
+			for table, elements := range tableTexts {
+				if r, ok := ui.TextSequenceBounds(elements, excerpt); ok {
+					r.X -= origin.X
+					r.Y -= origin.Y
+					if !found || r.Y < bounds.Y || r.Y == bounds.Y && r.X < bounds.X {
+						bounds, clip, found = r, table.Bounds().Intersect(origin), true
+					}
+				}
+			}
+			return bounds, clip, found
+		}
+		if opt.OnExcerptBounds != nil {
+			opt.OnExcerptBounds(func(excerpt string) (ui.Rect, bool) {
+				bounds, _, found := findExcerpt(excerpt)
+				return bounds, found
+			})
+		}
 		if opt.Highlight == nil {
 			return
 		}
@@ -225,13 +260,15 @@ func markdownView[V ui.StringValue, D ui.BoolValue](source V, done D, opt Markdo
 			if alpha <= 0 || excerpt == "" {
 				return
 			}
-			r, ok := view.ExcerptBounds(excerpt)
+			r, clip, ok := findExcerpt(excerpt)
 			if !ok {
 				return
 			}
 			r.X += b.X
 			r.Y += b.Y
-			p.Fill(r, t.Colors.Accent.Alpha(alpha), t.Space(1))
+			if !r.Intersect(clip).Empty() {
+				p.Clip(clip, 0, func() { p.Fill(r, t.Colors.Accent.Alpha(alpha), t.Space(1)) })
+			}
 		})
 	})
 	return root
@@ -279,7 +316,7 @@ type markdownPiece struct {
 }
 
 // markdownParagraph 从同一 Document 的 Inline 树读取样式、链接和图片父级。
-func markdownParagraph(d *parser.Document, index int, opt MarkdownOpt) {
+func markdownParagraph(d *parser.Document, index int, opt MarkdownOpt, onText func(ui.Element)) {
 	// 1. 扁平化显示片段时保留父级样式与链接目标。
 	t := GetTheme()
 	inlines := d.Inlines(index)
@@ -377,6 +414,7 @@ func markdownParagraph(d *parser.Document, index int, opt MarkdownOpt) {
 		piece := pieces[i]
 		if piece.image != nil {
 			displayedImageAlt := piece.alt
+			var displayedImage ui.Element
 			renderImage := func() {
 				if opt.Image == nil {
 					Image(ImageResource{Alt: piece.alt})
@@ -387,8 +425,11 @@ func markdownParagraph(d *parser.Document, index int, opt MarkdownOpt) {
 					if resource.Alt == "" {
 						resource.Alt = piece.alt
 					}
-					Image(resource)
+					displayedImage = Image(resource)
 					displayedImageAlt = resource.Alt
+					if opt.ImageMounted != nil && resource.Source != nil && piece.link == "" {
+						opt.ImageMounted(piece.image.Dest, displayedImageAlt, piece.image.Start, displayedImage)
+					}
 				})
 			}
 			if piece.link != "" || opt.OnImage != nil {
@@ -405,7 +446,7 @@ func markdownParagraph(d *parser.Document, index int, opt MarkdownOpt) {
 					} else if piece.link != "" {
 						openMarkdownLink(piece.link, opt)
 					} else {
-						opt.OnImage(piece.image.Dest, displayedImageAlt, piece.image.Start)
+						opt.OnImage(piece.image.Dest, displayedImageAlt, piece.image.Start, displayedImage)
 					}
 				})
 			} else {
@@ -441,6 +482,9 @@ func markdownParagraph(d *parser.Document, index int, opt MarkdownOpt) {
 				}
 			}
 		})
+		if onText != nil {
+			onText(paragraph)
+		}
 		if block := d.Block(index); block.Kind == parser.Heading {
 			paragraph.Role(ui.RoleHeading).Level(block.Level)
 			if t.Touch {
@@ -491,8 +535,9 @@ func openMarkdownLink(url string, opt MarkdownOpt) {
 	}
 }
 
-// markdownTable 保留单元格排版与横向滚动。
-func markdownTable(d *parser.Document, index int, opt MarkdownOpt) {
+// markdownTable 绘制横向滚动表格并按行收集单元格文字。
+func markdownTable(d *parser.Document, index int, opt MarkdownOpt) (ui.Element, []ui.Element) {
+	// 1. 测量各列宽度。
 	t := GetTheme()
 	block := d.Block(index)
 	widths := make([]float32, len(block.Align))
@@ -510,6 +555,7 @@ func markdownTable(d *parser.Document, index int, opt MarkdownOpt) {
 			col++
 		}
 	}
+	// 2. 绘制带横向滚动的表格。
 	scroll := ui.ScrollView().Style(mygostyle.Direction(mygostyle.Horizontal), mygostyle.Overflow(mygostyle.ScrollX))
 	border := mygostyle.Of(mygostyle.BorderWidth(1), mygostyle.BorderColor(t.Colors.BorderVariant))
 	if t.Touch {
@@ -531,6 +577,8 @@ func markdownTable(d *parser.Document, index int, opt MarkdownOpt) {
 			})
 		})
 	}
+	// 3. 按行绘制各单元格并收集文字。
+	var elements []ui.Element
 	scroll.Children(func() {
 		table := ui.Column().Style(mygostyle.Gap(0), mygostyle.NoShrink(true), mygostyle.Overflow(mygostyle.Clip)).Role(ui.RoleTable)
 		if !t.Touch {
@@ -550,13 +598,16 @@ func markdownTable(d *parser.Document, index int, opt MarkdownOpt) {
 							role = ui.RoleColumnHeader
 						}
 						box := ui.Column().Style(mygostyle.Width(widths[col]), mygostyle.Padding(t.Space(1), t.Space(2))).Role(role)
-						box.Children(func() { markdownParagraph(d, cell, opt) })
+						box.Children(func() {
+							markdownParagraph(d, cell, opt, func(el ui.Element) { elements = append(elements, el) })
+						})
 						col++
 					}
 				})
 			}
 		})
 	})
+	return scroll, elements
 }
 
 // MarkdownQuote 用 Markdown 引用的竖线和缩进排布正文，也用于原文摘录。

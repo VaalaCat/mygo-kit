@@ -37,6 +37,73 @@ func TestNavBarCenter(t *testing.T) {
 	}
 }
 
+// TestNavBarTrailing 验证触屏主导航显示三个末端操作，间距与热区保持一致。
+func TestNavBarTrailing(t *testing.T) {
+	// 1. 在手机和窄分栏宽度下挂载标签数、详情和连接状态操作。
+	for _, tc := range []struct {
+		name  string
+		width float32
+	}{{"phone", 390}, {"narrow pane", 224}} {
+		t.Run(tc.name, func(t *testing.T) {
+			theme, _ := BuildTheme("workbench", "one", false, ThemeOptions{Touch: true})
+			actions := []IconAction{{Label: "Tabs", Count: func() int { return 2 }}, {Icon: IconEllipsis, Label: "Details"}, {Icon: IconSettings, Label: "Disconnected"}}
+			tt := ui.NewTester(func() {
+				ApplyTheme(theme)
+				NavBar(NavBarOpt{Title: "Conversation", Leading: &IconAction{Icon: IconMenu, Label: "Menu"}, Trailing: actions})
+			}, tc.width, 100)
+			defer tt.Close()
+
+			// 2. 检查三项按顺序出现，并且热区没有重叠或超出导航栏。
+			previous, _ := tt.Find("Menu")
+			for _, action := range actions {
+				bounds, ok := tt.Find(action.Label)
+				if !ok || bounds.W != 44 || bounds.X < previous.X+previous.W || bounds.X+bounds.W > tc.width || bounds.Center().Y != previous.Center().Y {
+					t.Fatalf("%s: found=%t bounds=%v previous=%v", action.Label, ok, bounds, previous)
+				}
+				if action.Label != "Tabs" && bounds.X-(previous.X+previous.W) != theme.Metrics.ActionGap {
+					t.Fatalf("%s: unexpected gap from previous action: %v → %v", action.Label, previous, bounds)
+				}
+				previous = bounds
+			}
+		})
+	}
+}
+
+// TestNavBarTextAndTrailingActions 验证设置页的文本操作与连接状态图标并排显示。
+func TestNavBarTextAndTrailingActions(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		width float32
+	}{{"phone", 390}, {"narrow phone", 320}} {
+		t.Run(tc.name, func(t *testing.T) {
+			// 1. 挂载包含草稿操作和断连状态的触屏设置栏。
+			theme, _ := BuildTheme("workbench", "one", false, ThemeOptions{Touch: true})
+			tt := ui.NewTester(func() {
+				ApplyTheme(theme)
+				NavBar(NavBarOpt{
+					Title:     "Settings",
+					Leading:   &IconAction{Icon: IconMenu, Label: "Menu"},
+					Secondary: &NavAction{Label: "Discard", OnClick: func() {}},
+					Primary:   &NavAction{Label: "Save", OnClick: func() {}},
+					Trailing:  []IconAction{{Icon: IconSettings, Label: "Disconnected", OnClick: func() {}}},
+				})
+			}, tc.width, 100)
+			defer tt.Close()
+
+			// 2. 核对文本和图标的顺序、间距及热区。
+			discard, discardOK := tt.Find("Discard")
+			save, saveOK := tt.Find("Save")
+			status, statusOK := tt.Find("Disconnected")
+			gap := theme.Space(1)
+			if !discardOK || !saveOK || !statusOK || status.W != 44 || status.H != 44 || status.X+status.W > tc.width ||
+				save.X-discard.X-discard.W != gap || status.X-save.X-save.W != gap ||
+				discard.Center().Y != save.Center().Y || save.Center().Y != status.Center().Y {
+				t.Fatalf("discard=%v (%t), save=%v (%t), status=%v (%t)", discard, discardOK, save, saveOK, status, statusOK)
+			}
+		})
+	}
+}
+
 // TestSidebarTitleWidth 验证窄侧栏保留标题和两个完整操作热区。
 func TestSidebarTitleWidth(t *testing.T) {
 	for _, w := range []float32{224, 240, 320} {
@@ -60,9 +127,12 @@ func TestSidebarTitleWidth(t *testing.T) {
 // TestTouchActionColumns 验证侧栏导航、组头、普通行、底栏和抽屉共用末端操作列。
 func TestTouchActionColumns(t *testing.T) {
 	theme, _ := BuildTheme("workbench", "one", false, ThemeOptions{Touch: true})
-	for _, size := range []IconButtonSize{IconButtonNav, IconButtonToolbar, IconButtonRow} {
-		if spec := theme.IconButtonStyle(size); spec.Glyph != 20 || spec.Target != 44 {
-			t.Errorf("size=%v glyph=%v target=%v", size, spec.Glyph, spec.Target)
+	for _, tc := range []struct {
+		size  IconButtonSize
+		glyph float32
+	}{{IconButtonNav, 20}, {IconButtonToolbar, 16}, {IconButtonRow, 16}} {
+		if spec := theme.IconButtonStyle(tc.size); spec.Glyph != tc.glyph || spec.Target != 44 {
+			t.Errorf("size=%v glyph=%v target=%v", tc.size, spec.Glyph, spec.Target)
 		}
 	}
 	for _, w := range []float32{224, 328} {

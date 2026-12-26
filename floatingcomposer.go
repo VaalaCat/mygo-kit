@@ -97,7 +97,7 @@ func FloatingComposer(open *ui.Signal[bool], opt FloatingComposerOpt) {
 									MarkdownQuote(func() { RowDescription(preview).Style(s.SingleLine(true), s.Ellipsis("…"), s.MinWidth(0)) })
 								})
 								input := opt.Content(card, content)
-								ComposerInput(card, content, input)
+								ComposerInput(card, content, input, nil)
 								input.Style(s.MaxHeight(func() float32 {
 									extra := spare()
 									if showPreview() {

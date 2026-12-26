@@ -48,6 +48,7 @@ type WorkspaceOpt struct {
 	OnNavigate, OnTitleClick     func()
 	SidebarHeader, SidebarFooter func()
 	Grouped                      func() bool // 分组表单显示期间，主区的顶栏和安全区跟随分组画布。
+	Settings                     func() bool // 设置显示期间使用设置页的独立表面。
 	TitleBar                     func()      // 顶栏左侧内容（窗口按钮避让由 Workspace 处理）
 	Sidebar                      func()
 	Center                       func()
@@ -57,6 +58,7 @@ type WorkspaceOpt struct {
 	BottomPanels []Panel
 	StatusLeft   func() // 状态栏左侧额外项，排在侧栏开关之后
 	StatusRight  func() // 状态栏右侧额外项，排在面板按钮之前
+	PanelsLabel  string // 状态栏折叠后用于打开面板菜单。
 }
 
 // 工作台默认尺寸与窄窗口阈值；尺寸为零时采用默认值。
@@ -108,10 +110,7 @@ func Workspace(state *WorkspaceState, opt WorkspaceOpt) ui.Element {
 	ui.Watch(sidebarWidth.Get, func(width, _ float32) { state.SidebarWidth = width })
 	root := ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Gap(0), style.Background(background))
 	canvas := func() style.Color {
-		if t.Touch && opt.Grouped != nil && opt.Grouped() {
-			return t.Colors.Grouped
-		}
-		return background
+		return workspacePageColor(t, opt, background)
 	}
 	if t.Touch {
 		safe := c.SafeArea()
@@ -135,7 +134,7 @@ func Workspace(state *WorkspaceState, opt WorkspaceOpt) ui.Element {
 				if c.Direction() == ui.RightToLeft {
 					strip.X += r.W - width
 				}
-				p.Fill(strip, t.Colors.Panel, 0)
+				p.Fill(strip, workspaceSidebarColor(t, opt, t.Colors.Panel), 0)
 				if gap == 0 {
 					if c.Direction() != ui.RightToLeft {
 						strip.X += width
@@ -206,7 +205,7 @@ func Workspace(state *WorkspaceState, opt WorkspaceOpt) ui.Element {
 				return opt.Sidebar != nil && state.SidebarOpen && !state.narrow.Get()
 			}, func() {
 				splitPanels(sidebarWidth, SplitRow, splitLeading, defaultSplitMinimum, gap, func() {
-					sidebar := ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(t.Colors.Panel))
+					sidebar := ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(func() style.Color { return workspaceSidebarColor(t, opt, t.Colors.Panel) }))
 					if island && !t.Touch {
 						sidebar.Style(style.Padding(0, t.Space(1)), style.Background(t.Colors.Window), style.Overflow(style.Clip))
 					}
@@ -392,36 +391,50 @@ func workspaceBottomInset(column ui.Element) {
 	}))
 }
 
+// workspacePageColor 为设置主区和安全区选用同一底色。
+func workspacePageColor(t Theme, opt WorkspaceOpt, fallback style.Color) style.Color {
+	if opt.Settings != nil && opt.Settings() {
+		return t.settingsPage
+	}
+	if t.Touch && opt.Grouped != nil && opt.Grouped() {
+		return t.Colors.Grouped
+	}
+	return fallback
+}
+
+// workspaceSidebarColor 只在一体式设置导航中延续页面底色。
+func workspaceSidebarColor(t Theme, opt WorkspaceOpt, fallback style.Color) style.Color {
+	if t.Style.WorkspaceStyle != WorkspaceStyleIsland && opt.Settings != nil && opt.Settings() {
+		return t.settingsPage
+	}
+	return fallback
+}
+
 // workspaceMain 绘制中间区、右 Dock 和下 Dock。
 func workspaceMain(t Theme, state *WorkspaceState, opt WorkspaceOpt, gap float32) {
 	// 1. 宽窗口的右 Dock 和中间区并排。
 	bottomOpen := func() bool { state.layoutChanged.Get(); return state.Bottom.Open && len(opt.BottomPanels) > 0 }
 	center := func() {
-		canvas := ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(t.Colors.Canvas))
+		canvas := ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(func() style.Color {
+			return workspacePageColor(t, opt, t.Colors.Canvas)
+		}))
 		workspaceBottomInset(canvas)
-		if t.Touch {
-			canvas.Style(style.Background(func() style.Color {
-				if opt.Grouped != nil && opt.Grouped() {
-					return t.Colors.Grouped
-				}
-				return t.Colors.Canvas
-			}))
-		}
 		if gap > 0 {
 			frameless := opt.TabbedCenter
-			if t.Touch && opt.Grouped != nil {
-				frameless = func() bool {
-					return state.narrow.Get() && opt.Grouped() || opt.TabbedCenter != nil && opt.TabbedCenter()
-				}
+			grouped := func() bool {
+				return state.narrow.Get() && (opt.Settings != nil && opt.Settings() || opt.Grouped != nil && opt.Grouped())
+			}
+			if t.Touch && (opt.Settings != nil || opt.Grouped != nil) {
+				frameless = func() bool { return grouped() || opt.TabbedCenter != nil && opt.TabbedCenter() }
 			}
 			styleWorkspaceIsland(canvas, t, frameless)
 			if t.Touch {
 				canvas.Style(style.Overflow(style.ClipX))
 			}
-			if t.Touch && opt.Grouped != nil {
+			if t.Touch && (opt.Settings != nil || opt.Grouped != nil) {
 				canvas.Style(style.Dynamic(func() style.Attr {
-					if state.narrow.Get() && opt.Grouped() {
-						return style.Background(t.Colors.Grouped)
+					if grouped() {
+						return style.Background(workspacePageColor(t, opt, t.Colors.Canvas))
 					}
 					return style.Attr{}
 				}))
@@ -545,9 +558,26 @@ func dockView(closeDock func(), panel Panel, dockCloseIcon *ui.SVG, island, draw
 	return body
 }
 
+// CompactWorkspaceChrome 当前桌面窗口需要折叠低频的工作台操作吗？
+func CompactWorkspaceChrome() func() bool {
+	size, touch := ui.Current().Size(), GetTheme().Touch
+	return func() bool { return !touch && size.Get().Width < 480 }
+}
+
+// IsCompactConversationPane 对话栏是否太矮，需要把根会话工具条并入标签行？
+func IsCompactConversationPane(pane ui.Element) func() bool {
+	const minimumSeparateToolbarPaneHeight = 240
+	size, touch := pane.Size(), GetTheme().Touch
+	return func() bool {
+		height := size.Get().Height
+		return !touch && height > 0 && height < minimumSeparateToolbarPaneHeight
+	}
+}
+
 // workspaceStatusBar 绘制底部状态栏：左侧侧栏开关，右侧右 Dock 与下 Dock 的面板按钮。
 func workspaceStatusBar(state *WorkspaceState, opt WorkspaceOpt) {
 	t := GetTheme()
+	compact := CompactWorkspaceChrome()
 	StatusBar(func() {
 		// 1. 左侧：侧栏开关，其后是应用的额外项。
 		if opt.Sidebar != nil {
@@ -571,12 +601,31 @@ func workspaceStatusBar(state *WorkspaceState, opt WorkspaceOpt) {
 		if opt.StatusRight != nil {
 			opt.StatusRight()
 		}
-		ui.Row().Style(style.Gap(t.Space(1)), style.Align(style.Center)).Children(func() {
-			dockButtons(state, &state.Right, opt.RightPanels)
-			if len(opt.RightPanels) > 0 && len(opt.BottomPanels) > 0 {
-				ContentDivider(DividerVertical).Style(style.AlignSelf(style.Center), style.Height(t.Space(4)), style.Margin(0, t.Space(1)))
+		ui.Show(compact, func() {
+			var items []MenuItem
+			for _, group := range []struct {
+				dock   *DockState
+				panels []Panel
+			}{{&state.Right, opt.RightPanels}, {&state.Bottom, opt.BottomPanels}} {
+				for _, panel := range group.panels {
+					items = append(items, MenuItem{Title: panel.Title, Icon: panel.Icon, OnSelect: func() { state.TogglePanel(group.dock, panel.ID) }})
+				}
 			}
-			dockButtons(state, &state.Bottom, opt.BottomPanels)
+			if len(items) > 0 {
+				label := opt.PanelsLabel
+				if label == "" {
+					label = "Panels"
+				}
+				MenuButton(Tooltip(StatusButton(IconEllipsis, label, false), label), items)
+			}
+		}, func() {
+			ui.Row().Style(style.Gap(t.Space(1)), style.Align(style.Center)).Children(func() {
+				dockButtons(state, &state.Right, opt.RightPanels)
+				if len(opt.RightPanels) > 0 && len(opt.BottomPanels) > 0 {
+					ContentDivider(DividerVertical).Style(style.AlignSelf(style.Center), style.Height(t.Space(4)), style.Margin(0, t.Space(1)))
+				}
+				dockButtons(state, &state.Bottom, opt.BottomPanels)
+			})
 		})
 	})
 }

@@ -2,7 +2,10 @@ package kit
 
 import (
 	"image/color"
+	"math"
+	"strings"
 	"testing"
+	"time"
 
 	s "github.com/VaalaCat/mygo/style"
 	"github.com/VaalaCat/mygo/ui"
@@ -39,6 +42,8 @@ func TestTabs(t *testing.T) {
 				t.Fatalf("tab bounds=%v ok=%v", bounds, ok)
 			}
 			ring, image := color.RGBA{theme.Colors.BorderFocused.R, theme.Colors.BorderFocused.G, theme.Colors.BorderFocused.B, theme.Colors.BorderFocused.A}, tt.Image()
+			left, top := int(math.Round(float64(bounds.X))), int(math.Round(float64(bounds.Y)))
+			right, bottom := int(math.Round(float64(bounds.X+bounds.W)))-1, int(math.Round(float64(bounds.Y+bounds.H)))-1
 			// 环的像素只出现在键盘聚焦的页签范围内，右缘一列没有被后画的下一个页签盖住。
 			inside, outside := 0, 0
 			for y := 0; y < image.Bounds().Dy(); y++ {
@@ -46,7 +51,7 @@ func TestTabs(t *testing.T) {
 					if image.RGBAAt(x, y) != ring {
 						continue
 					}
-					if float32(x) >= bounds.X && float32(x) < bounds.X+bounds.W && float32(y) >= bounds.Y && float32(y) < bounds.Y+bounds.H {
+					if x >= left && x <= right && y >= top && y <= bottom {
 						inside++
 					} else {
 						outside++
@@ -56,7 +61,6 @@ func TestTabs(t *testing.T) {
 			if inside == 0 || outside != 0 {
 				t.Fatalf("ring pixels inside=%d outside=%d", inside, outside)
 			}
-			right, bottom := int(bounds.X+bounds.W)-1, int(bounds.Y+bounds.H)-1
 			if image.RGBAAt(right, int(bounds.Y+bounds.H/2)) != ring || image.RGBAAt(int(bounds.X+bounds.W/2), bottom) != ring {
 				t.Fatal("ring is cut on the right or bottom edge")
 			}
@@ -492,6 +496,45 @@ func TestFloatingTabStableWidth(t *testing.T) {
 				if bounds := tabElement.Bounds(); bounds.W <= 148 {
 					t.Fatalf("视口变宽后标签仍被限制：%v", bounds)
 				}
+			}
+		})
+	}
+}
+
+// TestIslandTabTooltip 验证浮卡整标签可以触发截断提示，未保存说明仍可读。
+func TestIslandTabTooltip(t *testing.T) {
+	for _, tc := range []struct {
+		name, title         string
+		keyboard, truncated bool
+	}{
+		{"icon hover", "A conversation title long enough to be truncated in the floating tab", false, true},
+		{"tab focus", "A conversation title long enough to be truncated in the floating tab", true, true},
+		{"short title", "Short title", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const dirty = "Unsaved changes"
+			tt := ui.NewTester(func() {
+				theme, _ := BuildTheme("floating", "neutral", false)
+				ApplyTheme(theme)
+				ui.Row().Style(s.Padding(20)).Children(func() {
+					Tab(TabOpt{Icon: IconBot, Title: tc.title, DirtyLabel: dirty, OnClick: func() {}})
+				})
+			}, 460, 180)
+			defer tt.Close()
+			label, ok := tt.AccessByRole(ui.RoleButton, tc.title)
+			if !ok {
+				t.Fatal("tab missing")
+			}
+			if tc.keyboard {
+				tt.Key(0, ui.KeyTab)
+			} else {
+				tt.MoveTo(ui.Point{X: label.Bounds.X + 16, Y: label.Bounds.Center().Y})
+			}
+			tt.Advance(time.Second)
+			_, tip := tt.AccessByRole(ui.RoleTooltip, "")
+			label, _ = tt.AccessByRole(ui.RoleButton, tc.title)
+			if tip != tc.truncated || !strings.Contains(label.Description, dirty) {
+				t.Fatalf("tooltip=%v want %v; description=%q", tip, tc.truncated, label.Description)
 			}
 		})
 	}

@@ -1,6 +1,7 @@
 package kit
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -109,6 +110,12 @@ func TestDisclosureBodyMotion(t *testing.T) {
 							t.Errorf("opening after %v: height=%v, EaseInOut=%v", elapsed, height, slowStart)
 						}
 					}
+					if frame == 2 {
+						at := tt.Image().RGBAAt(4, int(closed.Y+gap/2))
+						if at.R <= theme.Colors.Accent.R || at.R >= 255 {
+							t.Errorf("opening body opacity did not change: %v", at)
+						}
+					}
 					previous = height
 				}
 				tt.Advance(theme.Motion.DisclosureOpen)
@@ -126,7 +133,7 @@ func TestDisclosureBodyMotion(t *testing.T) {
 				t.Fatalf("open body clicks=%v want 1", clicks)
 			}
 
-			// 2. 收起途中颜色不变，仍在裁切范围内的按钮不接收点击。
+			// 2. 收起途中正文渐隐，仍可见的按钮不接收点击。
 			open.Set(false)
 			tt.Frame()
 			if animated {
@@ -135,8 +142,9 @@ func TestDisclosureBodyMotion(t *testing.T) {
 				if part.Y <= bodyButton.Y+bodyButton.H || part.Y >= full.Y {
 					t.Fatalf("unexpected collapse: closed=%v part=%v full=%v", closed, part, full)
 				}
-				if !pixelNear(tt, 4, closed.Y+gap/2, theme.Colors.Accent, 1) {
-					t.Error("closing body is dimmed")
+				at := tt.Image().RGBAAt(4, int(closed.Y+gap/2))
+				if at.R <= theme.Colors.Accent.R || at.R >= 255 {
+					t.Errorf("closing body opacity did not change: %v", at)
 				}
 				tt.ClickAt(bodyButton.Center())
 				if clicks != 1 {
@@ -147,6 +155,111 @@ func TestDisclosureBodyMotion(t *testing.T) {
 			after, _ := tt.Find("After body")
 			if after != closed || tt.HasText("Body button") {
 				t.Fatalf("closed body occupies layout: before=%v after=%v", closed, after)
+			}
+		})
+	}
+}
+
+// TestDisclosureChevron 验证展开与收起都绕中心旋转，减少动画时立即切换。
+func TestDisclosureChevron(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		reduced bool
+	}{{"animated", false}, {"reduced", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			open := ui.NewSignal(false)
+			var group ui.Element
+			tt := ui.NewTester(func() {
+				theme := OneLight()
+				theme.Motion.Reduced = tc.reduced
+				ApplyTheme(theme)
+				ui.Column().Style(s.Padding(12), s.Gap(0)).Children(func() {
+					group = PanelListRow(ListRowOpt{Title: "Project", Group: true, LiveExpanded: open.Get}).OnClick(func() { open.Set(!open.Peek()) })
+					DisclosureBody(open, func() {
+						ui.Column().Style(s.Gap(0)).Children(func() {
+							ui.Box().Style(s.Height(20)).Label("First")
+							ui.Box().Style(s.Height(20)).Label("Second")
+						})
+					})
+					ui.Box().Style(s.Height(20)).Label("Next project")
+				})
+			}, 240, 160)
+			defer tt.Close()
+			r := group.Bounds()
+			r.W = 34
+			pixels := func() []byte { return activityLinePixels(tt, r) }
+			closed := pixels()
+			tt.Click("Project")
+			tt.MoveTo(ui.Point{})
+			tt.Advance(47 * time.Millisecond)
+			enter := pixels()
+			tt.Advance(time.Second)
+			opened := pixels()
+			first, _ := tt.Find("First")
+			second, _ := tt.Find("Second")
+			next, _ := tt.Find("Next project")
+			if first.Y != r.Y+r.H || second.Y != first.Y+first.H || next.Y != second.Y+second.H {
+				t.Fatal("group rows gained padding", r, first, second, next)
+			}
+			open.Set(false)
+			tt.Frame()
+			tt.Advance(47 * time.Millisecond)
+			leave := pixels()
+			if slices.Equal(closed, opened) || slices.Equal(enter, opened) != tc.reduced || slices.Equal(leave, closed) != tc.reduced || !tc.reduced && (slices.Equal(enter, closed) || slices.Equal(leave, opened)) {
+				t.Fatalf("arrow: start==end %v enter==end %v leave==start %v enter==start %v leave==end %v row %v", slices.Equal(closed, opened), slices.Equal(enter, opened), slices.Equal(leave, closed), slices.Equal(enter, closed), slices.Equal(leave, opened), r)
+			}
+			tt.Advance(time.Second)
+			if next, _ := tt.Find("Next project"); next.Y != r.Y+r.H || !slices.Equal(pixels(), closed) {
+				t.Fatal("group did not settle flush with its next row")
+			}
+		})
+	}
+}
+
+// TestDisclosureSpacingFrames 验证测高的首段和外层消息间距。
+func TestDisclosureSpacingFrames(t *testing.T) {
+	for _, id := range []string{"workbench", "floating", "sharp"} {
+		t.Run(id, func(t *testing.T) {
+			theme, _ := BuildTheme(id, "one", false)
+			open := ui.NewSignal(false)
+			tt := ui.NewTester(func() {
+				ApplyTheme(theme)
+				ui.Column().Style(s.Gap(theme.Space(3))).Children(func() {
+					Disclosure("Details", open, func() { ui.Box().Style(s.Height(100)) })
+					ui.Box().Label("Next").Style(s.Height(20))
+				})
+			}, 320, 260)
+			defer tt.Close()
+			nextY := func() float32 { r, _ := tt.Find("Next"); return r.Y }
+			closed := nextY()
+			if closed != theme.Metrics.ControlHeight+12 {
+				t.Fatalf("closed next Y = %g", closed)
+			}
+			const body = 112
+			open.Set(true)
+			var previous float32
+			for frame := range 18 {
+				tt.Frame()
+				v := nextY() - closed
+				if frame == 0 && v != 0 || previous == 0 && v > .38*body || v < previous || v > body {
+					t.Fatalf("opening frame %d: %g after %g", frame, v, previous)
+				}
+				previous = v
+			}
+			if previous != body {
+				t.Fatalf("opened body = %g; want %d", previous, body)
+			}
+			open.Set(false)
+			for frame := range 18 {
+				tt.Frame()
+				v := nextY() - closed
+				if v > previous || v < 0 {
+					t.Fatalf("closing frame %d: %g after %g", frame, v, previous)
+				}
+				previous = v
+			}
+			if previous != 0 {
+				t.Fatalf("closed body = %g", previous)
 			}
 		})
 	}

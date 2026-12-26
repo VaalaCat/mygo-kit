@@ -152,28 +152,32 @@ type LoadingStateOpt struct {
 	OnRetry    func()
 }
 
-// LoadingState 在空区域中央或列表的一行内显示加载进度，失败时以重试替换转圈。
+// LoadingState 显示加载进度，失败时显示可换行的消息与重试操作。
 func LoadingState(message string, opt LoadingStateOpt) ui.Element {
+	// 1. 常驻列表用说明字号，空页面用正文字号并居中。
 	t := GetTheme()
-	content := func(row ui.Element, role TextRole) ui.Element {
-		return row.Unselectable().Style(s.Align(s.Center), s.Justify(s.Center), s.Gap(t.Space(2))).Children(func() {
-			if opt.OnRetry == nil {
-				Spinner(IconSizeDefault)
-			}
-
-			label := t.TextRole(ui.Text(message).Style(s.SingleLine(true), s.Ellipsis("…"), s.Shrink(1), s.MinWidth(0)), role).Style(s.TextColor(t.Colors.TextSecondary))
-			if opt.OnRetry != nil {
-				Tooltip(label, message)
-				Link(opt.RetryLabel).Style(s.NoShrink(true)).OnClick(func() {
-					opt.OnRetry()
-				})
-			}
+	role := TextUI
+	content := func() ui.Element {
+		if opt.OnRetry != nil {
+			return ui.Row().Unselectable().Style(s.Wrap(true), s.MaxWidth(s.Percent(100)), s.MinWidth(0), s.MinHeight(t.Metrics.ControlHeight), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center), s.Gap(t.Space(2))).Children(func() {
+				t.TextRole(ui.Text(message), role).Style(s.MaxWidth(s.Percent(100)), s.TextColor(t.Colors.TextSecondary), s.TextAlign(s.Center))
+				Link(opt.RetryLabel).OnClick(opt.OnRetry)
+			})
+		}
+		row := ui.Row().Unselectable().Style(s.MaxWidth(s.Percent(100)), s.Align(s.Center), s.Justify(s.Center), s.Gap(t.Space(2)))
+		if opt.Inline {
+			row.Style(s.Height(t.Metrics.ControlHeight), s.NoShrink(true))
+		}
+		return row.Children(func() {
+			Spinner(IconSizeDefault)
+			t.TextRole(ui.Text(message).Style(s.SingleLine(true), s.Ellipsis("…"), s.Shrink(1), s.MinWidth(0)), role).Style(s.TextColor(t.Colors.TextSecondary))
 		})
 	}
 	if opt.Inline {
-		return content(ui.Row().Style(s.Height(t.Metrics.ControlHeight), s.NoShrink(true)), TextCaption)
+		role = TextCaption
+		return content()
 	}
-	return emptyStateArea(t).Children(func() { content(ui.Row().Style(s.MaxWidth(s.Percent(100))), TextUI) })
+	return emptyStateArea(t).Children(func() { content() })
 }
 
 // CopiedFeedbackDuration 是复制成功后按钮显示「已复制」的时长。
@@ -187,7 +191,7 @@ func frameHeader(frame ui.Element, embedded bool, title, copyLabel string, copyD
 		target := t.IconButtonStyle(IconButtonInline).Target
 		minimum := max(t.Typography.CodeLineHeight, target-2*t.Space(2))
 		frame.Style(s.PaddingEnd(target), s.MinHeight(minimum))
-		frameCopyButton(frame, copyLabel, copyDisabled, copy).Style(s.Position(s.Absolute), s.Top(-t.Space(2)), s.InsetEnd(-t.Space(2))).Unselectable()
+		frameCopyButton(copyLabel, copyDisabled, copy).Style(s.Position(s.Absolute), s.Top(-t.Space(2)), s.InsetEnd(-t.Space(2))).Unselectable()
 		return
 	}
 	height := t.Metrics.FrameHeaderHeight
@@ -195,21 +199,20 @@ func frameHeader(frame ui.Element, embedded bool, title, copyLabel string, copyD
 	row.Children(func() {
 		t.TextRole(ui.Text(title).Style(s.SingleLine(true), s.Shrink(1)), TextCodeLabel).Style(s.TextColor(t.Colors.TextSecondary))
 		ui.Spacer()
-		frameCopyButton(frame, copyLabel, copyDisabled, copy)
+		frameCopyButton(copyLabel, copyDisabled, copy)
 	})
 }
 
-// CopyButton 在原位显示复制反馈，提示浮层以 frame 为定位边界。
-func CopyButton[V ui.BoolValue](frame ui.Element, label string, disabled V, copy func()) ui.Element {
-	return frameCopyButton(frame, label, disabled, copy)
+// CopyButton 在原位显示复制反馈，提示浮层跟随按钮。
+func CopyButton[V ui.BoolValue](_ ui.Element, label string, disabled V, copy func()) ui.Element {
+	return frameCopyButton(label, disabled, copy)
 }
 
 // frameCopyButton 点击后复制正文，在原位显示两秒「已复制」。
-func frameCopyButton[V ui.BoolValue](frame ui.Element, label string, disabled V, copy func(), radius ...float32) ui.Element {
+func frameCopyButton[V ui.BoolValue](label string, disabled V, copy func(), radius ...float32) ui.Element {
 	// 1. 保留按钮及其焦点，仅切换图标和名称。
 	c := ui.Current()
 	copied := ui.NewSignal(false)
-	t := GetTheme()
 	title := func() string {
 		if copied.Get() {
 			return text("copied")
@@ -240,8 +243,7 @@ func frameCopyButton[V ui.BoolValue](frame ui.Element, label string, disabled V,
 		}
 		cancel = c.After(CopiedFeedbackDuration, func() { copied.Set(false) })
 	})
-	tooltip(button, frame, title, ui.Placement{Side: ui.SideTop, Align: s.End, Offset: t.Space(1)})
-	return button
+	return TooltipWith(button, TooltipOpt{DynamicText: title, Placement: ui.Placement{Side: ui.SideTop, Align: s.End}})
 }
 
 // contentFrame 设置嵌入阅读组件的底色和裁剪范围。
@@ -249,6 +251,15 @@ func contentFrame(e ui.Element) ui.Element {
 	t := GetTheme()
 
 	return e.Style(s.Radius(t.Metrics.RadiusLarge), s.Overflow(s.Clip), s.Background(t.Colors.CodeSurface), s.BorderWidth(1), s.BorderColor(t.Colors.BorderVariant))
+}
+
+// CommandBlock 显示可换行、可原样复制的命令。
+func CommandBlock(text, copyLabel string, copy func()) ui.Element {
+	t := GetTheme()
+	return ui.Row().Style(s.Width(s.Fill), s.MinWidth(0), s.Gap(t.Space(2)), s.Align(s.Start)).Children(func() {
+		t.TextRole(ui.Text(text).Style(s.Grow(1), s.Shrink(1), s.MinWidth(0)), TextCode)
+		SettingIconButton(IconCopy, copyLabel).OnClick(copy)
+	})
 }
 
 // dividerEdge 表示分隔线紧贴容器的哪一边。
@@ -318,12 +329,9 @@ func StyleMenuPanel(panel ui.Element) ui.Element {
 	// 1. 圆角菜单按内外半径差内缩，直角菜单使用默认内缩。
 	t := GetTheme()
 	const borderWidth float32 = 1
-	inset := t.MenuPadding()
-	if t.Metrics.RadiusLarge > 0 {
-		inset = t.Metrics.RadiusLarge - t.Metrics.Radius
-	}
+	inset := t.Metrics.cardControlInset
 
-	return panel.Style(s.Direction(s.Vertical), s.Gap(0), s.Padding(max(0, inset-borderWidth)), s.Margin(t.Space(1), 0, 0, 0), s.Radius(t.Metrics.RadiusLarge), s.Background(t.Colors.Raised), s.BorderWidth(borderWidth), s.BorderColor(t.Colors.Border))
+	return panel.Style(s.Direction(s.Vertical), s.Gap(0), s.Padding(max(0, inset-borderWidth)), s.Radius(t.Metrics.RadiusLarge), s.Background(t.Colors.Raised), s.BorderWidth(borderWidth), s.BorderColor(t.Colors.Border))
 }
 
 // StylePopupPanel 设置菜单浮层的面板样式与主题阴影。
@@ -353,61 +361,89 @@ func Popover(anchor ui.Element, open *ui.Signal[bool], content func(panel ui.Ele
 
 // PopoverWith 按指定方向和对齐方式挂载浮层，每次打开重新创建行高亮状态。
 func PopoverWith(anchor ui.Element, open *ui.Signal[bool], placement ui.Placement, content func(panel ui.Element, highlight *ui.Signal[ui.Element])) {
+	// 1. 将锚点间距交给浮层定位。
+	t := GetTheme()
+	if placement.Offset == 0 {
+		placement.Offset = t.Space(1)
+	}
 	ui.PopoverBase(anchor, open, func(panel ui.Element) {
-		StylePopupPanel(panel).Style(microTransition(GetTheme(), true))
+		StylePopupPanel(panel).Style(microTransition(t, true))
 		content(panel, ui.NewSignal(ui.Element{}))
 	}, placement)
 }
 
-// tooltipMaxWidth 是宽窗口里的提示宽度上限。
-const tooltipMaxWidth float32 = 360
-
-// Tooltip 在指针停留 600ms 后显示提示。
-func Tooltip(anchor ui.Element, label string) {
-	// 1. 提示默认放在锚点下方。
-	if label != "" {
-		tooltip(anchor, anchor, func() string { return label }, ui.Placement{Side: ui.SideBottom, Align: s.Center, Offset: GetTheme().Space(1)})
-	}
+// TooltipOpt 指定提示文字、位置和显示条件。
+type TooltipOpt struct {
+	Text        string
+	DynamicText func() string // 非空时取代 Text。
+	Placement   ui.Placement
+	Suppressed  func() bool // 返回真时不显示提示。
+	Truncated   bool        // 仅在锚点文字被截断时显示；未指定文字时提示完整锚点文字。
 }
 
-func tooltip(anchor, target ui.Element, label func() string, place ui.Placement) {
-	// 1. 各提示独立计时，移出时取消。
-	c := ui.Current()
-	t := GetTheme()
-	shown := ui.NewSignal(false)
-	var cancel func()
-	anchor.Description(label)
-	if t.Touch {
-		return
+// Tooltip 在锚点悬停或键盘聚焦时显示文字提示。
+func Tooltip(el ui.Element, text string) ui.Element {
+	// 1. 以默认位置挂载文字提示。
+	return TooltipWith(el, TooltipOpt{Text: text})
+}
+
+// TooltipWith 绑定提示文字与显示条件，并挂载原生浮层。
+func TooltipWith(el ui.Element, opt TooltipOpt) ui.Element {
+	// 1. 读取提示文字，触控仅保留可访问描述。
+	label := opt.DynamicText
+	if label == nil {
+		label = func() string { return opt.Text }
 	}
-	anchor.OnHover(func(in bool) {
-		if cancel != nil {
-			cancel()
+	hasText := opt.DynamicText != nil || opt.Text != ""
+	t := GetTheme()
+	if t.Touch {
+		if hasText {
+			el.Description(label)
 		}
-		if !in {
-			shown.Set(false)
-			return
+		return el
+	}
+	if !hasText && !opt.Truncated {
+		return el
+	}
+
+	// 2. 默认在锚点下方居中，方向、对齐和间距可单独指定。
+	placement := opt.Placement
+	if placement.Side == 0 {
+		placement.Side = ui.SideBottom
+		if placement.Align == 0 {
+			placement.Align = s.Center
 		}
-		cancel = c.After(t.Motion.TooltipDelay, func() { shown.Set(true) })
-	})
-	ui.OnCleanup(func() {
-		if cancel != nil {
-			cancel()
-		}
-	})
-	ui.Show(shown, func() {
-		ui.AttachTo(target, place, func(tip ui.Element) {
-			gap := t.Space(1)
-			windowGap := 2 * gap
-			size := c.Size()
-			height := func() float32 {
-				bounds := target.Bounds()
-				return max(0, max(bounds.Y, size.Get().Height-bounds.Y-bounds.H)-2*gap)
-			}
-			tip.PassThrough(true).Style(microTransition(t, false), s.MaxWidth(func() s.Length { return s.Px(min(tooltipMaxWidth, max(0, size.Get().Width-windowGap))) }), s.MaxHeight(func() s.Length { return s.Px(height()) }), s.Overflow(s.Clip), s.Radius(t.Metrics.RadiusLarge), s.Padding(gap, t.Space(2)), s.Background(t.Colors.Raised), s.BorderWidth(1), s.BorderColor(t.Colors.Border))
-			t.TextRole(ui.Text(label).Style(s.MinWidth(0), s.Dynamic(func() s.Attr { return s.MaxLines(max(1, int((height()-2*gap-2)/t.Space(4)))) }), s.Ellipsis("…")), TextCaption)
+	}
+	if placement.Offset == 0 {
+		placement.Offset = t.Space(1)
+	}
+
+	// 3. 绑定气泡当前的文字与可见条件。
+	if !hasText {
+		cut := el.Truncated()
+		ui.TooltipBase(el, "", func(tip ui.Element) {
+			tip.Hidden(func() bool { return !cut.Get() || opt.Suppressed != nil && opt.Suppressed() })
 		})
+		return el.TooltipTruncated().TooltipPlacement(placement)
+	}
+	if opt.DynamicText == nil && !opt.Truncated && opt.Suppressed == nil {
+		return el.Tooltip(opt.Text).TooltipPlacement(placement)
+	}
+	var cut ui.Reader[bool]
+	if opt.Truncated {
+		cut = el.Truncated()
+	}
+	tipText := ui.NewMemo(func() string {
+		if (opt.Suppressed != nil && opt.Suppressed()) || (cut != nil && !cut.Get()) {
+			return ""
+		}
+		return label()
 	})
+	ui.TooltipBase(el, tipText, func(tip ui.Element) {
+		tip.Style(tooltipStyle(GetTheme())).Hidden(func() bool { return tipText.Get() == "" })
+		ui.Text(tipText)
+	})
+	return el.TooltipPlacement(placement)
 }
 
 // Split 并排放置两个可调整宽度的面板，分隔线不占面板宽度。

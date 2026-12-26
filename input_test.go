@@ -1,9 +1,11 @@
 package kit
 
 import (
+	"fmt"
 	s "github.com/VaalaCat/mygo/style"
 	"github.com/VaalaCat/mygo/ui"
 	"image/color"
+	"strings"
 	"testing"
 )
 
@@ -168,6 +170,7 @@ func TestInputLeadingClipsText(t *testing.T) {
 			}, 300, 120)
 			tt.Click("Field")
 			tt.Key(0, ui.KeyEnd)
+			tt.MoveTo(ui.Point{})
 			tt.Frame()
 			bounds := boundsElement.Bounds()
 			// 图标占 [9, 23)，其后 8 是间距，文字区从 31 开始：间距内不能有任何笔画。
@@ -244,4 +247,130 @@ func TestBorderlessComment(t *testing.T) {
 			tt.Click("Comment")
 		}
 	}
+}
+
+// testInputThemes 覆盖三个主题的明暗与设备密度。
+func testInputThemes(t *testing.T, test func(*testing.T, Theme)) {
+	t.Helper()
+	for _, id := range []string{"workbench", "floating", "sharp"} {
+		for _, dark := range []bool{false, true} {
+			for _, touch := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s/dark=%t/touch=%t", id, dark, touch), func(t *testing.T) {
+					theme, _ := BuildTheme(id, "one", dark, ThemeOptions{Touch: touch})
+					test(t, theme)
+				})
+			}
+		}
+	}
+}
+
+// TestInputTouchChrome 验证长文的渐隐不影响边框，聚焦有独立描边。
+func TestInputTouchChrome(t *testing.T) {
+	testInputThemes(t, func(t *testing.T, theme Theme) {
+		tt := ui.NewTester(func() {
+			ApplyTheme(theme)
+			ui.Column().Style(s.Padding(16), s.Background(theme.Colors.Panel)).Children(func() {
+				TextInput(ui.NewSignal(strings.Repeat("M", 70))).Label("Field").Style(s.Width(161))
+			})
+		}, 280, 120)
+		defer tt.Close()
+		tt.Frame() // 宽度发布后，渐隐已绘制。
+		r, _ := tt.Find("Field")
+		y := r.Center().Y
+		x := r.X + r.W - 1
+		if !pixelNear(tt, x, y, theme.Colors.Border.Over(theme.Colors.Input), 1) {
+			t.Fatal("long text erased the right border", r)
+		}
+		if theme.Touch {
+			tt.FingerDown(r.Center())
+			tt.FingerUp(r.Center())
+		} else {
+			tt.Click("Field")
+			tt.MoveTo(ui.Point{})
+		}
+		if !tt.Focused("Field") || !pixelNear(tt, x, y, theme.Colors.BorderFocused, 1) {
+			t.Fatal("focus border is missing", r)
+		}
+	})
+}
+
+// TestTextAreaLineBounds 验证单行初值、多行增长及最大行数。
+func TestTextAreaLineBounds(t *testing.T) {
+	testInputThemes(t, func(t *testing.T, theme Theme) {
+		message := ui.NewSignal("First line")
+		tt := ui.NewTester(func() {
+			ApplyTheme(theme)
+			TextAreaWith(message, InputOpt{}).Lines(1, 4).Label("Message").Style(s.Width(200))
+		}, 260, 180)
+		defer tt.Close()
+		for _, lines := range []int{1, 2, 4, 5, 1} {
+			message.Set(strings.TrimSpace(strings.Repeat("First line\n", lines)))
+			tt.Frame()
+			r, ok := tt.Find("Message")
+			want := float32(min(lines, 4))*theme.Typography.UILineHeight + 2*(theme.Space(1)+1)
+			if !ok || r.H != want {
+				t.Fatalf("%d lines: height %g, want %g", lines, r.H, want)
+			}
+		}
+	})
+}
+
+// TestInputRoles 验证工具型与字段型的高度、底色及动态错误状态的优先级。
+func TestInputRoles(t *testing.T) {
+	testInputThemes(t, func(t *testing.T, theme Theme) {
+		for _, tc := range []struct {
+			role       InputRole
+			fill, idle s.Color
+		}{
+			{InputRoleField, theme.Colors.Input, theme.Colors.Border},
+			{InputRoleUtility, theme.Colors.Inset, s.Transparent},
+		} {
+			t.Run(string(tc.role), func(t *testing.T) {
+				invalid := ui.NewSignal(false)
+				tt := ui.NewTester(func() {
+					ApplyTheme(theme)
+					ui.Column().Style(s.Padding(16), s.Background(theme.Colors.Panel)).Children(func() {
+						TextInputWith(ui.NewSignal(""), InputOpt{Role: tc.role, DynamicInvalid: invalid.Get}).Label("Input").Style(s.Width(180))
+					})
+				}, 240, 120)
+				defer tt.Close()
+				r, ok := tt.Find("Input")
+				height := theme.Metrics.ControlHeight
+				if theme.Touch {
+					height = 44
+				}
+				if !ok || r.H != height || !pixelNear(tt, r.Center().X, r.Center().Y, tc.fill, 1) || !pixelNear(tt, r.Center().X, r.Y, tc.idle.Over(tc.fill), 1) {
+					t.Fatalf("input bounds or chrome: %v", r)
+				}
+				tt.Key(0, ui.KeyTab)
+				outside := !theme.Touch && theme.Style.FocusOutside
+				focusBorder := theme.Colors.BorderFocused
+				if outside {
+					focusBorder = tc.idle.Over(tc.fill)
+				}
+				for _, state := range []struct {
+					bad    bool
+					border s.Color
+				}{{false, focusBorder}, {true, theme.Colors.Danger}, {false, focusBorder}} {
+					invalid.Set(state.bad)
+					tt.Frame()
+					access, ok := tt.AccessByRole(ui.RoleTextField, "Input")
+					if !ok || access.Invalid != state.bad || !tt.Focused("Input") || !pixelNear(tt, r.Center().X, r.Y, state.border, 1) {
+						t.Fatalf("invalid=%v: wrong inner border at %v", state.bad, r)
+					}
+					if outside {
+						outer := theme.Colors.BorderFocused
+						if state.bad {
+							outer = theme.Colors.Panel
+						}
+						for _, dy := range []float32{1, 2} {
+							if !pixelNear(tt, r.Center().X, r.Y-dy, outer, 1) {
+								t.Fatalf("invalid=%v: wrong outer ring pixel %g points from %v", state.bad, dy, r)
+							}
+						}
+					}
+				}
+			})
+		}
+	})
 }

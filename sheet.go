@@ -89,15 +89,13 @@ func sheetBelow[W s.LengthValue](open *ui.Signal[bool], side SheetSide, width W,
 // BottomSheet 使用原生抓手和拖动关闭行为，按内容高度展开，超过窗口的 75% 后滚动。
 func BottomSheet(open *ui.Signal[bool], title string, content func()) {
 	t := GetTheme()
-	measuredSheet(open, title, func(measure func(ui.Element)) {
+	bottomSheet(open, title, func() {
 		// 1. 滚动区按正文高度排布，空间不足时只收缩视口。
 		ui.ScrollView().Style(s.Shrink(1), s.MinHeight(0)).Children(func() {
 			body := ui.Column().Style(s.Width(s.Fill), s.Align(s.Stretch), s.Gap(0), s.NoShrink(true), s.Padding(t.Space(2), t.Metrics.SheetInset, t.Space(4)))
 			if t.Touch {
 				body.Focusable().FocusRing(false).AutoFocus(ui.FocusOptions{PreventScroll: true})
 			}
-			measure(body)
-
 			body.Children(func() {
 				if title != "" {
 					t.TextRole(ui.Text(title), TextNavTitle).Style(s.Padding(0, t.Metrics.HighlightInset, t.Space(3)), s.NoShrink(true))
@@ -108,41 +106,20 @@ func BottomSheet(open *ui.Signal[bool], title string, content func()) {
 	})
 }
 
-// measuredSheet 汇总固定区与滚动正文的自然高度，统一处理原生拖回与安全区。
-func measuredSheet(open *ui.Signal[bool], title string, build func(measure func(ui.Element))) {
-	// 1. 原生面板负责底部安全区和抓手，内容高度由布局引擎测量。
+// bottomSheet 挂载按内容撑开的底部面板，最高占窗口的 75%。
+func bottomSheet(open *ui.Signal[bool], title string, content func()) {
+	// 1. 由原生面板布置抓手、安全区和拖拽关闭。
 	t := GetTheme()
-	c := ui.Current()
-	size, safe := c.Size(), c.SafeArea()
-	height := ui.NewAnimated(0, *t.Motion.Panel)
-	const nativeGrabberHeight = 5 + 12 // mobile.Sheet 的抓手与下方留白。
-	mobile.Sheet(open, mobile.SheetOptions{Label: title, Background: t.Colors.Raised, DetentsFunc: func() []float32 {
-		return []float32{min(.75, max(1, height.Get())/max(1, size.Get().Height))}
-	}}, func() {
-		// 2. 面板收缩时，空出的高度留在标题上方，正文和页脚一起贴底。
-		ui.Spacer()
-		var parts []func() ui.Size
-		build(func(el ui.Element) { parts = append(parts, el.Size().Get) })
-		// 3. 首次布局直接使用封顶后的高度，之后只对可见高度的变化做过渡。
-		ui.Watch(func() float32 {
-			var h float32
-			for _, part := range parts {
-				h += part().Height
-			}
-			if h == 0 {
-				return 0
-			}
-			return min(h+nativeGrabberHeight+safe.Get().Bottom, .75*size.Get().Height)
-		}, func(h, previous float32) {
-			if previous == 0 {
-				height.Jump(h)
-				height.Stop() // 首次测高不向后续调整传递拖动速度。
-				return
-			}
-			height.Set(h)
-		})
-		ui.OnCleanup(func() { height.Jump(0) })
-	})
+	mobile.Sheet(open, mobile.SheetOptions{
+		Label: title, Background: t.Colors.Raised, FitContent: true, Detents: []float32{.75}, RestoreInputFocus: !t.Touch,
+	}, content)
+}
+
+// SheetRowTransition 为按键保留的列表行设置离场淡出与纵向收拢。
+func SheetRowTransition() s.Attr {
+	// 1. 行退出时缩至零高；其余行仍按自然高度排布。
+	t := GetTheme()
+	return s.Of(ui.Animate(&ui.Transition{Animation: t.Motion.micro(), Opacity: true}), s.Exit(s.Collapse(true), s.Opacity(0)))
 }
 
 // SheetSearch 将搜索框底色与选中行对齐，放大镜与标题对齐。

@@ -14,6 +14,10 @@ const switchTrackWidth = 36
 // Switch 创建 36×20 的开关：开时轨道用强调色，滑块随状态滑动；label 显示在轨道右侧并随整行点击切换，
 // label 为空时只有轨道，调用方用 Label 给出可访问名称。Space 切换，禁用由框架统一半透明。
 func Switch(on *ui.Signal[bool], label string) ui.Element {
+	return switchControl(on, label, false)
+}
+
+func switchControl(on *ui.Signal[bool], label string, setting bool) ui.Element {
 	// 1. 复用 SwitchBase 的点击、Space 和无障碍开关语义；带文字的整行 28 高，只有轨道时与轨道同高，焦点环贴着轨道。
 	c := ui.Current()
 	t := GetTheme()
@@ -37,6 +41,9 @@ func Switch(on *ui.Signal[bool], label string) ui.Element {
 	row.OnHover(hovered.Set).OnPress(pressed.Set)
 	color := func() s.Color {
 		off := t.Colors.Border.Mix(t.Colors.Text, .15)
+		if setting {
+			off = t.settingsCard.Mix(t.Colors.TextSecondary, .22)
+		}
 		track := off
 		if on.Get() {
 			track = t.Colors.Accent
@@ -61,12 +68,18 @@ func Switch(on *ui.Signal[bool], label string) ui.Element {
 			inset := t.Space(1) / 2
 			diameter := r.H - 2*inset
 			knob := ui.Rect{X: r.X + inset + value*(r.W-r.H), Y: r.Y + inset, W: diameter, H: diameter}
+			if setting && !on.Peek() {
+				p.Border(r, t.Colors.TextSecondary.Alpha(.65), 1, RadiusFull)
+			}
 			p.Fill(knob, switchKnob, t.NestedRadius(r.H/2, inset))
 		}).DrawOver(func(p *ui.Painter, r ui.Rect) {
 			if row.FocusVisible() && !p.Disabled() {
 				paintFocusRing(p, r, &t, RadiusFull)
 			}
 		})
+		if setting {
+			row.Style(s.Height(t.settingControlHeight(t.Space(1))))
+		}
 		ui.Effect(func() { position.Get(); row.FocusVisible(); knobBox.Repaint() })
 		if label != "" {
 			t.TextRole(ui.Text(label).Style(s.SingleLine(true), s.Shrink(1)), TextUI)

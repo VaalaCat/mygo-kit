@@ -333,3 +333,70 @@ func TestImageGestureNavigation(t *testing.T) {
 		}
 	}
 }
+
+// TestImagePreviewToolbarSpacing 验证桌面关闭按钮的同心留白和缩放控件分组。
+func TestImagePreviewToolbarSpacing(t *testing.T) {
+	for _, tc := range []struct {
+		id    string
+		inset float32
+	}{{"workbench", 4}, {"floating", 2}, {"sharp", 4}} {
+		t.Run(tc.id, func(t *testing.T) {
+			theme, _ := BuildTheme(tc.id, "one", false)
+			theme.Motion.Reduced = true
+			state := ImagePreviewState{Mode: ui.NewSignal(ImageManual), Zoom: ui.NewSignal(float32(1.42))}
+			bitmap := ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 80, 60)))
+			tt := ui.NewTester(func() {
+				ApplyTheme(theme)
+				ImagePreviewDialog(ui.NewSignal(true), ImageResource{Alt: "Photo", Source: bitmap}, &state)
+			}, 800, 500)
+			defer tt.Close()
+			bar, ok := tt.AccessByRole(ui.RoleToolbar, "")
+			if !ok {
+				t.Fatal("missing toolbar")
+			}
+			bounds := func(label string) ui.Rect {
+				r, ok := tt.Find(label)
+				if !ok {
+					t.Fatal(label)
+				}
+				return r
+			}
+			minus, zoom, plus, close := bounds("Zoom out"), bounds("142%"), bounds("Zoom in"), bounds("Close")
+			if top, bottom, right := close.Y-bar.Bounds.Y, bar.Bounds.Y+bar.Bounds.H-close.Y-close.H, bar.Bounds.X+bar.Bounds.W-close.X-close.W; top != tc.inset || bottom != tc.inset || right != tc.inset {
+				t.Fatalf("top/bottom/right = %g/%g/%g; want %g", top, bottom, right, tc.inset)
+			}
+			if a, b, c := zoom.X-minus.X-minus.W, plus.X-zoom.X-zoom.W, close.X-plus.X-plus.W; a != 4 || b != 4 || c != 8 {
+				t.Fatalf("gaps = %g/%g/%g; want 4/4/8", a, b, c)
+			}
+			tt.MoveTo(close.Center())
+			if !pixelNear(tt, close.Center().X, close.Y+1, theme.Colors.Hover, 1) {
+				t.Error("close hover does not fill to its top edge")
+			}
+			if got, wantRounded := !pixelNear(tt, close.X+1, close.Y+1, theme.Colors.Hover, 1), tc.id != "sharp"; got != wantRounded {
+				t.Error("close hover corner does not match outer corner")
+			}
+		})
+	}
+}
+
+// TestImageShrinksWithRatio 检查大图缩窄到可用宽度时高度按原始比例缩小。
+func TestImageShrinksWithRatio(t *testing.T) {
+	bitmap := ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 1600, 800)))
+	for _, tc := range []struct {
+		name  string
+		touch bool
+	}{{"desktop", false}, {"touch", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			tt := ui.NewTester(func() {
+				theme, _ := BuildTheme("workbench", "one", false, ThemeOptions{Touch: tc.touch})
+				ApplyTheme(theme)
+				ui.Column().Children(func() { Image(ImageResource{Source: bitmap, Alt: "Photo"}) })
+			}, 400, 1000)
+			defer tt.Close()
+			tt.Frame()
+			if r, ok := tt.Find("Photo"); !ok || r.W != 400 || r.H != 200 {
+				t.Fatalf("image=%v", r)
+			}
+		})
+	}
+}

@@ -436,9 +436,10 @@ func Tab(opt TabOpt) ui.Element {
 	island := t.Style.WorkspaceStyle == WorkspaceStyleIsland
 	inset := 1 + t.Space(1)
 	row := ui.Row().Style(s.Height(t.Metrics.TabBarHeight), s.NoShrink(true), s.Padding(0, inset), s.Gap(t.Space(1)), s.Align(s.Center))
-	iconSize, slotWidth, start, gap := IconSizeDefault, t.Metrics.TabCloseSlot, t.Space(4), t.Space(1)
+	iconSize := t.RowIcons().Leading
+	slotWidth, start, gap := t.Metrics.TabCloseSlot, t.Space(4), t.Space(2)
 	if island {
-		iconSize, slotWidth, start, gap = IconSizeLarge, t.Metrics.TabCloseSize, t.Space(3), t.Space(2)
+		slotWidth, start = t.Metrics.TabCloseSize, t.Space(3)
 		right := t.Space(2)
 		if opt.CloseLabel == "" {
 			right = t.Space(3)
@@ -503,8 +504,11 @@ func Tab(opt TabOpt) ui.Element {
 			}
 			if island {
 				text.Style(s.Shrink(1), s.MinWidth(0))
-				title := opt.Title + opt.TitleSuffix
-				ui.Show(text.Truncated().Get, func() { Tooltip(label, title) })
+				cut := text.Truncated()
+				TooltipWith(label, TooltipOpt{
+					Text:       opt.Title + opt.TitleSuffix,
+					Suppressed: func() bool { return !cut.Get() },
+				})
 			}
 		})
 		if opt.TitleEditor != nil {

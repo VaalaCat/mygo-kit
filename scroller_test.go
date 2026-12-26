@@ -2,6 +2,7 @@ package kit
 
 import (
 	"bytes"
+	"fmt"
 	s "github.com/VaalaCat/mygo/style"
 	"github.com/VaalaCat/mygo/ui"
 	"image"
@@ -25,7 +26,7 @@ func TestMessageScroller(t *testing.T) {
 			for i := range items {
 				items[i] = i
 			}
-			*state = MessageScroller(items, func(i int) int { return i }, MessageScrollerOpt[int, int]{OnReachTop: func() { *top++ }}, func(i int, _ ui.ListRow) {
+			*state = MessageScroller(items, func(i int) int { return i }, MessageScrollerOpt[int, int]{OnReachTop: func() { *top++ }}, func(i int, _ MessageListRow) {
 				ui.Textf("message %03d", i).Style(s.Height(28))
 			})
 		}, 400, 300)
@@ -99,7 +100,7 @@ func TestTouchJumpToLatest(t *testing.T) {
 		for i := range items {
 			items[i] = i
 		}
-		MessageScroller(items, func(i int) int { return i }, opt, func(i int, _ ui.ListRow) { ui.Textf("message %d", i).Style(s.Height(28)) })
+		MessageScroller(items, func(i int) int { return i }, opt, func(i int, _ MessageListRow) { ui.Textf("message %d", i).Style(s.Height(28)) })
 	}, 390, 500)
 	defer tt.Close()
 	tt.Scroll(ui.Point{X: 195, Y: 200}, 0, -200)
@@ -134,7 +135,7 @@ func TestMessageFingerScroll(t *testing.T) {
 			tt := ui.NewTester(func() {
 				theme, _ := BuildTheme("workbench", "one", false, ThemeOptions{Touch: true})
 				ApplyTheme(theme)
-				list = MessageScroller(items, func(i int) int { return i }, MessageScrollerOpt[int, int]{OnReachTop: func() { calls++ }}, func(i int, _ ui.ListRow) { ui.Textf("row %d", i).Style(s.Height(40)) })
+				list = MessageScroller(items, func(i int) int { return i }, MessageScrollerOpt[int, int]{OnReachTop: func() { calls++ }}, func(i int, _ MessageListRow) { ui.Textf("row %d", i).Style(s.Height(40)) })
 				list.Selectable()
 			}, 390, 420)
 			defer tt.Close()
@@ -172,7 +173,7 @@ func TestMessageRefreshSpinner(t *testing.T) {
 				list = MessageScroller(items, func(row int) int { return row }, MessageScrollerOpt[int, int]{
 					HasEarlier: func() bool { return true }, LoadingEarlier: loading.Get,
 					OnReachTop: func() { loading.Set(true) },
-				}, func(i int, _ ui.ListRow) { ui.Textf("Message %d", i).Style(s.Height(40)) })
+				}, func(i int, _ MessageListRow) { ui.Textf("Message %d", i).Style(s.Height(40)) })
 			}, 390, 400, ui.TesterOptions{ReduceMotion: tc.systemReduced})
 			defer tt.Close()
 			list.ScrollTo(0, s.Start)
@@ -248,7 +249,7 @@ func TestMessageLeavingTop(t *testing.T) {
 				list = MessageScroller(items, func(i int) int { return i }, MessageScrollerOpt[int, int]{
 					LoadingEarlier: loading.Get,
 					OnReachTop:     func() { loading.Set(true) },
-				}, func(i int, _ ui.ListRow) { ui.Textf("entry %d", i).Style(s.Height(40)) })
+				}, func(i int, _ MessageListRow) { ui.Textf("entry %d", i).Style(s.Height(40)) })
 			}, 390, 500)
 			defer tt.Close()
 			// 1. 从第三行拖到顶部，请求在手指松开前开始。
@@ -296,7 +297,7 @@ func TestMessagePrependAnchor(t *testing.T) {
 	calls := 0
 	tt := ui.NewTester(func() {
 		ApplyTheme(OneLight())
-		list = MessageScroller(items, func(i int) int { return i }, MessageScrollerOpt[int, int]{OnReachTop: func() { calls++ }}, func(i int, _ ui.ListRow) { ui.Textf("msg-%d", i).Style(s.Height(40)) })
+		list = MessageScroller(items, func(i int) int { return i }, MessageScrollerOpt[int, int]{OnReachTop: func() { calls++ }}, func(i int, _ MessageListRow) { ui.Textf("msg-%d", i).Style(s.Height(40)) })
 	}, 400, 240)
 	defer tt.Close()
 	list.ScrollTo(0, s.Start)
@@ -322,7 +323,7 @@ func TestShortMessageWheel(t *testing.T) {
 	calls := 0
 	tt := ui.NewTester(func() {
 		ApplyTheme(OneLight())
-		MessageScroller([]int{1}, func(i int) int { return i }, MessageScrollerOpt[int, int]{OnReachTop: func() { calls++ }}, func(int, ui.ListRow) { ui.Text("short") })
+		MessageScroller([]int{1}, func(i int) int { return i }, MessageScrollerOpt[int, int]{OnReachTop: func() { calls++ }}, func(int, MessageListRow) { ui.Text("short") })
 	}, 400, 300)
 	defer tt.Close()
 	for range 3 {
@@ -360,7 +361,7 @@ func TestMessageScrollerTouchFocus(t *testing.T) {
 				theme, _ := BuildTheme("workbench", "one", false, ThemeOptions{Touch: true})
 				ApplyTheme(theme)
 				ui.Column().Style(s.Height(s.Fill)).Children(func() {
-					list = MessageScroller(items, func(i int) int { return i }, MessageScrollerOpt[int, int]{}, func(i int, _ ui.ListRow) {
+					list = MessageScroller(items, func(i int) int { return i }, MessageScrollerOpt[int, int]{}, func(i int, _ MessageListRow) {
 						if i == 29 && tc.name == "内层横向拖动" {
 							horizontal = ui.List([]int{0}, func(i int) int { return i }, func(int, ui.ListRow) {
 								ui.Text("Wide message")
@@ -467,9 +468,9 @@ func TestComposerStage(t *testing.T) {
 			theme, _ := BuildTheme("workbench", "one", false, ThemeOptions{Touch: tc.touch})
 			height := ui.NewSignal(float32(94))
 			var list *ui.ListElement[int, int]
-			var composer func()
+			var composer func(func() float32)
 			if tc.input {
-				composer = func() { ui.Box().Label("composer").Style(s.Height(height)) }
+				composer = func(func() float32) { ui.Box().Label("composer").Style(s.Height(height)) }
 			}
 			floating := tc.touch && tc.input
 			tt := ui.NewTester(func() {
@@ -479,7 +480,7 @@ func TestComposerStage(t *testing.T) {
 						t.Fatal("正文收到不符布局的悬浮占位")
 					}
 					ui.Show(func() bool { return true }, func() {
-						list = MessageScroller([]int{0, 1, 2, 3, 4, 5, 6, 7, 8, 9}, func(i int) int { return i }, MessageScrollerOpt[int, int]{ComposerInset: composerInset}, func(i int, _ ui.ListRow) {
+						list = MessageScroller([]int{0, 1, 2, 3, 4, 5, 6, 7, 8, 9}, func(i int) int { return i }, MessageScrollerOpt[int, int]{ComposerInset: composerInset}, func(i int, _ MessageListRow) {
 							ui.Textf("row %d", i).Style(s.Height(80))
 						})
 					})
@@ -522,7 +523,7 @@ func TestMessageArrival(t *testing.T) {
 	items := ui.NewSignalFunc([]int{}, nil)
 	tt := ui.NewTester(func() {
 		ApplyTheme(OneLight())
-		MessageScroller(items, func(i int) int { return i }, MessageScrollerOpt[int, int]{}, func(i int, _ ui.ListRow) { ui.Textf("row %d", i).Style(s.Height(40)) })
+		MessageScroller(items, func(i int) int { return i }, MessageScrollerOpt[int, int]{}, func(i int, _ MessageListRow) { ui.Textf("row %d", i).Style(s.Height(40)) })
 	}, 390, 400)
 	defer tt.Close()
 	for _, step := range []struct {
@@ -543,6 +544,88 @@ func TestMessageArrival(t *testing.T) {
 		if !shown || !settled || step.animate && (dy <= 0 || dy > 4) || !step.animate && dy != 0 {
 			t.Errorf("rows=%v start=%v end=%v", step.rows, start, end)
 		}
+	}
+}
+
+// TestClampedTextFirstPresent 验证首帧正文和紧接其后的消息已使用实际折行高度。
+func TestClampedTextFirstPresent(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		touch        bool
+		width        float32
+		text         string
+		limit, lines int
+	}{
+		{"desktop short", false, 220, "Short message", 0, 1},
+		{"touch paragraphs", true, 180, "First paragraph\n\nSecond paragraph", 0, 3},
+		{"desktop wrapped", false, 80, "First paragraph", 0, 2},
+		{"touch custom limit", true, 180, "One\nTwo\nThree", 2, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			theme, _ := BuildTheme("workbench", "one", false, ThemeOptions{Touch: tc.touch})
+			tt := ui.NewTester(func() {
+				ApplyTheme(theme)
+				ui.Column().Style(s.Width(tc.width), s.Gap(0)).Children(func() {
+					ClampedText(tc.text, ClampedTextOpt{Lines: tc.limit}).Label("Preview")
+					ui.Text("Next message")
+				})
+			}, 390, 360)
+			defer tt.Close()
+			want := float32(tc.lines) * theme.Typography.ProseLineHeight
+			for frame := range 2 {
+				preview, previewOK := tt.Find("Preview")
+				next, nextOK := tt.Find("Next message")
+				if !previewOK || !nextOK || preview.H != want || next.Y != preview.Y+want {
+					t.Errorf("frame %d: preview=%v next=%v, height want %v", frame+1, preview, next, want)
+				}
+				tt.Frame()
+			}
+		})
+	}
+}
+
+// TestClampedTextVirtualRowFocus 检查滚出视口的折叠控件失焦后卸载，滚回时恢复展开。
+func TestClampedTextVirtualRowFocus(t *testing.T) {
+	open := ui.NewSignal(false)
+	items := make([]int, 80)
+	for i := range items {
+		items[i] = i
+	}
+	var list *ui.ListElement[int, int]
+	tt := ui.NewTester(func() {
+		ApplyTheme(OneLight())
+		list = MessageScroller(items, func(i int) int { return i }, MessageScrollerOpt[int, int]{}, func(i int, _ MessageListRow) {
+			if i == 0 {
+				ClampedText("One\nTwo\nThree\nFour\nFive\nSix", ClampedTextOpt{Open: open}).Label("First message")
+				return
+			}
+			ClampedText(fmt.Sprintf("Message %d", i), ClampedTextOpt{})
+		})
+	}, 640, 480)
+	defer tt.Close()
+	list.ScrollTo(0, s.Start)
+	tt.Advance(time.Second)
+	if err := tt.Click("Expand"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(time.Second)
+	before, _ := tt.Find("First message")
+	list.ScrollTo(79, s.End)
+	tt.Frame()
+	if first, last := list.Visible(); first == 0 || last != len(items) || !tt.Focused("Collapse") {
+		t.Fatalf("visible=[%d,%d), Collapse focused=%t", first, last, tt.Focused("Collapse"))
+	}
+	if err := tt.Click("Message 79"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if bounds, found := tt.Find("First message"); found {
+		t.Fatalf("失焦后仍保留屏外消息：%v", bounds)
+	}
+	list.ScrollTo(0, s.Start)
+	tt.Frame()
+	if after, found := tt.Find("First message"); !found || !open.Peek() || after.H != before.H {
+		t.Fatalf("展开状态未恢复：%v → %v，open=%t", before, after, open.Peek())
 	}
 }
 
@@ -592,7 +675,7 @@ func TestMessagePinnedKey(t *testing.T) {
 		var list *ui.ListElement[int, int]
 		tt := ui.NewTester(func() {
 			ApplyTheme(theme)
-			list = MessageScroller([]int{0, 1, 2, 3, 4, 5, 6, 7, 8, 9}, func(i int) int { return i }, MessageScrollerOpt[int, int]{PinnedKey: func() (int, bool) { return 8, pin.Get() }}, func(i int, _ ui.ListRow) {
+			list = MessageScroller([]int{0, 1, 2, 3, 4, 5, 6, 7, 8, 9}, func(i int) int { return i }, MessageScrollerOpt[int, int]{PinnedKey: func() (int, bool) { return 8, pin.Get() }}, func(i int, _ MessageListRow) {
 				row := ui.Textf("row %d", i).Style(s.Height(40))
 				if i == 9 {
 					row.Style(s.Height(height))
@@ -635,7 +718,7 @@ func TestJumpSurface(t *testing.T) {
 		theme, _ := BuildTheme("workbench", "one", dark, ThemeOptions{Touch: true})
 		tt := ui.NewTester(func() {
 			ApplyTheme(theme)
-			MessageScroller([]int{1, 2, 3, 4}, func(n int) int { return n }, MessageScrollerOpt[int, int]{}, func(int, ui.ListRow) { ui.Box().Style(s.Height(200)) })
+			MessageScroller([]int{1, 2, 3, 4}, func(n int) int { return n }, MessageScrollerOpt[int, int]{}, func(int, MessageListRow) { ui.Box().Style(s.Height(200)) })
 		}, 390, 500)
 		defer tt.Close()
 		tt.Scroll(ui.Point{X: 195, Y: 200}, 0, -200)
@@ -686,7 +769,7 @@ func TestMessageRowRhythm(t *testing.T) {
 	tt := ui.NewTester(func() {
 		theme, _ := BuildTheme("workbench", "one", false, ThemeOptions{Touch: true})
 		ApplyTheme(theme)
-		MessageScroller(items, func(i int) int { return i }, MessageScrollerOpt[int, int]{RowRole: func(i int) MessageRowRole { return roles[i] }}, func(i int, _ ui.ListRow) { rows[i] = ui.Box().Style(s.Height(24)) })
+		MessageScroller(items, func(i int) int { return i }, MessageScrollerOpt[int, int]{RowRole: func(i int) MessageRowRole { return roles[i] }}, func(i int, _ MessageListRow) { rows[i] = ui.Box().Style(s.Height(24)) })
 	}, 390, 500)
 	defer tt.Close()
 	for _, tc := range []struct {
@@ -713,9 +796,9 @@ func TestScrolledTopEdge(t *testing.T) {
 				ApplyTheme(theme)
 				body := func() { ui.Box().Style(s.Height(800), s.NoShrink(true), s.Background(s.Hex("#000000"))) }
 				if settings {
-					SettingPage("Settings", nil, body)
+					SettingPage(SettingPageOpt{Title: "Settings"}, body)
 				} else {
-					MessageScroller([]int{1}, func(i int) int { return i }, MessageScrollerOpt[int, int]{}, func(int, ui.ListRow) { body() })
+					MessageScroller([]int{1}, func(i int) int { return i }, MessageScrollerOpt[int, int]{}, func(int, MessageListRow) { body() })
 				}
 			}, 390, 400)
 			defer tt.Close()
@@ -725,7 +808,7 @@ func TestScrolledTopEdge(t *testing.T) {
 			y := 0
 			if settings {
 				y = int(theme.SettingsHeaderHeight())
-				if touch && tt.Image().RGBAAt(140, y).R > 3 {
+				if touch && tt.Image().RGBAAt(140, y+int(theme.Space(4))).R > 3 {
 					t.Fatal("fade at rest")
 				}
 			}
@@ -756,7 +839,7 @@ func TestMessageJumpToEnd(t *testing.T) {
 			tt := ui.NewTester(func() {
 				theme, _ := BuildTheme("workbench", "one", false, ThemeOptions{Touch: true})
 				ApplyTheme(theme)
-				list = MessageScroller(items, func(i int) int { return i }, MessageScrollerOpt[int, int]{PinnedKey: func() (int, bool) { return 78, pin }}, func(i int, _ ui.ListRow) {
+				list = MessageScroller(items, func(i int) int { return i }, MessageScrollerOpt[int, int]{PinnedKey: func() (int, bool) { return 78, pin }}, func(i int, _ MessageListRow) {
 					last[i] = ui.Box().Style(s.Height(func() float32 {
 						h := float32(35 + (i*53)%137)
 						if i == 79 {
@@ -800,6 +883,86 @@ func TestMessageJumpToEnd(t *testing.T) {
 			rows = append(rows, len(rows))
 			items.Set(rows)
 			check()
+		})
+	}
+}
+
+// TestMessageScrollerLiveArrival 区分尾栏前实时追加、历史补页和虚拟行重新挂载。
+func TestMessageScrollerLiveArrival(t *testing.T) {
+	for _, fixedTail := range []bool{false, true} {
+		name := "append"
+		if fixedTail {
+			name = "before fixed tail"
+		}
+		t.Run(name, func(t *testing.T) {
+			rows := make([]int, 4)
+			for i := range rows {
+				rows[i] = i
+			}
+			const tail, add = 1000, 80
+			if fixedTail {
+				rows = append(rows, tail)
+			}
+			items := ui.NewSignalFunc(rows, nil)
+			var list *ui.ListElement[int, int]
+			mounts := map[int]int{}
+			tt := ui.NewTester(func() {
+				ApplyTheme(OneLight())
+				list = MessageScroller(items.Get, func(i int) int { return i }, MessageScrollerOpt[int, int]{RowRole: func(i int) MessageRowRole {
+					if i == tail {
+						return MessageRowTurnTail
+					}
+					return MessageRowAssistant
+				}}, func(i int, _ MessageListRow) {
+					mounts[i]++
+					ui.Box().Label(fmt.Sprint(i)).Style(s.Width(20), s.Height(20), s.NoShrink(true), s.Background(s.RGB(0, 0, 0)))
+				})
+			}, 360, 250)
+			defer tt.Close()
+			sample := func(i int) uint8 {
+				r, ok := tt.Find(fmt.Sprint(i))
+				if !ok || r.Empty() {
+					t.Fatalf("missing row %d", i)
+				}
+				p := r.Center()
+				return tt.Image().RGBAAt(int(p.X), int(p.Y)).R
+			}
+			if sample(3) != 0 {
+				t.Fatal("initial load faded")
+			}
+			next := append([]int(nil), rows[:4]...)
+			next = append(next, add)
+			if fixedTail {
+				next = append(next, tail)
+			}
+			items.Set(next)
+			tt.Frame()
+			if v := sample(add); v == 0 {
+				t.Error("new live row appeared fully opaque")
+			}
+			tt.Advance(time.Second)
+			if v := sample(add); v != 0 {
+				t.Errorf("live row did not settle: %d", v)
+			}
+			history := make([]int, 80)
+			for i := range history {
+				history[i] = i - 80
+			}
+			items.Set(append(history, next...))
+			tt.Frame()
+			list.ScrollTo(0, s.Start)
+			tt.Frame()
+			if v := sample(-80); v != 0 {
+				t.Errorf("prepended history replayed entry: %d", v)
+			}
+			list.ScrollToEnd()
+			tt.Frame()
+			if mounts[add] < 2 {
+				t.Fatal("fixture did not remount live row")
+			}
+			if v := sample(add); v != 0 {
+				t.Errorf("virtual remount replayed entry: %d", v)
+			}
 		})
 	}
 }

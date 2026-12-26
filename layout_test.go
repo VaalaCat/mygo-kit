@@ -9,6 +9,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -87,10 +88,7 @@ func TestTooltipDelay(t *testing.T) {
 			Tooltip(b, "Second hint")
 		})
 	}, 400, 200)
-	tt.Key(0, ui.KeyTab)
-	if tt.HasText("First hint") {
-		t.Fatal("Tab showed a tooltip")
-	}
+	defer tt.Close()
 	a, _ := tt.Find("First")
 	tt.MoveTo(ui.Point{X: a.X + a.W/2, Y: a.Y + a.H/2})
 	// MoveTo 和 Advance 分别提交一帧，合计推进 32ms。
@@ -112,6 +110,138 @@ func TestTooltipDelay(t *testing.T) {
 	tt.Advance(401 * time.Millisecond)
 	if !tt.HasText("Second hint") {
 		t.Fatal("second tooltip missing")
+	}
+}
+
+// TestTooltipWith 验证原生提示的方向、位置和主题。
+func TestTooltipWith(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		side  ui.Side
+		theme Theme
+	}{
+		{"right", ui.SideRight, OneLight()},
+		{"left", ui.SideLeft, OneDark()},
+		{"above", ui.SideTop, OneLight()},
+		{"below", ui.SideBottom, OneDark()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tt := ui.NewTester(func() {
+				ApplyTheme(tc.theme)
+				ui.Column().Style(s.Padding(90, 140)).Children(func() {
+					TooltipWith(Button("Anchor"), TooltipOpt{Text: "Hint", Placement: ui.Placement{Side: tc.side, Align: s.Center}})
+				})
+			}, 400, 230)
+			defer tt.Close()
+			tt.Hover("Anchor")
+			tt.Advance(time.Second)
+			a, _ := tt.Find("Anchor")
+			tip, ok := tt.AccessByRole(ui.RoleTooltip, "")
+			if !ok || !tt.HasText("Hint") {
+				t.Fatalf("tooltip not shown: %v", tt.Texts())
+			}
+			b := tip.Bounds
+			var gap float32
+			switch tc.side {
+			case ui.SideLeft:
+				gap = a.X - b.X - b.W
+			case ui.SideRight:
+				gap = b.X - a.X - a.W
+			case ui.SideTop:
+				gap = a.Y - b.Y - b.H
+			case ui.SideBottom:
+				gap = b.Y - a.Y - a.H
+			}
+			if gap != tc.theme.Space(1) {
+				t.Fatalf("anchor %v, tooltip %v, gap %v", a, b, gap)
+			}
+			border := tc.theme.Colors.Raised.Mix(tc.theme.Colors.Border, float32(tc.theme.Colors.Border.A)/255)
+			if !pixelNear(tt, b.Center().X, b.Y+2, tc.theme.Colors.Raised, 1) || !pixelNear(tt, b.Center().X, b.Y, border, 1) {
+				t.Fatalf("tooltip surface or border does not match theme at %v", b)
+			}
+		})
+	}
+}
+
+// TestTooltipWithLifecycle 验证键盘提示、文字更新、抑制和点击关闭。
+func TestTooltipWithLifecycle(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		focus func(*ui.Tester)
+	}{
+		{"hover", func(tt *ui.Tester) { tt.Hover("Anchor"); tt.Advance(time.Second) }},
+		{"focus", func(tt *ui.Tester) { tt.Key(0, ui.KeyTab) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			label, suppressed := ui.NewSignal("Before"), ui.NewSignal(true)
+			tt := ui.NewTester(func() {
+				ApplyTheme(OneLight())
+				ui.Column().Style(s.Padding(40)).Children(func() {
+					TooltipWith(Button("Anchor"), TooltipOpt{Text: "Fallback", DynamicText: label.Get, Suppressed: suppressed.Get})
+					Button("Other")
+				})
+			}, 320, 180)
+			defer tt.Close()
+			tc.focus(tt)
+			if tt.HasText("Before") || tt.HasText("Fallback") {
+				t.Fatal("suppressed tooltip shown")
+			}
+			tt.Hover("Other")
+			tt.Key(0, ui.KeyTab)
+			suppressed.Set(false)
+			tt.Frame()
+			if tc.name == "focus" {
+				tt.Key(ui.Shift, ui.KeyTab)
+			} else {
+				tc.focus(tt)
+			}
+			if !tt.HasText("Before") || tt.HasText("Fallback") {
+				t.Fatal(tt.Texts())
+			}
+			label.Set("After")
+			tt.Frame()
+			if !tt.HasText("After") || tt.HasText("Before") {
+				t.Fatal(tt.Texts())
+			}
+			tt.Click("Anchor")
+			tt.Advance(time.Second)
+			if tt.HasText("After") {
+				t.Fatal("click did not dismiss tooltip")
+			}
+		})
+	}
+}
+
+// TestTooltipTruncated 验证截断前不显示提示，截断后显示原文或指定提示。
+func TestTooltipTruncated(t *testing.T) {
+	for _, tc := range []struct {
+		name, label string
+	}{{"element text", ""}, {"explicit text", "Additional text"}} {
+		t.Run(tc.name, func(t *testing.T) {
+			width := ui.NewSignal(float32(260))
+			const title = "Long unbroken title"
+			tt := ui.NewTester(func() {
+				ApplyTheme(OneLight())
+				ui.Column().Style(s.Padding(24), s.Align(s.Start)).Children(func() {
+					el := ui.Text(title).Style(s.SingleLine(true), s.Ellipsis("…"), s.Width(width.Get)).Label("Anchor")
+					TooltipWith(el, TooltipOpt{Text: tc.label, Truncated: true})
+				})
+			}, 390, 120)
+			defer tt.Close()
+			for _, isCut := range []bool{false, true} {
+				if isCut {
+					tt.MoveTo(ui.Point{})
+					width.Set(36)
+					tt.Frame()
+				}
+				tt.Hover("Anchor")
+				tt.Advance(time.Second)
+				_, hasTooltip := tt.AccessByRole(ui.RoleTooltip, "")
+				if hasTooltip != isCut || isCut && tc.label != "" && !tt.HasText(tc.label) {
+					t.Fatalf("truncated=%v, tooltip=%v, texts=%v", isCut, hasTooltip, tt.Texts())
+				}
+			}
+		})
 	}
 }
 
@@ -142,6 +272,114 @@ func TestTooltipWindowBounds(t *testing.T) {
 			margin := theme.Space(1)
 			if !ok || bounds.X < margin || bounds.Y < margin || bounds.X+bounds.W > width-margin || bounds.Y+bounds.H > height-margin {
 				t.Fatalf("tooltip text outside window: %+v, found=%v", bounds, ok)
+			}
+		})
+	}
+}
+
+// TestTooltipImmediateHide 验证抑制提示或布局确认不再截断后不残留气泡。
+func TestTooltipImmediateHide(t *testing.T) {
+	for _, tc := range []struct {
+		name, text          string
+		keyboard, truncated bool
+	}{
+		{"hover suppression", "Hint", false, false},
+		{"focus suppression", "Hint", true, false},
+		{"untruncated", "Hint", false, true},
+		{"untruncated anchor text", "", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			suppressed := ui.NewSignal(false)
+			width := ui.NewSignal(float32(60))
+			tt := ui.NewTester(func() {
+				ApplyTheme(OneLight())
+				ui.Column().Style(s.Padding(32)).Children(func() {
+					el := ui.ButtonBase().Label("Anchor").Style(s.Width(width.Get), s.Overflow(s.Clip))
+					el.Children(func() { ui.Text("Long title for testing").Style(s.SingleLine(true), s.Ellipsis("…"), s.MinWidth(0)) })
+					opt := TooltipOpt{Text: tc.text, Truncated: tc.truncated}
+					if !tc.truncated {
+						opt.Suppressed = suppressed.Get
+					}
+					TooltipWith(el, opt)
+				})
+			}, 360, 160)
+			defer tt.Close()
+			if tc.keyboard {
+				tt.Key(0, ui.KeyTab)
+			} else {
+				tt.Hover("Anchor")
+			}
+			tt.Advance(time.Second)
+			tip, ok := tt.AccessByRole(ui.RoleTooltip, "")
+			if !ok || tc.text != "" && !tt.HasText(tc.text) {
+				t.Fatalf("tooltip did not show: %v", tt.Texts())
+			}
+			if tc.truncated {
+				width.Set(180)
+			} else {
+				suppressed.Set(true)
+			}
+			tt.Frame()
+			if _, ok := tt.AccessByRole(ui.RoleTooltip, ""); ok {
+				t.Fatal("tooltip still visible")
+			}
+			if tc.truncated {
+				// 截断状态在布局帧结束时发布，由下一帧绘制。
+				tt.Frame()
+			}
+			hidden := tt.Image()
+			tt.MoveTo(ui.Point{})
+			tt.Advance(time.Second)
+			plain := tt.Image()
+			for y := int(tip.Bounds.Y); y < int(tip.Bounds.Y+tip.Bounds.H); y++ {
+				for x := int(tip.Bounds.X); x < int(tip.Bounds.X+tip.Bounds.W); x++ {
+					if hidden.RGBAAt(x, y) != plain.RGBAAt(x, y) {
+						t.Fatalf("tooltip %v left a pixel at %d,%d: %v instead of %v", tip.Bounds, x, y, hidden.RGBAAt(x, y), plain.RGBAAt(x, y))
+					}
+				}
+			}
+		})
+	}
+}
+
+// TestLongTooltipClip 验证长提示的文字不会画到面板外。
+func TestLongTooltipClip(t *testing.T) {
+	for _, dynamic := range []bool{false, true} {
+		t.Run(fmt.Sprint(dynamic), func(t *testing.T) {
+			const width, height = 220, 140
+			theme := OneLight()
+			tt := ui.NewTester(func() {
+				ApplyTheme(theme)
+				ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(12), s.Justify(s.End), s.Align(s.Center)).Children(func() {
+					anchor := ui.ButtonBase().Label("Anchor").Style(s.Width(100), s.Height(24))
+					hint := strings.Repeat("Tall line\n", 30)
+					opt := TooltipOpt{Text: hint}
+					if dynamic {
+						opt.DynamicText = func() string { return hint }
+					}
+					TooltipWith(anchor, opt)
+					Button("Below")
+				})
+			}, width, height)
+			defer tt.Close()
+			before := tt.Image()
+			tt.Hover("Anchor")
+			tt.Advance(time.Second)
+			tip, ok := tt.AccessByRole(ui.RoleTooltip, "")
+			if !ok || tip.Bounds.H <= 0 || tip.Bounds.H > height {
+				t.Fatalf("tooltip is not constrained: %+v", tip)
+			}
+			shown := tt.Image()
+			clip := tip.Bounds
+			clip.X--
+			clip.W += 2
+			for y := range height {
+				for x := range width {
+					point := ui.Point{X: float32(x) + .5, Y: float32(y) + .5}
+					if !clip.Contains(point) && before.RGBAAt(x, y) != shown.RGBAAt(x, y) {
+						t.Fatalf("tooltip %v painted outside at %v", tip.Bounds, point)
+					}
+				}
 			}
 		})
 	}
@@ -665,28 +903,41 @@ func TestCopyButtonFeedback(t *testing.T) {
 	}
 }
 
-// TestPopoverWith 验证浮层跟随调用方指定的方向和对齐。
+// TestPopoverWith 验证浮层方向、对齐和锚点间距。
 func TestPopoverWith(t *testing.T) {
-	for _, side := range []ui.Side{ui.SideTop, ui.SideBottom} {
-		open := ui.NewSignal(false)
-		tt := ui.NewTester(func() {
-			ApplyTheme(OneLight())
-			ui.Column().Style(s.Padding(120, 100)).Children(func() {
-				anchor := Button("Anchor")
-				PopoverWith(anchor, open, ui.Placement{Side: side, Align: s.End}, func(panel ui.Element, _ *ui.Signal[ui.Element]) {
-					panel.Label("Popup").Style(s.Width(90), s.Height(48))
+	for _, tc := range []struct {
+		name      string
+		placement ui.Placement
+		gap       float32
+	}{
+		{"default below", ui.Placement{Align: s.End}, 4},
+		{"default above", ui.Placement{Side: ui.SideTop, Align: s.End}, 4},
+		{"explicit below", ui.Placement{Side: ui.SideBottom, Align: s.End, Offset: 11}, 11},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			open := ui.NewSignal(false)
+			tt := ui.NewTester(func() {
+				ApplyTheme(OneLight())
+				ui.Column().Style(s.Padding(120, 100)).Children(func() {
+					anchor := Button("Anchor")
+					PopoverWith(anchor, open, tc.placement, func(panel ui.Element, _ *ui.Signal[ui.Element]) {
+						panel.Label("Popup").Style(s.Width(90), s.Height(48))
+					})
 				})
-			})
-		}, 400, 320)
-		open.Set(true)
-		tt.Advance(time.Second)
-		tt.Frame()
-		a, _ := tt.Find("Anchor")
-		p, ok := tt.Find("Popup")
-		if !ok || p.X+p.W != a.X+a.W || (p.Y < a.Y) != (side == ui.SideTop) {
-			t.Errorf("side=%v anchor=%v panel=%v", side, a, p)
-		}
-		tt.Close()
+			}, 400, 320)
+			defer tt.Close()
+			open.Set(true)
+			tt.Advance(time.Second)
+			a, _ := tt.Find("Anchor")
+			p, ok := tt.Find("Popup")
+			gap := p.Y - (a.Y + a.H)
+			if tc.placement.Side == ui.SideTop {
+				gap = a.Y - (p.Y + p.H)
+			}
+			if !ok || p.X+p.W != a.X+a.W || gap != tc.gap {
+				t.Fatalf("anchor=%v panel=%v gap=%v, want %v", a, p, gap, tc.gap)
+			}
+		})
 	}
 }
 
@@ -710,5 +961,46 @@ func TestTouchTooltip(t *testing.T) {
 			t.Error("unexpected tooltip")
 		}
 		tt.Close()
+	}
+}
+
+// TestLoadingStateWrap 验证窄屏加载保持单行，失败消息换行且重试放在正文下方。
+func TestLoadingStateWrap(t *testing.T) {
+	const message = "Could not load conversation history from the remote server. Check the network connection and try to reload the conversation."
+	for _, width := range []float32{320, 390} {
+		for _, inline := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%g/inline=%v", width, inline), func(t *testing.T) {
+				failed := ui.NewSignal(false)
+				clicked := false
+				theme, _ := BuildTheme("workbench", "one", false, ThemeOptions{Touch: true})
+				tt := ui.NewTester(func() {
+					ApplyTheme(theme)
+					ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+						ui.DynamicOn(failed.Get, func(failed bool) {
+							opt := LoadingStateOpt{Inline: inline, RetryLabel: "Retry"}
+							if failed {
+								opt.OnRetry = func() { clicked = true }
+							}
+							LoadingState(message, opt)
+						})
+					})
+				}, width, 400)
+				defer tt.Close()
+				loading, ok := tt.Find(message)
+				if !ok || loading.H > max(theme.Typography.UILineHeight, theme.Typography.CaptionLineHeight) {
+					t.Fatal(loading, ok)
+				}
+				failed.Set(true)
+				tt.Frame()
+				body, ok := tt.Find(message)
+				retry, found := tt.Find("Retry")
+				if !ok || !found || body.H <= loading.H || body.X < 0 || body.X+body.W > width || retry.Y < body.Y+body.H {
+					t.Fatalf("loading=%v error=%v retry=%v", loading, body, retry)
+				}
+				if err := tt.Click("Retry"); err != nil || !clicked {
+					t.Fatal(err, clicked)
+				}
+			})
+		}
 	}
 }

@@ -137,7 +137,7 @@ func TestReadingColumn(t *testing.T) {
 			if PaneToolbarVisible(true) {
 				ui.Text("Toolbar")
 			}
-			MessageScroller([]int{1}, func(n int) int { return n }, MessageScrollerOpt[int, int]{}, func(int, ui.ListRow) { ui.Box().Style(s.Width(s.Fill), s.Height(40)).Label("Body") })
+			MessageScroller([]int{1}, func(n int) int { return n }, MessageScrollerOpt[int, int]{}, func(int, MessageListRow) { ui.Box().Style(s.Width(s.Fill), s.Height(40)).Label("Body") })
 		}, tc.w, 500)
 		r, _ := tt.Find("Body")
 		if r.W != tc.body || tt.HasText("Toolbar") != !tc.touch {
@@ -162,7 +162,7 @@ func TestWorkspaceBottomEdge(t *testing.T) {
 				ApplyTheme(theme)
 				Workspace(&state, WorkspaceOpt{Grouped: grouped.Get, Title: "Test", Sidebar: func() {}, Center: func() {
 					ui.Show(grouped, func() {
-						SettingPage("", nil, func() {
+						SettingPage(SettingPageOpt{Title: ""}, func() {
 							ui.Box().Style(s.Height(1600), s.NoShrink(true), s.Background(theme.Colors.Panel))
 							last = ui.Box().Style(s.Height(48), s.NoShrink(true), s.Background(theme.Colors.Panel))
 						})
@@ -258,7 +258,7 @@ func TestComposerConcentricCorners(t *testing.T) {
 			Composer(ComposerOpt{Content: func(card, content ui.Element) {
 				card.Label("Card")
 				input := TextAreaWith(ui.NewSignal(""), InputOpt{Borderless: true})
-				ComposerInput(card, content, input)
+				ComposerInput(card, content, input, nil)
 				ComposerToolbar(func() { IconButton(IconPlus, "Add") }, func() { ui.Text("Model") }, func() { SendButton(IconArrowUp, "Send", "", IconButtonPrimary) })
 			}})
 		}, width, 400)
@@ -319,7 +319,7 @@ func TestComposerTouchFocus(t *testing.T) {
 					card.Label("Card")
 					input := TextAreaWith(ui.NewSignal(""), InputOpt{Borderless: true})
 					input.Label("Draft")
-					ComposerInput(card, content, input)
+					ComposerInput(card, content, input, nil)
 					ComposerToolbar(func() { IconButton(IconPlus, "Add").OnClick(func() { open.Set(true) }) }, func() {}, func() {
 						IconButton(IconListEnd, "Queue").OnClick(func() { calls++ })
 						SendButton(IconArrowUp, "Send", "Send", IconButtonPrimary).OnClick(func() { calls++ })
@@ -366,7 +366,7 @@ func TestComposerStageCanvas(t *testing.T) {
 		theme, _ := BuildTheme("workbench", "one", dark, ThemeOptions{Touch: true})
 		tt := ui.NewTester(func() {
 			ApplyTheme(theme)
-			ConversationStage(func(func() float32) { ui.Box().Style(s.Grow(1), s.Background(theme.Colors.Accent)) }, func() { ui.Box().Style(s.Height(100)) })
+			ConversationStage(func(func() float32) { ui.Box().Style(s.Grow(1), s.Background(theme.Colors.Accent)) }, func(func() float32) { ui.Box().Style(s.Height(100)) })
 		}, 390, 500)
 		defer tt.Close()
 		if !pixelNear(tt, 5, 455, theme.Colors.Canvas, 1) || !pixelNear(tt, 5, 499, theme.Colors.Canvas, 1) || !pixelNear(tt, 5, 399, theme.Colors.Accent, 1) || pixelNear(tt, 5, 413, theme.Colors.Canvas, 1) || pixelNear(tt, 5, 413, theme.Colors.Accent, 1) || !pixelNear(tt, 5, 426, theme.Colors.Canvas, 1) {
@@ -723,17 +723,17 @@ func TestComposerHeightMotion(t *testing.T) {
 	tt := ui.NewTester(func() {
 		ApplyTheme(theme)
 		ConversationStage(func(composerInset func() float32) {
-			MessageScroller([]int{1, 2, 3, 4, 5}, func(i int) int { return i }, MessageScrollerOpt[int, int]{ComposerInset: composerInset}, func(i int, _ ui.ListRow) {
+			MessageScroller([]int{1, 2, 3, 4, 5}, func(i int) int { return i }, MessageScrollerOpt[int, int]{ComposerInset: composerInset}, func(i int, _ MessageListRow) {
 				e := ui.Box().Style(s.Height(220))
 				if i == 5 {
 					last = e
 				}
 			})
-		}, func() {
+		}, func(func() float32) {
 			Composer(ComposerOpt{Content: func(c, body ui.Element) {
 				card = c
 				input = TextAreaWith(draft, InputOpt{Borderless: true})
-				ComposerInput(c, body, input)
+				ComposerInput(c, body, input, nil)
 				ComposerToolbar(func() { IconButton(IconPlus, "Add") }, func() {}, func() { send = SendButton(IconArrowUp, "Send", "", IconButtonPrimary) })
 			}})
 		})
@@ -807,7 +807,7 @@ func TestComposerStageQueueFade(t *testing.T) {
 		var edge ui.Element
 		tt := ui.NewTester(func() {
 			ApplyTheme(theme)
-			ConversationStage(func(func() float32) { ui.Box().Style(s.Grow(1), s.Background(s.Hex("#000000"))) }, func() {
+			ConversationStage(func(func() float32) { ui.Box().Style(s.Grow(1), s.Background(s.Hex("#000000"))) }, func(func() float32) {
 				Composer(ComposerOpt{Pending: func(_, _ float32, _ s.Color) {
 					if queued {
 						edge = ComposerQueue("Queue", 1, func() { ComposerQueueRow("Next", "", "", nil) })
@@ -844,7 +844,7 @@ func TestComposerRecessed(t *testing.T) {
 			region = Composer(ComposerOpt{Recessed: recessed.Get, Content: func(card, content ui.Element) {
 				input := TextAreaWith(draft, InputOpt{Borderless: true})
 				input.Label("Message")
-				ComposerInput(card, content, input)
+				ComposerInput(card, content, input, nil)
 			}})
 		}, width, 400)
 		tt.Advance(time.Second)
@@ -863,5 +863,32 @@ func TestComposerRecessed(t *testing.T) {
 			t.Fatal(err)
 		}
 		tt.Close()
+	}
+}
+
+// TestComposerQueueRowActionSpacing 验证待发操作沿实际高亮留等距，触控保留原槽位。
+func TestComposerQueueRowActionSpacing(t *testing.T) {
+	for _, id := range []string{"workbench", "floating", "sharp"} {
+		for _, tc := range []struct {
+			name          string
+			touch         bool
+			vertical, end int
+		}{{"desktop", false, 4, 4}, {"touch", true, 7, 19}} {
+			t.Run(id+"/"+tc.name, func(t *testing.T) {
+				theme := actionSpacingTheme(id, tc.touch)
+				var row ui.Element
+				tt := ui.NewTester(func() {
+					ApplyTheme(theme)
+					ui.Column().Style(s.Padding(16), s.Background(theme.Colors.Canvas)).Children(func() {
+						row = ComposerQueueRow("Pending", "", "", func() []ui.Element {
+							return []ui.Element{IconButtonWith(IconEllipsis, "Actions", IconButtonOpt{Size: IconButtonRow})}
+						})
+					})
+				}, 360, 100)
+				defer tt.Close()
+				tt.Advance(time.Second)
+				checkRowActionSpacing(t, tt, theme, row, tc.vertical, tc.end)
+			})
+		}
 	}
 }

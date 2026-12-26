@@ -287,3 +287,60 @@ func TestCompletionConcentricRadius(t *testing.T) {
 		checkHighlightCorner(t, tt, theme, first, box.X+box.W, top)
 	}
 }
+
+// TestCompletionErrorWrap 验证窄屏补全错误换行且不遮住锚点。
+func TestCompletionErrorWrap(t *testing.T) {
+	const failure = "The completion provider did not respond in time. Check the remote connection and try typing the command again."
+	for _, width := range []float32{320, 390} {
+		t.Run(fmt.Sprint(width), func(t *testing.T) {
+			var anchor ui.Element
+			theme, _ := BuildTheme("workbench", "one", false, ThemeOptions{Touch: true})
+			tt := ui.NewTester(func() {
+				ApplyTheme(theme)
+				ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Justify(s.End), s.Padding(20)).Children(func() {
+					anchor = ui.Column()
+					var input *ui.TextAreaElement
+					anchor.Children(func() {
+						input = TextAreaWith(ui.NewSignal("/"), InputOpt{})
+						input.Label("Message")
+					})
+					CompletionMenu(anchor, input, func() CompletionOpt { return CompletionOpt{Open: true, Error: failure} }, nil)
+				})
+			}, width, 350)
+			defer tt.Close()
+			body, ok := tt.Find(failure)
+			bounds := anchor.Bounds()
+			if !ok || body.H <= theme.Typography.CaptionLineHeight || body.X < bounds.X || body.X+body.W > bounds.X+bounds.W || body.Y+body.H >= bounds.Y {
+				t.Fatalf("error=%v anchor=%v", body, bounds)
+			}
+		})
+	}
+}
+
+// TestCompletionSingleLine 验证单行输入按 Enter 选中候选，不会同时提交表单。
+func TestCompletionSingleLine(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		key  ui.Key
+		want int
+	}{{"selected", ui.KeyEnter, 1}, {"cancelled", ui.KeyEscape, -1}} {
+		t.Run(tc.name, func(t *testing.T) {
+			selected, submitted := -1, 0
+			tt := ui.NewTester(func() {
+				ApplyTheme(OneLight())
+				ui.Column().Style(s.Padding(20), s.Height(s.Fill), s.Justify(s.End)).Children(func() {
+					input := TextInput(ui.NewSignal("/home/")).OnSubmit(func() { submitted++ })
+					input.Label("Directory")
+					CompletionMenu(input.Element, input, func() CompletionOpt { return CompletionOpt{Open: true, Items: completionItems(2)} }, func(i int) { selected = i })
+				})
+			}, 390, 300)
+			defer tt.Close()
+			tt.Click("Directory")
+			tt.Key(0, ui.KeyDown)
+			tt.Key(0, tc.key)
+			if selected != tc.want || submitted != 0 || !tt.Focused("Directory") || tt.HasText("item-1") {
+				t.Fatal(selected, submitted, tt.Texts())
+			}
+		})
+	}
+}

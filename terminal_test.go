@@ -1,7 +1,10 @@
 package kit
 
 import (
+	"image/color"
 	"regexp"
+	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -80,6 +83,69 @@ func TestTerminalStateWrite(t *testing.T) {
 	}
 }
 
+// TestTerminalStateUTF8ControlStrings 验证控制串内的 UTF-8 不会提前结束控制串或进入屏幕。
+func TestTerminalStateUTF8ControlStrings(t *testing.T) {
+	tests := []struct{ name, sequence, title string }{
+		{"osc0 spinner", "\x1b]0;⠂ Claude Code\x07", "⠂ Claude Code"},
+		{"osc0 bel", "\x1b]0;✳ Claude Code\x07", "✳ Claude Code"},
+		{"osc2 st", "\x1b]2;📝 中文 ✳\x1b\\", "📝 中文 ✳"},
+		{"osc2 c1 st", "\x1b]2;✳ Claude Code\x9c", "✳ Claude Code"},
+		{"cwd", "\x1b]7;file://host/tmp/✳dir\x1b\\", ""},
+		{"hyperlink", "\x1b]8;;https://example.test/✳link\x1b\\", ""},
+		{"dcs", "\x1bP+q✳payload\x1b\\", ""},
+	}
+	for _, tc := range tests {
+		for _, bytewise := range []bool{false, true} {
+			name := tc.name + "/chunk"
+			if bytewise {
+				name = tc.name + "/bytewise"
+			}
+			t.Run(name, func(t *testing.T) {
+				state := NewTerminalState(5, 40)
+				defer state.Close()
+				data := []byte(tc.sequence + "prompt")
+				if bytewise {
+					for i := range data {
+						state.Write(data[i : i+1])
+					}
+				} else {
+					state.Write(data)
+				}
+				if got := state.Title(); got != tc.title {
+					t.Errorf("title = %q, want %q", got, tc.title)
+				}
+				if got := state.Text(); got != "prompt" {
+					t.Errorf("screen = %q, want prompt", got)
+				}
+			})
+		}
+	}
+}
+
+// TestTerminalStateGlyphColumns 验证常见终端字形占用的格数。
+func TestTerminalStateGlyphColumns(t *testing.T) {
+	for _, tc := range []struct {
+		glyph string
+		width int
+	}{
+		{"✳", 1}, {"✶", 1}, {"✻", 1}, {"✽", 1}, {"⏺", 1}, {"⎿", 1}, {"❯", 1}, {"⠂", 1},
+		{"╭", 1}, {"╮", 1}, {"╰", 1}, {"╯", 1}, {"│", 1}, {"─", 1},
+		{"😀", 2}, {"中", 2}, {"文", 2},
+	} {
+		t.Run(tc.glyph, func(t *testing.T) {
+			state := NewTerminalState(1, 5)
+			defer state.Close()
+			state.Write([]byte(tc.glyph + "|"))
+			if got := state.Text(); got != tc.glyph+"|" {
+				t.Errorf("screen = %q", got)
+			}
+			if cell := state.emu.CellAt(tc.width, 0); cell == nil || cell.Content != "|" {
+				t.Errorf("column %d = %v, want |", tc.width, cell)
+			}
+		})
+	}
+}
+
 // TestTerminalStateRespondsToQueries 验证程序的光标位置查询由后台 goroutine 转给 OnInput，Write 不会阻塞。
 func TestTerminalStateRespondsToQueries(t *testing.T) {
 	// 1. 写入设备状态查询，等待应答经 OnInput 返回。
@@ -87,7 +153,7 @@ func TestTerminalStateRespondsToQueries(t *testing.T) {
 	defer state.Close()
 	got := make(chan string, 1)
 	handler := func(data []byte) { got <- string(data) }
-	state.input.Store(&handler)
+	state.input.Store(&TerminalOpt{OnInput: handler})
 	state.Write([]byte("ab\x1b[6n"))
 	if reply := <-got; reply != "\x1b[1;3R" {
 		t.Fatalf("reply = %q", reply)
@@ -212,7 +278,7 @@ type terminalFixture struct {
 }
 
 // newTerminalFixture 创建 width×height 的窗口，并点击终端使其获得焦点。
-func newTerminalFixture(t *testing.T, width, height int) *terminalFixture {
+func newTerminalFixture(t *testing.T, width, height int, touch ...bool) *terminalFixture {
 	t.Helper()
 	if err := RegisterFonts(); err != nil {
 		t.Fatal(err)
@@ -220,7 +286,7 @@ func newTerminalFixture(t *testing.T, width, height int) *terminalFixture {
 	f := &terminalFixture{state: NewTerminalState(24, 80)}
 	t.Cleanup(f.state.Close)
 	f.tester = ui.NewTester(func() {
-		theme := OneLight()
+		theme, _ := BuildTheme("workbench", "one", false, ThemeOptions{Touch: len(touch) > 0 && touch[0]})
 		ApplyTheme(theme)
 		f.metrics = terminalCellMetrics(theme)
 		Terminal(f.state, TerminalOpt{
@@ -347,6 +413,12 @@ func TestTerminalInput(t *testing.T) {
 		{"typed text", func(f *terminalFixture) { f.tester.Type("ls -la") }, "ls -la"},
 		{"unicode text", func(f *terminalFixture) { f.tester.Type("héllo") }, "héllo"},
 		{"ime commit", func(f *terminalFixture) { f.tester.Compose("ni", 2); f.tester.Type("你好") }, "你好"},
+		{"multiline commit LF", func(f *terminalFixture) { f.tester.Type("a\nb") }, "a\rb"},
+		{"multiline commit CRLF", func(f *terminalFixture) { f.tester.Type("a\r\nb") }, "a\rb"},
+		{"multiline commit bracketed", func(f *terminalFixture) { f.state.Write([]byte("\x1b[?2004h")); f.tester.Type("a\t\r\nb\x00") }, "\x1b[200~a\rb\x1b[201~"},
+		{"LF commit bracketed", func(f *terminalFixture) { f.state.Write([]byte("\x1b[?2004h")); f.tester.Type("\n") }, "\x1b[200~\r\x1b[201~"},
+		{"CRLF commit bracketed", func(f *terminalFixture) { f.state.Write([]byte("\x1b[?2004h")); f.tester.Type("\r\n") }, "\x1b[200~\r\x1b[201~"},
+		{"physical enter with bracketed mode", func(f *terminalFixture) { f.state.Write([]byte("\x1b[?2004h")); f.tester.Key(0, ui.KeyEnter) }, "\r"},
 		{"enter", func(f *terminalFixture) { f.tester.Key(0, ui.KeyEnter) }, "\r"},
 		{"ctrl c", func(f *terminalFixture) { f.tester.Key(ui.Ctrl, ui.KeyC) }, "\x03"},
 		{"arrow up", func(f *terminalFixture) { f.tester.Key(0, ui.KeyUp) }, "\x1b[A"},
@@ -365,6 +437,41 @@ func TestTerminalInput(t *testing.T) {
 			tc.run(f)
 			if got := f.typed(); got != tc.want {
 				t.Fatalf("input = %q want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestTerminalKeyHandling 验证文字键交给输入法，控制键直接发送给终端。
+func TestTerminalKeyHandling(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		mods   ui.Modifiers
+		key    ui.Key
+		bytes  string
+		commit string
+	}{
+		{"letter", 0, ui.KeyA, "", "a"},
+		{"shifted number", ui.Shift, ui.Key1, "", "!"},
+		{"space", 0, ui.KeySpace, "", " "},
+		{"IME commit", 0, ui.KeyA, "", "中文"},
+		{"enter", 0, ui.KeyEnter, "\r", ""},
+		{"ctrl-c", ui.Ctrl, ui.KeyC, "\x03", ""},
+		{"up", 0, ui.KeyUp, "\x1b[A", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newTerminalFixture(t, 320, 160)
+			var sent string
+			opt := TerminalOpt{OnInput: func(data []byte) { sent += string(data) }}
+			handled := f.state.handleKeyDown(ui.KeyEvent{Key: tc.key, Mods: tc.mods}, opt)
+			if handled != (tc.bytes != "") || sent != tc.bytes {
+				t.Fatalf("handled=%v, sent=%q, want %q", handled, sent, tc.bytes)
+			}
+			if tc.commit != "" {
+				f.tester.Type(tc.commit)
+				if got := f.typed(); got != tc.commit {
+					t.Fatalf("commit = %q, want %q", got, tc.commit)
+				}
 			}
 		})
 	}
@@ -700,19 +807,339 @@ func TestTerminalThemeSwitch(t *testing.T) {
 	}
 }
 
-// TestKeyboardAccessoryBar 验证辅助键等宽、按下后回调可以改变选中状态。
-func TestKeyboardAccessoryBar(t *testing.T) {
-	ctrl := ui.NewSignal(false)
-	tt := ui.NewTester(func() {
-		theme, _ := BuildTheme("workbench", "one", false, ThemeOptions{Touch: true})
-		ApplyTheme(theme)
-		KeyboardAccessoryBar([]AccessoryKey{{Label: "Esc", OnClick: func() {}}, {Label: "Ctrl", Selected: ctrl.Get, OnClick: func() { ctrl.Set(!ctrl.Peek()) }}})
-	}, 390, 100)
-	defer tt.Close()
-	esc, _ := tt.Find("Esc")
-	key, _ := tt.Find("Ctrl")
-	if err := tt.Click("Ctrl"); err != nil || !ctrl.Peek() || esc.W != key.W {
-		t.Fatalf("ctrl=%v esc=%v err=%v", key, esc, err)
+// TestKeyboardAccessoryBarLayout 检查窄屏的键位、文本留白与展开时的焦点。
+func TestKeyboardAccessoryBarLayout(t *testing.T) {
+	if err := RegisterFonts(); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, style, paste string
+		width              int
+		bodySize           float32
+	}{{"English", "workbench", "Paste", 320, 0}, {"Chinese", "workbench", "粘贴", 320, 0}, {"Floating", "floating", "Paste", 390, 0}, {"large body", "workbench", "Paste", 320, 24}, {"desktop", "workbench", "Paste", 320, 0}} {
+		t.Run(tc.name, func(t *testing.T) {
+			// 1. 挂载主行和第二行。
+			theme, _ := BuildTheme(tc.style, "one", false, ThemeOptions{Touch: true, BodySize: tc.bodySize})
+			ctrl := ui.NewSignal(false)
+			main := []AccessoryKey{
+				{Label: "Hide", Icon: IconChevronDown}, {Label: tc.paste, Icon: IconClipboard}, {Label: "Esc"}, {Label: "Tab"},
+				{Label: "Ctrl", Selected: ctrl.Get, OnClick: func() { ctrl.Set(!ctrl.Peek()) }}, {Label: "Enter"}, {Label: "Move", OnSwipe: func(ui.Key) {}},
+			}
+			if tc.name == "desktop" {
+				main = []AccessoryKey{{Label: "Hide", Icon: IconChevronDown}, {Label: "Esc"}, {Label: "Tab"}, main[4], main[6], {Label: "Alt"}, {Label: "Super"}}
+			}
+			more := []AccessoryKey{{Label: "Home"}, {Label: "End"}, {Label: "Ctrl+C"}, {Label: "Ctrl+D"}, {Label: "Ctrl+Z"},
+				{Label: ";"}, {Label: "|"}, {Label: "<"}, {Label: ">"}, {Label: "&"}}
+			var field ui.Element
+			var extraClicks int
+			for i := range more {
+				more[i].OnClick = func() { extraClicks++ }
+			}
+			tester := ui.NewTester(func() {
+				ApplyTheme(theme)
+				theme.TextRole(ui.Current().Root(), TextUI)
+				ui.Column().Style(mygostyle.Height(mygostyle.Fill)).Children(func() {
+					field = ui.TextInput(ui.NewSignal("")).Element.Style(mygostyle.Grow(1))
+					KeyboardAccessoryBar(KeyboardAccessoryBarOpt{Keys: main, MoreKeys: more, MoreLabel: "More"})
+				})
+			}, float32(tc.width), 180)
+			defer tester.Close()
+			field.Focus()
+			tester.Frame()
+
+			// 2. 每个键使用独立热区，文字两侧保留完整内边距。
+			gap := theme.Space(1)
+			checkRow := func(keys []AccessoryKey, inset float32) {
+				t.Helper()
+				var right, rowY float32
+				for i, key := range keys {
+					button, ok := tester.AccessByRole(ui.RoleButton, key.Label)
+					r := button.Bounds
+					if !ok || r.X < right || r.X+r.W > float32(tc.width) || r.H >= theme.Metrics.ControlHeight || (i > 0 && r.Y != rowY) {
+						t.Fatalf("%q 热区无效：%v（屏宽 %d）", key.Label, r, tc.width)
+					}
+					if key.Icon == nil && key.OnSwipe == nil {
+						ink := ui.ShapeText(key.Label, mygostyle.Of(mygostyle.Font(theme.Typography.Font), mygostyle.FontSize(theme.Typography.terminalKey.Size), mygostyle.FontWeight(400)), 0).Width
+						if r.W+1 < ink+2*inset {
+							t.Fatalf("%q 截断或未留白：%v（文字宽 %v）", key.Label, r, ink)
+						}
+					}
+					right, rowY = r.X+r.W, r.Y
+				}
+			}
+			checkRow(append(main, AccessoryKey{Label: "More", Icon: IconEllipsis}), gap/4)
+			first, _ := tester.AccessByRole(ui.RoleButton, "Hide")
+			for _, key := range append(main[1:], AccessoryKey{Label: "More"}) {
+				label := key.Label
+				button, _ := tester.AccessByRole(ui.RoleButton, label)
+				if max(button.Bounds.W-first.Bounds.W, first.Bounds.W-button.Bounds.W) > 1 {
+					t.Fatalf("%q 宽度 %v，起始键宽度 %v", label, button.Bounds.W, first.Bounds.W)
+				}
+			}
+			if button, _ := tester.AccessByRole(ui.RoleButton, "More"); button.Expanded {
+				t.Fatal("更多按钮初始应为折叠")
+			}
+			closed, _ := tester.AccessByRole(ui.RoleButton, "More")
+			tester.FingerDown(closed.Bounds.Center())
+			tester.FingerUp(closed.Bounds.Center())
+			if extraClicks != 0 || !field.Focused() {
+				t.Fatal("展开时误触或失焦")
+			}
+			if button, _ := tester.AccessByRole(ui.RoleButton, "More"); !button.Expanded {
+				t.Fatal("更多按钮没有公开展开状态")
+			}
+			checkRow(more[:5], gap)
+			esc, _ := tester.AccessByRole(ui.RoleButton, "Esc")
+			home, _ := tester.AccessByRole(ui.RoleButton, "Home")
+			if esc.Bounds.Y+esc.Bounds.H+gap != home.Bounds.Y || home.Bounds.Y != closed.Bounds.Y {
+				t.Fatal("展开行没有出现在主行下方")
+			}
+			start := ui.Point{X: float32(tc.width) - 60, Y: home.Bounds.Center().Y}
+			end := ui.Point{X: start.X - 115, Y: start.Y}
+			tester.FingerDown(start)
+			tester.FingerMove(end)
+			tester.FingerUp(end)
+			terminalKey, _ := tester.AccessByRole(ui.RoleButton, "&")
+			escAfter, _ := tester.AccessByRole(ui.RoleButton, "Esc")
+			if terminalKey.Bounds.W < 32 || escAfter.Bounds != esc.Bounds {
+				t.Fatalf("横滑后末键或主行位置不符：末键 %v、主行 %v → %v", terminalKey.Bounds, esc.Bounds, escAfter.Bounds)
+			}
+			if err := tester.Click("Ctrl"); err != nil || !ctrl.Peek() || !field.Focused() {
+				t.Fatalf("Ctrl 锁定 %v、焦点 %v：%v", ctrl.Peek(), field.Focused(), err)
+			}
+			if err := tester.Click("More"); err != nil {
+				t.Fatal(err)
+			}
+			again, _ := tester.AccessByRole(ui.RoleButton, "More")
+			if again.Bounds != closed.Bounds || !field.Focused() || extraClicks != 0 {
+				t.Fatal("收起后主行未回位或输入失焦")
+			}
+		})
+	}
+}
+
+// TestTerminalDirectionRepeat 检查触控方向键的节拍、转向以及手势中断。
+func TestTerminalDirectionRepeat(t *testing.T) {
+	for _, tc := range []string{"timing", "turn and recenter", "cancel", "other finger", "window inactive", "window hidden", "unavailable", "unmount", "lift only"} {
+		t.Run(tc, func(t *testing.T) {
+			theme, _ := BuildTheme("workbench", "one", false, ThemeOptions{Touch: true})
+			visible, available := ui.NewSignal(true), ui.NewSignal(true)
+			type press struct {
+				key ui.Key
+				at  time.Time
+			}
+			var keys []press
+			tt := ui.NewTester(func() {
+				c := ui.Current()
+				ApplyTheme(theme)
+				ui.Show(visible.Get, func() {
+					KeyboardAccessoryBar(KeyboardAccessoryBarOpt{CanSwipe: available.Get, Keys: []AccessoryKey{{Label: "Hide", Icon: IconChevronDown}, {Label: "Esc"}, {Label: "Tab"}, {Label: "Ctrl"}, {Label: "Move", OnSwipe: func(key ui.Key) {
+						keys = append(keys, press{key, c.Now()})
+					}}, {Label: "Alt"}, {Label: "Super"}}, MoreKeys: []AccessoryKey{{Label: "Enter"}}, MoreLabel: "More"})
+				})
+			}, 390, 320)
+			defer tt.Close()
+			button, found := tt.AccessByRole(ui.RoleButton, "Move")
+			if !found {
+				t.Fatal("方向键没有显示")
+			}
+			origin := button.Bounds.Center()
+			point := func(x, y float32) ui.Point { return ui.Point{X: origin.X + x, Y: origin.Y + y} }
+			move := func(x, y float32) { tt.Touch(1, ui.TouchMoved, point(x, y)) }
+			check := func(want ...ui.Key) {
+				t.Helper()
+				var got []ui.Key
+				for _, p := range keys {
+					got = append(got, p.key)
+				}
+				if !slices.Equal(got, want) {
+					t.Fatalf("方向键 = %v，期望 %v", got, want)
+				}
+				keys = nil
+			}
+			tt.Touch(1, ui.TouchBegan, origin)
+			if tc == "lift only" {
+				move(11, 0)
+				tt.Touch(1, ui.TouchEnded, point(60, 0))
+				tt.Advance(time.Second)
+				check()
+				return
+			}
+			move(100, 0)
+			if tc == "timing" {
+				tt.Advance(300 * time.Millisecond)
+				if len(keys) != 1 || keys[0].key != ui.KeyRight {
+					t.Fatalf("350ms 前应只有一次按键，实际 %v", keys)
+				}
+				tt.Advance(850 * time.Millisecond)
+				// 从首发起的毫秒数，末四次间隔达到 50ms。
+				want := []int{0, 350, 510, 623, 710, 782, 844, 900, 953, 1004, 1054, 1104, 1154}
+				var got []int
+				for _, p := range keys {
+					if p.key != ui.KeyRight {
+						t.Fatalf("静止按住时连发了错误方向：%v", p.key)
+					}
+					got = append(got, int(p.at.Sub(keys[0].at)/time.Millisecond))
+				}
+				if !slices.Equal(got, want) {
+					t.Fatalf("连发节拍 = %vms，期望 %vms", got, want)
+				}
+				keys = nil
+			}
+			if tc != "timing" {
+				check(ui.KeyRight)
+			}
+			switch tc {
+			case "turn and recenter":
+				move(11, 13) // 不到 1.5 倍，保持向右。
+				move(9, 0)   // 贴近中心但同侧，继续向右。
+				tt.Advance(300 * time.Millisecond)
+				check(ui.KeyRight)
+				move(-9, 0) // 跨过中心但不足 12pt，不能再向右。
+				tt.Advance(time.Second)
+				check()
+				move(-12, 0)
+				check(ui.KeyLeft)
+				move(12, 0)
+				check(ui.KeyRight)
+				move(8, 12) // 恰好 1.5 倍，转为向下并重新等 350ms。
+				check(ui.KeyDown)
+				tt.Advance(315 * time.Millisecond)
+				check()
+				tt.Advance(20 * time.Millisecond)
+				check(ui.KeyDown)
+				move(8, 8)
+				tt.Advance(time.Second)
+				check()
+				move(0, 12)
+				check(ui.KeyDown)
+			case "cancel":
+				tt.Touch(1, ui.TouchCanceled, point(-100, 0))
+			case "other finger":
+				tt.Touch(2, ui.TouchBegan, origin)
+				tt.Touch(2, ui.TouchMoved, point(-100, 0))
+				tt.Touch(2, ui.TouchEnded, point(-100, 0))
+				tt.Advance(300 * time.Millisecond)
+				check(ui.KeyRight)
+			case "window inactive":
+				tt.SetWindowActive(false)
+				tt.SetWindowActive(true)
+				move(100, 0)
+			case "window hidden":
+				tt.SetWindowHidden(true)
+				tt.SetWindowHidden(false)
+				move(100, 0)
+			case "unavailable":
+				available.Set(false)
+				tt.Frame()
+				available.Set(true)
+				tt.Frame()
+				move(100, 0)
+			case "unmount":
+				visible.Set(false)
+				tt.Frame()
+			}
+			switch tc {
+			case "timing", "turn and recenter", "other finger":
+				tt.Touch(1, ui.TouchEnded, point(-100, 0))
+			}
+			tt.Advance(time.Second)
+			check()
+		})
+	}
+}
+
+// TestTerminalSmallFontGrid 检查小字号增加行数及触控横向留白。
+func TestTerminalSmallFontGrid(t *testing.T) {
+	standardTouchRows := 11
+	if runtime.GOOS == "linux" {
+		// Pango 下 10pt 字形需要 14pt 字符格，160pt 扣去上下留白后容纳 10 行。
+		standardTouchRows = 10
+	}
+	for _, tc := range []struct {
+		name            string
+		touch           bool
+		size            float32
+		wantRowsAtLeast int
+		wantInset       float32
+	}{{"desktop", false, 13, 8, 12}, {"touch standard", true, 10, standardTouchRows, 4}, {"touch minimum", true, 4, 19, 4}} {
+		t.Run(tc.name, func(t *testing.T) {
+			// 1. 用 320×160 的真实终端检查行列布局和首格背景起点。
+			state := NewTerminalState(24, 80)
+			defer state.Close()
+			theme, _ := BuildTheme("workbench", "one", false, ThemeOptions{Touch: tc.touch, TerminalSize: tc.size})
+			tester := ui.NewTester(func() {
+				ApplyTheme(theme)
+				Terminal(state, TerminalOpt{}).Style(mygostyle.Width(mygostyle.Fill), mygostyle.Height(mygostyle.Fill))
+			}, 320, 160)
+			defer tester.Close()
+			state.Write([]byte("\x1b[44m \x1b[0m\x1b[?25l"))
+			tester.Frame()
+			if rows, _ := state.Size(); rows < tc.wantRowsAtLeast {
+				t.Errorf("rows=%d, expected at least %d", rows, tc.wantRowsAtLeast)
+			}
+			if !pixelNear(tester, tc.wantInset, 4, theme.Colors.ANSI[4], 0) || !pixelNear(tester, tc.wantInset-1, 4, theme.Colors.Canvas, 0) {
+				t.Errorf("首格背景未从 %gpt 开始", tc.wantInset)
+			}
+		})
+	}
+}
+
+// TestTerminalTouchLineHeight 比较 10pt 原始与紧凑行高下真实渲染的字形。
+func TestTerminalTouchLineHeight(t *testing.T) {
+	if err := RegisterFonts(); err != nil {
+		t.Fatal(err)
+	}
+	theme, _ := BuildTheme("workbench", "one", false, ThemeOptions{Touch: true, TerminalSize: 10})
+	naturalTheme := theme
+	naturalTheme.Metrics.terminalLineTightening = 0
+	for _, tc := range []struct {
+		name, text string
+	}{{"descending", "pgyqÁÅ"}, {"CJK", "上中文下"}, {"bold mixed", "\x1b[1mÅgpy上下\x1b[0m"}} {
+		t.Run(tc.name, func(t *testing.T) {
+			// 1. 以两种行高绘制完全相同的四行，隐藏光标后逐行对比字形像素。
+			type lineRender struct {
+				metrics terminalMetrics
+				pixels  [][]color.RGBA
+			}
+			render := func(theme Theme) lineRender {
+				state := NewTerminalState(24, 80)
+				defer state.Close()
+				var metrics terminalMetrics
+				tester := ui.NewTester(func() {
+					ApplyTheme(theme)
+					metrics = terminalCellMetrics(theme)
+					Terminal(state, TerminalOpt{}).Style(mygostyle.Width(mygostyle.Fill), mygostyle.Height(mygostyle.Fill))
+				}, 160, 100)
+				defer tester.Close()
+				state.Write([]byte("\x1b[?25l" + strings.Repeat(tc.text+"\r\n", 4)))
+				tester.Frame()
+				img := tester.Image()
+				pixels := make([][]color.RGBA, 4)
+				for row := range pixels {
+					top := int(metrics.padY + float32(row)*metrics.cellHeight + metrics.textOffset)
+					for y := top; y < top+int(metrics.cellHeight); y++ {
+						for x := int(metrics.padX); x < 120; x++ {
+							pixels[row] = append(pixels[row], img.RGBAAt(x, y))
+						}
+					}
+				}
+				return lineRender{metrics, pixels}
+			}
+			natural, compact := render(naturalTheme), render(theme)
+			t.Logf("10pt: natural %gpt, compact %gpt, text %q", natural.metrics.cellHeight, compact.metrics.cellHeight, tc.text)
+			// 若字形已占满原始行高，紧凑模式不再挤掉一行像素。
+			if saved := natural.metrics.cellHeight - compact.metrics.cellHeight; saved != 1 && !(runtime.GOOS == "linux" && saved == 0) || compact.metrics.cellWidth != natural.metrics.cellWidth {
+				t.Fatalf("字符格过大或字形缩放：原始 %+v，紧凑 %+v", natural.metrics, compact.metrics)
+			}
+			background := compact.pixels[0][len(compact.pixels[0])-1]
+			for row := range compact.pixels {
+				visible := compact.pixels[row]
+				if !slices.Equal(natural.pixels[row][:len(visible)], visible) || slices.ContainsFunc(natural.pixels[row][len(visible):], func(c color.RGBA) bool { return c != background }) {
+					t.Fatalf("第 %d 行字形像素变化或裁切", row+1)
+				}
+			}
+		})
 	}
 }
 
@@ -799,5 +1226,379 @@ func TestRegisteredMono(t *testing.T) {
 	t.Log("TestParse", a, b, "cursor", cursor, "cell", m.cellWidth)
 	if abs(cursor-int(m.padX+3*m.cellWidth)) > 1 {
 		t.Fatal("cursor not after prompt")
+	}
+}
+
+func TestTerminalContextMenu(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		mouse, shift bool
+	}{{"local", false, false}, {"report", true, false}, {"shift override", true, true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newTerminalFixture(t, 640, 400)
+			tt := f.tester
+			f.state.Write([]byte("hello world\x1b[?2004h"))
+			if tc.mouse {
+				f.state.Write([]byte("\x1b[?1000h\x1b[?1006h"))
+			}
+			tt.Frame()
+			x, y := f.cellCenter(0, 1)
+			p := ui.Point{X: x, Y: y}
+			right := func() {
+				if tc.shift {
+					tt.HoldModifiers(ui.Shift)
+				}
+				tt.PressButton(p, 1, 1)
+				tt.ReleaseButton(p, 1)
+				tt.HoldModifiers(0)
+				tt.Frame()
+			}
+			right()
+			if tc.mouse && !tc.shift {
+				if tt.HasText("Copy") || f.drainInput(t) != "\x1b[<2;2;1M\x1b[<2;2;1m" {
+					t.Fatal("right click not routed to PTY", tt.Texts())
+				}
+				return
+			}
+			row, ok := tt.AccessByRole(ui.RoleMenuItem, "Copy")
+			if !ok || !row.Disabled {
+				t.Fatal("expected disabled Copy for empty selection", tt.Texts())
+			}
+			tt.Click("Select all")
+			right()
+			row, ok = tt.AccessByRole(ui.RoleMenuItem, "Copy")
+			if !ok || row.Disabled {
+				t.Fatal("Copy not enabled after select all")
+			}
+			tt.Click("Copy")
+			if !strings.HasPrefix(tt.Clipboard(), "hello world") {
+				t.Fatal(tt.Clipboard())
+			}
+			right()
+			tt.SetClipboard("a\nb")
+			tt.Click("Paste")
+			if got := f.drainInput(t); got != "\x1b[200~a\rb\x1b[201~" {
+				t.Fatalf("paste=%q", got)
+			}
+		})
+	}
+}
+
+// TestTerminalTouchSelection 使用真实手指事件验证终端选区和操作条。
+func TestTerminalTouchSelection(t *testing.T) {
+	for _, action := range []string{"Copy", "Paste", "Select all", "cross", "blank tap", "type", "scroll", "remote mouse", "bottom handle", "scrolled away"} {
+		t.Run(action, func(t *testing.T) {
+			f := newTerminalFixture(t, 360, 280, true)
+			tt := f.tester
+			content := "hello world\r\nsecond line"
+			row := 0
+			if action == "scroll" {
+				rows, _ := f.state.Size()
+				content = strings.Repeat("history\r\n", rows+35) + content
+				row = rows - 2
+			}
+			if action == "remote mouse" {
+				content += "\x1b[?1000h\x1b[?1006h"
+			}
+			f.state.Write([]byte(content))
+			tt.Frame()
+			tap := func(p ui.Point) { tt.FingerDown(p); tt.FingerUp(p) }
+			point := func(row, col int) ui.Point { x, y := f.cellCenter(row, col); return ui.Point{X: x, Y: y} }
+			p := point(row, 1)
+			tt.FingerDown(p)
+			tt.Advance(650 * time.Millisecond)
+			tt.FingerUp(p)
+			start, startOK := tt.Find("Selection start")
+			end, endOK := tt.Find("Selection end")
+			if !startOK || !endOK || !tt.HasText("Copy") {
+				t.Fatal("long press did not show selection", tt.Texts())
+			}
+			if start.W < 44 || start.H < 44 || end.W < 44 || end.H < 44 {
+				t.Fatalf("selection targets smaller than 44pt: %v, %v", start, end)
+			}
+			show := tt.TextInputState().ShowKeyboard
+			switch action {
+			case "Copy", "cross":
+				a := end.Center()
+				b := a
+				if action == "Copy" {
+					b.X += 6 * f.metrics.cellWidth
+				} else {
+					// 从第二个词的选区开始，使拖动能够越过起点。
+					tap(point(5, 8))
+					p = point(row, 7)
+					tt.FingerDown(p)
+					tt.Advance(650 * time.Millisecond)
+					tt.FingerUp(p)
+					end, _ = tt.Find("Selection end")
+					show = tt.TextInputState().ShowKeyboard // 上面的正文轻点合法唤键盘。
+					a = end.Center()
+					b = a
+					b.X -= 9 * f.metrics.cellWidth
+				}
+				tt.FingerDown(a)
+				tt.FingerMove(b)
+				if action == "cross" {
+					// 跨过起点后，同一根手指还可以继续扩选。
+					b.X -= f.metrics.cellWidth
+					tt.FingerMove(b)
+				}
+				tt.FingerUp(b)
+				if r, ok := tt.Find("Copy"); ok {
+					tap(r.Center())
+				}
+				want := "hello world"
+				if action == "cross" {
+					want = "hello w"
+				}
+				if got := tt.Clipboard(); got != want {
+					t.Fatalf("copied %q; want %q", got, want)
+				}
+			case "Paste":
+				tt.SetClipboard("a\nb")
+				r, _ := tt.Find("Paste")
+				tap(r.Center())
+				if f.typed() != "a\rb" {
+					t.Fatalf("paste sent %q", f.typed())
+				}
+			case "Select all":
+				r, _ := tt.Find("Select all")
+				tap(r.Center())
+				r, ok := tt.Find("Copy")
+				if !ok {
+					t.Fatal("select all hid the actions")
+				}
+				tap(r.Center())
+				if !strings.HasPrefix(tt.Clipboard(), "hello world\nsecond line") {
+					t.Fatal(tt.Clipboard())
+				}
+			case "blank tap":
+				tap(point(5, 8))
+				if tt.TextInputState().ShowKeyboard != show+1 {
+					t.Error("tap on terminal did not ask for keyboard")
+				}
+			case "remote mouse":
+				r, _ := tt.Find("Copy")
+				tap(r.Center())
+				if got := tt.Clipboard(); got != "hello" {
+					t.Errorf("copied %q", got)
+				}
+				if got := f.drainInput(t); got != "" {
+					t.Errorf("touch sent %q to remote mouse", got)
+				}
+			case "bottom handle":
+				a := end.Center()
+				b := ui.Point{X: a.X + 6*f.metrics.cellWidth, Y: a.Y + 13*f.metrics.cellHeight}
+				tt.FingerDown(a)
+				tt.FingerMove(b)
+				if tt.HasText("Copy") {
+					t.Error("toolbar visible during handle drag")
+				}
+				tt.FingerUp(b)
+				for _, label := range []string{"Selection start", "Selection end"} {
+					handle, found := tt.Find(label)
+					if !found {
+						t.Fatal("missing", label)
+					}
+					for _, name := range []string{"Copy", "Paste", "Select all"} {
+						button, ok := tt.Find(name)
+						if !ok || !handle.Intersect(button).Empty() {
+							t.Errorf("%s at %v overlaps %s at %v (visible=%v)", name, button, label, handle, ok)
+						}
+					}
+				}
+				tt.SetClipboard("must not paste")
+				end, _ = tt.Find("Selection end")
+				tap(end.Center())
+				if tt.TextInputState().ShowKeyboard != show {
+					t.Error("handle gesture asked for keyboard")
+				}
+				if got := f.typed(); got != "" {
+					t.Errorf("handle tap sent %q", got)
+				}
+				return
+			case "scrolled away":
+				f.state.Write([]byte(strings.Repeat("\r\nmore", 30)))
+				tt.Frame()
+				for _, label := range []string{"Selection start", "Selection end", "Copy", "Paste", "Select all"} {
+					if tt.HasText(label) {
+						t.Errorf("offscreen selection shows %s", label)
+					}
+				}
+				return
+			case "type":
+				tt.Type("x")
+			case "scroll":
+				a, b := point(4, 35), point(8, 35)
+				tt.FingerDown(a)
+				tt.FingerMove(b)
+				tt.FingerUp(b)
+				f.state.mu.Lock()
+				offset := f.state.scrollOffset
+				f.state.mu.Unlock()
+				if offset == 0 {
+					t.Fatal("ordinary drag did not scroll history")
+				}
+			}
+			if action != "blank tap" && tt.TextInputState().ShowKeyboard != show {
+				t.Error("selection gesture asked for keyboard")
+			}
+			if tt.HasText("Copy") || f.state.canCopy() {
+				t.Fatal("selection did not dismiss", tt.Texts())
+			}
+		})
+	}
+}
+
+// TestTerminalSelectionOnEviction 验证满历史缓冲区后的复制仍对应原来的文字。
+func TestTerminalSelectionOnEviction(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		offset, row int
+		tail, want  string
+	}{
+		{"retained", 0, 2, "\r\nnew\r\nmore", "10002"},
+		{"evicted", 10000, 0, "\r\nnew", "unchanged"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newTerminalFixture(t, 640, 150)
+			rows, _ := f.state.Size()
+			var output strings.Builder
+			for line := range 10000 + rows {
+				if line > 0 {
+					output.WriteString("\r\n")
+				}
+				output.WriteString(strconv.Itoa(line))
+			}
+			f.state.Write([]byte(output.String()))
+			f.tester.Frame()
+			x, y := f.cellCenter(tc.row, 0)
+			at := ui.Point{X: x, Y: y}
+			if tc.offset > 0 {
+				f.tester.Scroll(at, 0, -float32(tc.offset)*f.metrics.cellHeight)
+			}
+			f.tester.ClickCount(at, 2)
+			f.tester.SetClipboard("unchanged")
+			f.state.Write([]byte(tc.tail))
+			f.tester.Frame()
+			f.tester.Command("copy")
+			if got := f.tester.Clipboard(); got != tc.want {
+				t.Errorf("copied %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestTerminalTouchMouse 验证轻触上报一次鼠标点击，滚动、长按和取消仍留在本地。
+func TestTerminalTouchMouse(t *testing.T) {
+	for _, tc := range []struct {
+		name, modes, want string
+		gesture           string
+	}{
+		{"shell tap", "", "", "tap"},
+		{"SGR tap", "\x1b[?1000h\x1b[?1006h", "\x1b[<0;4;3M\x1b[<0;4;3m", "tap"},
+		{"X10 tap", "\x1b[?9h\x1b[?1006h", "\x1b[<0;4;3M", "tap"},
+		{"consecutive taps", "\x1b[?1000h\x1b[?1006h", "\x1b[<0;4;3M\x1b[<0;4;3m\x1b[<0;4;3M\x1b[<0;4;3m", "twice"},
+		{"jitter across a cell", "\x1b[?1003h\x1b[?1006h", "\x1b[<0;4;3M\x1b[<0;4;3m", "jitter"},
+		{"tap while keyboard resizes", "\x1b[?1000h\x1b[?1006h", "\x1b[<0;4;3M\x1b[<0;4;3m", "resize"},
+		{"horizontal swipe", "\x1b[?1003h\x1b[?1006h", "", "swipe"},
+		{"swipe without a move event", "\x1b[?1000h\x1b[?1006h", "", "lift far away"},
+		{"canceled before press delay", "\x1b[?1000h\x1b[?1006h", "", "cancel"},
+		{"canceled after press delay", "\x1b[?1000h\x1b[?1006h", "", "delayed cancel"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newTerminalFixture(t, 390, 400, true)
+			f.state.Write([]byte(tc.modes))
+			f.tester.Frame()
+			tt := f.tester
+			x, y := f.cellCenter(2, 3)
+			point, end := ui.Point{X: x, Y: y}, ui.Point{X: x, Y: y}
+			tt.FingerDown(point)
+			switch tc.gesture {
+			case "jitter":
+				tt.Advance(130 * time.Millisecond)
+				end.X += f.metrics.cellWidth/2 + 0.5
+				tt.FingerMove(end)
+			case "resize":
+				tt.Advance(130 * time.Millisecond)
+				tt.SetInsets(16, 0, 160, 0)
+			case "lift far away":
+				end.Y += 70
+			case "swipe":
+				tt.Advance(130 * time.Millisecond)
+				end.X += 100
+				tt.FingerMove(end)
+			case "delayed cancel":
+				tt.Advance(130 * time.Millisecond)
+			}
+			if got := f.drainInput(t); got != "" {
+				t.Fatalf("input before lift = %q, want none", got)
+			}
+			if tc.gesture == "cancel" || tc.gesture == "delayed cancel" {
+				tt.FingerCancel()
+				tt.Advance(650 * time.Millisecond)
+			} else {
+				tt.FingerUp(end)
+				if tc.gesture == "twice" {
+					tt.FingerDown(point)
+					tt.FingerUp(point)
+				}
+			}
+			if got := f.drainInput(t); got != tc.want {
+				t.Fatalf("input on lift = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestTerminalUserInput 区分用户发送的字节和终端模拟器自动应答。
+func TestTerminalUserInput(t *testing.T) {
+	for _, tc := range []struct {
+		name, want string
+		user       bool
+	}{
+		{"键盘", "\r", true}, {"粘贴", "中文", true}, {"软键", "\x1b[A", true}, {"自动应答", "\x1b[1;1R", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// 1. 挂载终端，记录用户通知和随后送给应用的字节。
+			state := NewTerminalState(24, 80)
+			defer state.Close()
+			events := make(chan string, 4)
+			tester := ui.NewTester(func() {
+				Terminal(state, TerminalOpt{OnUserInput: func() { events <- "user" }, OnInput: func(data []byte) { events <- string(data) }})
+			}, 640, 400)
+			defer tester.Close()
+			tester.ClickAt(ui.Point{X: 20, Y: 20})
+			switch tc.name {
+			case "键盘":
+				tester.Key(0, ui.KeyEnter)
+			case "粘贴":
+				tester.SetClipboard("中文")
+				tester.Key(ui.Ctrl|ui.Shift, ui.KeyV)
+			case "软键":
+				state.SendKey(ui.KeyUp)
+			case "自动应答":
+				state.Write([]byte("\x1b[6n"))
+			}
+			want := []string{tc.want}
+			if tc.user {
+				want = append([]string{"user"}, want...)
+			}
+			for _, expected := range want {
+				select {
+				case got := <-events:
+					if got != expected {
+						t.Fatalf("event = %q; want %q", got, expected)
+					}
+				case <-time.After(time.Second):
+					t.Fatalf("missing event %q", expected)
+				}
+			}
+			select {
+			case event := <-events:
+				t.Fatalf("unexpected event %q", event)
+			default:
+			}
+		})
 	}
 }

@@ -46,16 +46,12 @@ func Image(image ImageResource) ui.Element {
 	// 2. 按原始宽高比绘制，不添加隐式圆角。
 	w, h := ui.ImageSize(image.Source)
 
-	if t.Touch && w > 0 && h > 0 {
+	if w > 0 && h > 0 {
 		return ui.Box().Style(s.Width(s.Fill), s.MaxWidth(w), s.AspectRatio(w/h), s.AlignSelf(s.Start), s.Radius(t.Metrics.Radius), s.Overflow(s.Clip)).Role(ui.RoleImage).Label(image.Alt).Children(func() {
 			ui.Image(func() ui.ImageSource { return image.Source }).Style(s.Position(s.Absolute), s.Width(s.Fill), s.Height(s.Fill))
 		})
 	}
-	e := ui.Image(func() ui.ImageSource { return image.Source }).Style(s.Radius(t.Metrics.Radius), s.MaxWidth(s.Percent(100))).Label(image.Alt)
-	if w > 0 && h > 0 {
-		e.Style(s.AspectRatio(w / h))
-	}
-	return e
+	return ui.Image(func() ui.ImageSource { return image.Source }).Style(s.Radius(t.Metrics.Radius), s.MaxWidth(s.Percent(100))).Label(image.Alt)
 }
 
 // 图片预览零值适应窗口；手动模式用 Zoom 指定倍率，原始大小为 1。
@@ -216,8 +212,15 @@ func imagePreview(image ImageResource, state *ImagePreviewState, open *ui.Signal
 	root.Children(func() {
 		ui.DynamicOn(narrow, func(compact bool) {
 			header := ui.Row().Style(s.Height(headerHeight), s.NoShrink(true), s.Padding(0, t.Space(3)), s.Gap(t.Space(2)), s.Align(s.Center), s.Background(t.Colors.Panel)).Role(ui.RoleToolbar)
+			var closeOptions IconButtonOpt
 			if compact {
 				header.Style(s.PaddingTop(func() float32 { return safe.Get().Top }), s.PaddingStart(t.Space(4)+t.Space(3)), s.PaddingEnd(t.Space(4)+t.Space(3)), s.Background(t.Colors.Canvas))
+			} else if open != nil {
+				inset := max(0, (t.Metrics.HeaderHeight-t.IconButtonStyle(IconButtonNav).Target)/2)
+				header.Style(s.PaddingEnd(inset))
+				// 对话框的 1pt 边线已在顶栏外侧。
+				radius := t.NestedRadius(t.Metrics.RadiusLarge, 1+inset)
+				closeOptions.nestedRadius = &radius
 			}
 			header.Children(func() {
 				if state.PageCount > 1 && state.PageIndex != nil {
@@ -252,17 +255,21 @@ func imagePreview(image ImageResource, state *ImagePreviewState, open *ui.Signal
 							})
 						}
 					}
-					IconButtonTip(IconMinus, text("zoomOut")).Disabled(func() bool { return image.Source == nil || scale.Get() <= .1 }).OnClick(func() { state.Zoom.Set(max(.1, scale.Peek()/1.25)); state.Mode.Set(ImageManual) })
-					t.TextRole(ui.Text(func() string {
-						if image.Source == nil {
-							return "—"
-						}
-						return fmt.Sprintf("%d%%", int(math.Round(float64(scale.Get())*100)))
-					}).Style(s.Width(t.Space(8)+t.Space(2)), s.TextAlign(s.Center)), TextToken)
-					IconButtonTip(IconPlus, text("zoomIn")).Disabled(func() bool { return image.Source == nil || scale.Get() >= 8 }).OnClick(func() { state.Zoom.Set(min(8, scale.Peek()*1.25)); state.Mode.Set(ImageManual) })
+					ui.Row().Style(s.Gap(t.Metrics.ActionGap), s.Align(s.Center), s.NoShrink(true)).Children(func() {
+						IconButtonTip(IconMinus, text("zoomOut")).Disabled(func() bool { return image.Source == nil || scale.Get() <= .1 }).OnClick(func() { state.Zoom.Set(max(.1, scale.Peek()/1.25)); state.Mode.Set(ImageManual) })
+						t.TextRole(ui.Text(func() string {
+							if image.Source == nil {
+								return "—"
+							}
+							return fmt.Sprintf("%d%%", int(math.Round(float64(scale.Get())*100)))
+						}).Style(s.Width(t.Space(8)+t.Space(2)), s.TextAlign(s.Center)), TextToken)
+						IconButtonTip(IconPlus, text("zoomIn")).Disabled(func() bool { return image.Source == nil || scale.Get() >= 8 }).OnClick(func() { state.Zoom.Set(min(8, scale.Peek()*1.25)); state.Mode.Set(ImageManual) })
+					})
 				}
 				if open != nil {
-					close := IconButtonTip(IconX, text("close")).OnClick(func() { open.Set(false) })
+					label := text("close")
+					closeOptions.Tooltip = label
+					close := IconButtonWith(IconX, label, closeOptions).OnClick(func() { open.Set(false) })
 					if compact {
 						close.Style(s.Width(slot), s.Height(slot))
 					}

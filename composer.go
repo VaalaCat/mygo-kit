@@ -81,8 +81,17 @@ func Composer(opt ComposerOpt) ui.Element {
 	})
 }
 
+// ComposerPreviews 将有内容的预览区对齐正文，可换行的附件和材料共用外留白。
+func ComposerPreviews(content func()) {
+	t := GetTheme()
+	m := t.Metrics
+	inset := m.ComposerInputPadding
+	top := max(0, m.ComposerInset+inset-m.ComposerTop)
+	ui.Column().Style(s.Gap(m.ComposerGap), s.MinWidth(0), s.Padding(top, inset, 0)).Children(content)
+}
+
 // ComposerInput 设置输入卡焦点描边，返回补全列表的定位元素。
-func ComposerInput(card, content ui.Element, input *ui.TextAreaElement) ui.Element {
+func ComposerInput(card, content ui.Element, input *ui.TextAreaElement, availableHeight func() float32) ui.Element {
 	t := GetTheme()
 	m := t.Metrics
 	if t.Touch {
@@ -96,6 +105,19 @@ func ComposerInput(card, content ui.Element, input *ui.TextAreaElement) ui.Eleme
 		})
 	}
 	input.Lines(m.ComposerMinLines, m.ComposerMaxLines).Style(s.Padding(m.ComposerInputPadding), s.MinHeight(m.ComposerInputHeight))
+	if !t.Touch && availableHeight != nil {
+		// 先给正在读的消息和输入工具栏留空间，其余高度交给输入框滚动。
+		chrome := m.ComposerTop + m.ComposerBottom + 2*m.ComposerStroke + m.ComposerGap + max(m.ControlHeight, m.MinTargetSize) + max(m.ComposerFoot, m.ComposerWideFoot)
+		input.Style(s.Dynamic(func() s.Attr {
+			if height := availableHeight(); height > 0 {
+				oneLine := 2*m.ComposerInputPadding + 1.5*t.Typography.BodySize
+				const minimumMessageViewportHeight = 56
+				limit := max(oneLine, height-chrome-minimumMessageViewportHeight)
+				return s.Of(s.MinHeight(min(m.ComposerInputHeight, limit)), s.MaxHeight(limit))
+			}
+			return s.MinHeight(m.ComposerInputHeight)
+		}))
+	}
 	if t.Style.ComposerStyle != ComposerStyleFloating {
 		return content
 	}
@@ -289,7 +311,7 @@ func ComposerActions(opt ComposerActionsOpt) {
 	})
 	// 3. 可选的排队按钮和主操作共用标准图标绘制和点击区。
 	ui.Show(opt.ShowQueue, func() {
-		IconButtonWith(IconListEnd, opt.QueueLabel, IconButtonOpt{Tooltip: opt.QueueHint}).Disabled(func() bool { return !opt.CanSubmit() }).OnClick(opt.OnQueue)
+		IconButtonWith(IconListEnd, opt.QueueLabel, IconButtonOpt{Size: IconButtonNav, Tooltip: opt.QueueHint}).Disabled(func() bool { return !opt.CanSubmit() }).OnClick(opt.OnQueue)
 	})
 	ui.DynamicOn(opt.Primary, func(action ComposerPrimaryAction) {
 		icon, tone, enabled := IconArrowUp, IconButtonPrimary, opt.CanSubmit
@@ -323,23 +345,27 @@ func SendButton(icon *ui.SVG, label, hint string, tone IconButtonTone) ui.Elemen
 		Tooltip(button, hint)
 		return button
 	}
-	return IconButtonWith(icon, label, IconButtonOpt{Tone: tone, Tooltip: hint})
+	return IconButtonWith(icon, label, IconButtonOpt{Size: IconButtonNav, Tone: tone, Tooltip: hint})
 }
 
 // ConversationStage 排布消息正文与输入区，并把悬浮输入区的高度读取函数交给正文。
-func ConversationStage(body func(composerInset func() float32), composer func()) {
-	// 1. 停靠或没有输入区时按文档流排布，正文不预留悬浮空间。
-	t := GetTheme()
-	if composer == nil || t.Metrics.ComposerStroke <= 0 {
+func ConversationStage(body func(composerInset func() float32), composer func(availableHeight func() float32)) {
+	// 1. 输入区和正文共享同一块可用空间；输入框按这块区域的实测高度限高。
+	if composer == nil {
 		body(nil)
-		if composer != nil {
-			composer()
-		}
 		return
 	}
-
-	// 2. 悬浮输入区叠在正文上，正文读取其实际布局高度。
-	ui.Column().Style(s.Grow(1), s.MinHeight(0), s.Gap(0)).Children(func() {
+	t := GetTheme()
+	stage := ui.Column().Style(s.Grow(1), s.MinHeight(0), s.Gap(0))
+	size := stage.Size()
+	availableHeight := func() float32 { return size.Get().Height }
+	stage.Children(func() {
+		if t.Metrics.ComposerStroke <= 0 {
+			body(nil)
+			composer(availableHeight)
+			return
+		}
+		// 2. 悬浮输入区叠在正文上，正文读取其实际布局高度。
 		content := ui.Column().Style(s.Grow(1), s.MinHeight(0), s.Background(s.Transparent))
 		dock := ui.Column().Style(s.Position(s.Absolute), s.Bottom(0), s.Left(0), s.Right(0)).PassThrough(true)
 		size := dock.Size()
@@ -355,7 +381,7 @@ func ConversationStage(body func(composerInset func() float32), composer func())
 				p.FillGradient(ui.Rect{X: r.X, Y: r.Y, W: r.W, H: mid}, ui.LinearGradient{From: t.Colors.Canvas.Alpha(0), To: t.Colors.Canvas, Angle: 180}, 0)
 				p.Fill(ui.Rect{X: r.X, Y: r.Y + mid, W: r.W, H: r.H - mid}, t.Colors.Canvas, 0)
 			})
-			composer()
+			composer(availableHeight)
 		})
 	})
 }
@@ -448,15 +474,15 @@ func ComposerQueue(title string, count int, rows func(), options ...ComposerQueu
 // ComposerQueueRow 对齐预览、补充说明和图片计数，操作按钮在触控端常显。
 func ComposerQueueRow(preview, detail, images string, actions func() []ui.Element) ui.Element {
 	t := GetTheme()
-	row := StyleInlineListRow(ui.Row()).Style(ComposerTransition(t), s.Height(max(t.Metrics.RowHeight, t.Metrics.ControlHeight)))
+	height := max(t.Metrics.RowHeight, t.Metrics.ControlHeight)
+	row := StyleInlineListRow(ui.Row()).Style(ComposerTransition(t), s.Height(height))
+	layout := t.RowActionLayout(height, 0, t.Metrics.Radius)
 	return row.Children(func() {
 		ListRowIconSlot()
 		ui.Row().Style(s.Grow(1), s.Shrink(1), s.MinWidth(0), s.Overflow(s.ClipX), s.Gap(t.Space(2)), s.Align(s.Center)).Children(func() {
 			if preview != "" {
 				label := RowTitle(preview).Style(s.SingleLine(true), s.Ellipsis("…"), s.Shrink(1), s.MinWidth(0))
-				if !t.Touch {
-					label.Tooltip(preview).TooltipTruncated()
-				}
+				TooltipWith(label, TooltipOpt{Truncated: true})
 			}
 			if detail != "" {
 				RowDescription(detail).Style(s.SingleLine(true), s.Shrink(1), s.MinWidth(0), s.Ellipsis("…"))
@@ -469,7 +495,16 @@ func ComposerQueueRow(preview, detail, images string, actions func() []ui.Elemen
 			}
 		})
 		if actions != nil {
-			ui.Row().Style(s.NoShrink(true), s.Gap(t.Metrics.ActionGap), s.Align(s.Center)).Children(func() { RevealListRowActions(row, actions()...) })
+			ui.Row().Style(s.NoShrink(true), s.Gap(t.Metrics.ActionGap), s.Align(s.Center)).Children(func() {
+				buttons := actions()
+				if len(buttons) > 0 {
+					row.Style(s.PaddingEnd(layout.EndInset))
+					for _, button := range buttons {
+						layout.StyleButton(button)
+					}
+				}
+				RevealListRowActions(row, buttons...)
+			})
 		}
 	})
 }

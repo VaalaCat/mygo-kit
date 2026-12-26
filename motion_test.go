@@ -160,3 +160,48 @@ func TestDisclosureProgress(t *testing.T) {
 		tt.Close()
 	}
 }
+
+// TestMorphTextSpans 验证跨阶段替换、同阶段增量和延时退出。
+func TestMorphTextSpans(t *testing.T) {
+	for _, reduced := range []bool{false, true} {
+		key, value := ui.NewSignal("call:plan"), ui.NewSignal("file")
+		theme := OneLight()
+		theme.Motion.Reduced = reduced
+		const delay = 800 * time.Millisecond
+		tt := ui.NewTester(func() {
+			ApplyTheme(theme)
+			MorphTextSpans(func() []ui.Span { return []ui.Span{{Text: value.Get(), Style: s.Font("monospace")}} }, MorphTextOpt{Key: key.Get, ExitDelay: delay})
+		}, 160, 80)
+		value.Set("file.go")
+		tt.Frame()
+		if !tt.HasText("file.go") || tt.FrameRequested() {
+			t.Fatal("append animated", tt.Texts())
+		}
+		key.Set("call:run")
+		value.Set("script.go")
+		tt.Frame()
+		if !tt.HasText("script.go") || tt.FrameRequested() == reduced {
+			t.Fatal("phase did not transition", tt.Texts())
+		}
+		tt.Advance(time.Second)
+		value.Set("")
+		tt.Frame()
+		tt.Advance(400 * time.Millisecond)
+		if !tt.HasText("script.go") {
+			t.Fatal("preview left before deadline", tt.Texts())
+		}
+		value.Set("script.go")
+		tt.Frame()
+		tt.Advance(time.Second)
+		if !tt.HasText("script.go") {
+			t.Fatal("returning content did not cancel exit")
+		}
+		value.Set("")
+		tt.Frame()
+		tt.Advance(time.Second)
+		if tt.HasText("script.go") || tt.FrameRequested() {
+			t.Fatal("preview did not settle", tt.Texts())
+		}
+		tt.Close()
+	}
+}

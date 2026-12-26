@@ -1,6 +1,7 @@
 package kit
 
 import (
+	"cmp"
 	"image/color"
 	"io"
 	"math"
@@ -9,7 +10,9 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
+	"github.com/VaalaCat/mygo"
 	mygostyle "github.com/VaalaCat/mygo/style"
 	"github.com/VaalaCat/mygo/ui"
 	uv "github.com/charmbracelet/ultraviolet"
@@ -55,7 +58,7 @@ type TerminalState struct {
 	applicationKeys bool
 	bracketedPaste  bool
 	closed          bool
-	input           atomic.Pointer[func([]byte)]
+	input           atomic.Pointer[TerminalOpt]
 	outputChanged   func()
 	scrollOffset    int
 	scrollRemainder float32
@@ -79,6 +82,7 @@ func NewTerminalState(rows, cols int) *TerminalState {
 	s.emu.SetScrollbackSize(terminalScrollbackLines)
 	s.emu.SetCallbacks(vt.Callbacks{
 		Title:            func(title string) { s.title = title },
+		AltScreen:        func(bool) { s.scrollOffset, s.hasSelection, s.selecting = 0, false, false },
 		CursorVisibility: func(visible bool) { s.cursorVisible = visible },
 		CursorStyle:      func(style vt.CursorStyle, _ bool) { s.cursorStyle = style },
 		EnableMode:       func(mode ansi.Mode) { s.setMode(mode, true) },
@@ -96,8 +100,8 @@ func (s *TerminalState) forwardResponses() {
 	for {
 		n, err := s.emu.Read(buf)
 		if n > 0 {
-			if send := s.input.Load(); send != nil && *send != nil {
-				(*send)(append([]byte(nil), buf[:n]...))
+			if opt := s.input.Load(); opt != nil && opt.OnInput != nil {
+				opt.OnInput(append([]byte(nil), buf[:n]...))
 			}
 		}
 		if err != nil {
@@ -136,18 +140,41 @@ func (s *TerminalState) mouseTracking() terminalMouseTracking {
 
 // Write 喂入 PTY 输出；在回看历史时保持当前位置不动。
 func (s *TerminalState) Write(data []byte) {
-	// 1. 记录写入前的历史行数，写入后按新增行数补偿滚动偏移。
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
 		return
 	}
-	before := s.emu.ScrollbackLen()
+	// 每批输出先让模拟器完整入历史，再裁到上限。一个字节至多触发
+	// 一次滚屏或清屏，最多推入一屏，因此这里不必另解终端控制序列。
+	history := s.emu.Scrollback()
+	before := history.Len()
+	history.SetMaxLines(max(terminalScrollbackLines, before+len(data)*s.rows))
 	_, _ = s.emu.Write(data)
+	after := history.Len()
+	dropped := max(0, after-terminalScrollbackLines)
+	history.SetMaxLines(terminalScrollbackLines)
 	if s.scrollOffset > 0 {
-		s.scrollOffset += s.emu.ScrollbackLen() - before
+		s.scrollOffset = max(0, min(s.scrollOffset+after-before, s.historyLines()))
 	}
-	s.scrollOffset = min(s.scrollOffset, s.historyLines())
+	if s.hasSelection || s.selecting {
+		if after < before {
+			// 历史被程序清掉，旧选区的行号已不再有效。
+			s.hasSelection, s.selecting = false, false
+		} else if dropped > 0 {
+			_, end := s.selectionBounds()
+			if end.line < dropped {
+				s.hasSelection, s.selecting = false, false
+			}
+			for i, point := range s.selection {
+				point.line -= dropped
+				if point.line < 0 {
+					point = terminalPoint{}
+				}
+				s.selection[i] = point
+			}
+		}
+	}
 	if s.outputChanged != nil {
 		s.outputChanged()
 	}
@@ -317,28 +344,37 @@ type TerminalOpt struct {
 	// OnInput 接收键盘、输入法上屏文字和粘贴编码后的字节。
 	// 程序查询光标位置等自动应答也从这里发出，此时在后台 goroutine 调用。
 	OnInput func(data []byte)
+	// OnUserInput 在键盘、输入法、粘贴和软键发送前于界面线程调用。模拟器自动应答只走 OnInput。
+	OnUserInput func()
 	// OnResize 在面板尺寸换算出的行列数变化时调用。
 	OnResize func(rows, cols int)
 }
 
-// terminalMetrics 是一个字符格的尺寸：宽取等宽字体的真实前进宽度，高落在四像素网格上。
+// terminalMetrics 是一个字符格的尺寸：宽取等宽字体的真实前进宽度，高取字体行高并应用主题下限。
 type terminalMetrics struct {
 	cellWidth, cellHeight float32
 	textOffset            float32
 	padX, padY            float32
 }
 
-// terminalCellMetrics 测量主题等宽字体的字符格，行高至少为默认网格高度。
+// terminalCellMetrics 测量主题等宽字体的字符格，行高至少为主题下限。
 func terminalCellMetrics(t Theme) terminalMetrics {
 	// 1. 十个字符取平均，避免小数前进宽度被取整。
 	const sample = 10
 	layout := ui.ShapeText(strings.Repeat("M", sample), mygostyle.Of(mygostyle.Font(t.Typography.MonoFont), mygostyle.FontSize(t.Typography.TerminalSize)), 0)
-	cellHeight := max(t.Space(4), layout.Height)
+	cellHeight := max(t.Metrics.TerminalMinLineHeight, layout.Height-t.Metrics.terminalLineTightening)
+	if runtime.GOOS == "linux" && len(layout.Lines) != 0 {
+		// Pango 的分数度量仍按整像素绘制基线，字符格不能覆盖相邻行的重音和降部。
+		line := layout.Lines[0]
+		ceil := func(v float32) float32 { return float32(math.Ceil(float64(v))) }
+		lineHeight := max(ceil(layout.Height), ceil(line.Ascent)+ceil(line.Descent))
+		cellHeight = max(t.Metrics.TerminalMinLineHeight, ceil(layout.Height), lineHeight-t.Metrics.terminalLineTightening)
+	}
 	return terminalMetrics{
 		cellWidth:  layout.Width / sample,
 		cellHeight: cellHeight,
 		textOffset: float32(math.Floor(float64((cellHeight-layout.Height)/2 + .5))),
-		padX:       t.Space(3),
+		padX:       t.Metrics.TerminalInsetX,
 		padY:       t.Space(1),
 	}
 }
@@ -357,8 +393,8 @@ func (m terminalMetrics) cellRect(origin ui.Rect, row, col, cols int) ui.Rect {
 	return ui.Rect{X: left, Y: origin.Y + float32(row)*m.cellHeight, W: right - left, H: m.cellHeight}
 }
 
-// Terminal 绘制终端：等宽 12/16（系统等宽字体），16 色用主题 ANSI，支持 256 色与真彩色、光标、滚动历史、选择复制（双击选词、三击选行）。
-// 程序开启鼠标上报（DEC 模式 9、1000-1003，SGR 编码）后，点击、拖动、移动和滚轮交给程序，按住 Shift 仍可本地选择和回看。
+// Terminal 绘制终端：字号和等宽字体跟随主题，16 色用主题 ANSI，支持 256 色与真彩色、光标、滚动历史、选择复制（双击选词、三击选行）。
+// 程序开启鼠标上报（DEC 模式 9、1000-1003，SGR 编码）后，鼠标操作和手指轻触交给程序，手指长按仍选词。
 // 元素默认填满父容器剩余空间，背景为编辑器色；点击获得焦点，焦点只体现在光标上。
 func Terminal(state *TerminalState, opt TerminalOpt) ui.Element {
 	// 1. 登记当前的输入回调，并测量字符格。
@@ -367,11 +403,14 @@ func Terminal(state *TerminalState, opt TerminalOpt) ui.Element {
 	m := terminalCellMetrics(t)
 	root := ui.Box().Style(mygostyle.Grow(1), mygostyle.MinWidth(0), mygostyle.MinHeight(0), mygostyle.Overflow(mygostyle.Clip), mygostyle.Background(t.Colors.Canvas), mygostyle.Cursor(mygostyle.CursorText)).FocusRing(false)
 	client := &terminalClient{state: state, root: root, metrics: m, opt: opt}
+	if t.Touch {
+		client.selectionChanged = ui.NewSignal(uint64(0))
+	}
 	var screen *ui.Signal[string]
 	// 2. 后台写入只提交一次待处理的刷新，卸载后解除回调。
 	var pending atomic.Bool
 	state.mu.Lock()
-	state.input.Store(&client.opt.OnInput)
+	state.input.Store(&client.opt)
 	state.outputChanged = func() {
 		if pending.Swap(true) {
 			return
@@ -380,7 +419,7 @@ func Terminal(state *TerminalState, opt TerminalOpt) ui.Element {
 			pending.Store(false)
 			if root.Valid() {
 				screen.Set(state.Text())
-				root.Repaint()
+				client.repaint()
 			}
 		})
 	}
@@ -389,7 +428,7 @@ func Terminal(state *TerminalState, opt TerminalOpt) ui.Element {
 	root.Label(text("terminal")).Value(screen).TextInputClient(client)
 	ui.OnCleanup(func() {
 		state.mu.Lock()
-		if state.input.CompareAndSwap(&client.opt.OnInput, nil) {
+		if state.input.CompareAndSwap(&client.opt, nil) {
 			state.outputChanged = nil
 			state.preedit = ""
 		}
@@ -403,7 +442,7 @@ func Terminal(state *TerminalState, opt TerminalOpt) ui.Element {
 		rows, cols := m.grid(size.Width, size.Height)
 		if state.resize(rows, cols) {
 			screen.Set(state.Text())
-			root.Repaint()
+			client.repaint()
 			if opt.OnResize != nil {
 				opt.OnResize(rows, cols)
 			}
@@ -413,13 +452,52 @@ func Terminal(state *TerminalState, opt TerminalOpt) ui.Element {
 	root.OnKey(func(ev ui.KeyEvent) bool {
 		handled := state.handleKeyDown(ev, opt)
 		if handled {
-			root.Repaint()
+			client.repaint()
 		}
 		return handled
 	})
+	if t.Touch {
+		root.OnPanStart(func(mygostyle.Axis) { client.clearSelection() })
+		root.Children(func() { client.touchSelection(t) })
+	} else {
+		root.Children(func() {
+			// 鼠标由远端接管时，只有 Shift+右键才命中本地菜单。
+			target := ui.Box().Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Left(0), mygostyle.Right(0), mygostyle.Top(0), mygostyle.Bottom(0)).HitTest(func(_, _ float32, _ ui.Rect) bool {
+				state.mu.Lock()
+				report := state.mouseTracking() != terminalMouseOff
+				state.mu.Unlock()
+				return !report || c.Modifiers()&ui.Shift != 0
+			})
+			ContextMenu(target, client.editItems())
+		})
+	}
+	// 抬手才确认轻触；长按用于选词的合成抬起没有对应的窗口输入。
+	const tapSlop = 8 // MyGo 默认的触控移动阈值（逻辑点）。
+	var touchPress ui.PointerEvent
+	var fingerLifted bool
+	root.ObserveInput(func(ev ui.InputEvent) {
+		if ev.Pointer == ui.PointerTouch {
+			fingerLifted = ev.Kind == ui.InputPointerUp && ev.Button == 0 && !ev.Canceled
+		}
+	})
 	root.TouchScrollable(false, true).OnPointer(func(ev ui.PointerEvent) {
+		if ev.Pointer == ui.PointerTouch {
+			switch ev.Kind {
+			case ui.PointerPress:
+				touchPress = ev
+			case ui.PointerMove:
+				return
+			case ui.PointerRelease, ui.PointerCancel:
+				// 抬手可能带来最后一段位移；用窗口坐标比较，不受键盘改变终端位置影响。
+				if ev.Kind == ui.PointerRelease && fingerLifted && ev.Button == 0 &&
+					math.Hypot(float64(ev.Window.X-touchPress.Window.X), float64(ev.Window.Y-touchPress.Window.Y)) < tapSlop {
+					state.reportTap(touchPress, m)
+				}
+				fingerLifted = false
+			}
+		}
 		if state.handlePointer(ev, m) {
-			root.Repaint()
+			client.repaint()
 		}
 	})
 	root.OnPointerMove(func(x, y float32) {
@@ -428,28 +506,31 @@ func Terminal(state *TerminalState, opt TerminalOpt) ui.Element {
 	root.OnScroll(func(ev ui.ScrollEvent) bool {
 		handled := state.handleScroll(ev, m)
 		if handled {
-			root.Repaint()
+			client.repaint()
 		}
 		return handled
 	})
 	focused := ui.NewMemo(func() bool { return root.Focused() && c.WindowActive().Get() })
-	ui.Effect(func() { focused.Get(); root.Repaint() })
+	ui.Effect(func() { focused.Get(); client.repaint() })
 	root.Draw(func(p *ui.Painter, r ui.Rect) { state.paint(p, r, t, m, focused.Peek()) })
 	return root
 }
 
 // terminalClient 向输入法提供光标处的组字文本，提交后把文字交给终端程序。
 type terminalClient struct {
-	state     *TerminalState
-	root      ui.Element
-	metrics   terminalMetrics
-	opt       TerminalOpt
-	selection ui.TextInputRange
+	state            *TerminalState
+	root             ui.Element
+	metrics          terminalMetrics
+	opt              TerminalOpt
+	selection        ui.TextInputRange // 输入法的组字范围，不是终端选区。
+	selectionChanged *ui.Signal[uint64]
 }
 
 func (c *terminalClient) TextForRange(r ui.TextInputRange) (string, ui.TextInputRange) {
 	// 1. 系统范围用 UTF-16 表示，切片按 UTF-8 字节取值。
+	c.state.mu.Lock()
 	text := c.state.preedit
+	c.state.mu.Unlock()
 	start := ui.UTF16ByteOffset(text, r.Start)
 	end := ui.UTF16ByteOffset(text, max(r.Start, r.End))
 	return text[start:end], ui.TextInputRange{Start: ui.UTF16Len(text[:start]), End: ui.UTF16Len(text[:end])}
@@ -460,19 +541,26 @@ func (c *terminalClient) Selection() ui.TextInputSelection {
 }
 
 func (c *terminalClient) MarkedRange() (ui.TextInputRange, bool) {
+	c.state.mu.Lock()
+	defer c.state.mu.Unlock()
 	return ui.TextInputRange{End: ui.UTF16Len(c.state.preedit)}, c.state.preedit != ""
 }
 
 func (c *terminalClient) ReplaceText(_ *ui.TextInputRange, text string) {
 	c.selection = ui.TextInputRange{}
 	c.state.handleText(text, c.opt)
-	c.root.Repaint()
+	c.repaint()
 }
 
 func (c *terminalClient) SetMarkedText(_ *ui.TextInputRange, text string, selected ui.TextInputRange) {
 	c.selection = selected
+	c.state.mu.Lock()
 	c.state.preedit = text
-	c.root.Repaint()
+	if text != "" {
+		c.state.hasSelection, c.state.selecting = false, false
+	}
+	c.state.mu.Unlock()
+	c.repaint()
 }
 
 func (c *terminalClient) UnmarkText() {
@@ -486,15 +574,240 @@ func (c *terminalClient) BoundsForRange(r ui.TextInputRange) (ui.Rect, ui.TextIn
 func (c *terminalClient) IndexForPoint(ui.Point) (int, bool) { return c.selection.End, true }
 
 func (c *terminalClient) Command(name string, run bool) bool {
-	// 1. 菜单询问可用状态时不执行命令。
 	if !run {
-		return name == "copy" || name == "paste" || name == "selectAll"
+		return name == "paste" || name == "selectAll" || name == "copy" && c.state.canCopy()
 	}
 	handled := c.state.handleCommand(name, c.opt)
 	if handled {
-		c.root.Repaint()
+		c.repaint()
 	}
 	return handled
+}
+
+func (c *terminalClient) repaint() {
+	if c.selectionChanged != nil {
+		c.selectionChanged.Update(func(n uint64) uint64 { return n + 1 })
+	}
+	c.root.Repaint()
+}
+
+func (s *TerminalState) canCopy() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.hasSelection
+}
+
+func (c *terminalClient) editItems() []MenuItem {
+	return []MenuItem{
+		{Title: text("copy"), State: func() MenuItemState { return MenuItemState{Disabled: !c.state.canCopy()} }, OnSelect: func() { c.Command("copy", true) }},
+		{Title: text("paste"), OnSelect: func() { c.Command("paste", true) }},
+		{Title: text("selectAll"), OnSelect: func() { c.Command("selectAll", true) }},
+	}
+}
+
+func (c *terminalClient) clearSelection() {
+	c.state.mu.Lock()
+	c.state.hasSelection, c.state.selecting = false, false
+	c.state.mu.Unlock()
+	c.repaint()
+}
+
+// touchSelection 由终端格子的真实端点定位手柄和操作条，不另存选区。
+func (c *terminalClient) touchSelection(t Theme) {
+	m, state := c.metrics, c.state
+	size := c.root.Size()
+	dot := t.Space(2)
+	target := max(t.Metrics.MinTargetSize, 2*dot)
+	gap := t.Space(1)
+	handleHeld := ui.NewSignal(false)
+	type geometry struct {
+		shown       bool
+		visible     [2]bool
+		points      [2]ui.Point
+		first       int
+		top, bottom float32
+	}
+	selection := ui.NewMemo(func() geometry {
+		c.selectionChanged.Get()
+		z := size.Get()
+		state.mu.Lock()
+		defer state.mu.Unlock()
+		g := geometry{shown: state.hasSelection}
+		if !g.shown {
+			return g
+		}
+		start, end := state.selectionBounds()
+		if state.selection[0] != start {
+			g.first = 1
+		}
+		firstLine := state.historyLines() - state.scrollOffset
+		if end.line < firstLine || start.line >= firstLine+state.rows {
+			return geometry{}
+		}
+		g.top = max(0, m.padY+float32(start.line-firstLine)*m.cellHeight)
+		g.bottom = min(z.Height, m.padY+float32(end.line-firstLine+1)*m.cellHeight)
+		for i, point := range state.selection {
+			row := point.line - firstLine
+			g.visible[i] = row >= 0 && row < state.rows
+			x, y := m.padX+float32(point.col)*m.cellWidth, m.padY+float32(row)*m.cellHeight
+			if i == g.first {
+				y -= dot / 2
+			} else {
+				x += m.cellWidth
+				y += m.cellHeight + dot/2
+			}
+			g.points[i] = ui.Point{X: min(max(x, dot/2), max(dot/2, z.Width-dot/2)), Y: min(max(y, dot/2), max(dot/2, z.Height-dot/2))}
+		}
+		return g
+	})
+	// 1. 保留两个物理手柄的身份；拖动交叉后只交换它们的起止显示。
+	for i := range 2 {
+		handle := ui.Box().KeepFocus().Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Width(target), mygostyle.Height(target),
+			mygostyle.Left(func() float32 { return selection.Get().points[i].X - target/2 }),
+			mygostyle.Top(func() float32 { return selection.Get().points[i].Y - target/2 })).Hidden(func() bool { return !selection.Get().visible[i] })
+		// 短选区的热区共享空间，按离手柄中心的距离分配给两端。
+		handle.HitTest(func(x, y float32, r ui.Rect) bool {
+			g := selection.Peek()
+			if !g.visible[1-i] {
+				return true
+			}
+			center := r.Center()
+			dx, dy := x-center.X, y-center.Y
+			ox, oy := dx+g.points[i].X-g.points[1-i].X, dy+g.points[i].Y-g.points[1-i].Y
+			return ox < -target/2 || ox >= target/2 || oy < -target/2 || oy >= target/2 || dx*dx+dy*dy <= ox*ox+oy*oy
+		})
+		handle.Label(func() string {
+			if i == selection.Get().first {
+				return text("selectionStart")
+			}
+			return text("selectionEnd")
+		})
+		handle.Draw(func(p *ui.Painter, r ui.Rect) {
+			center := r.Center()
+			p.Fill(ui.Rect{X: center.X - dot/2, Y: center.Y - dot/2, W: dot, H: dot}, t.Colors.Accent, dot/2)
+		})
+		var held bool
+		var cellDX, cellDY float32
+		handle.OnPointer(func(ev ui.PointerEvent) {
+			x, y, ok := c.root.WindowToLocal(ev.Window.X, ev.Window.Y)
+			if ev.Kind == ui.PointerPress && ev.Button == 0 && ok {
+				// 保留落指点到端点格中心的偏移，换向后也不把手柄
+				// 换边产生的位移算成手指移动。
+				state.mu.Lock()
+				point := state.selection[i]
+				row := point.line - state.historyLines() + state.scrollOffset
+				cellDX = m.padX + (float32(point.col)+0.5)*m.cellWidth - x
+				cellDY = m.padY + (float32(row)+0.5)*m.cellHeight - y
+				state.mu.Unlock()
+				held = true
+				handleHeld.Set(true)
+				return
+			}
+			if ev.Kind == ui.PointerRelease || ev.Kind == ui.PointerCancel {
+				if held {
+					held = false
+					handleHeld.Set(false)
+				}
+				return
+			}
+			if !held || !ok || ev.Kind != ui.PointerMove {
+				return
+			}
+			state.mu.Lock()
+			if state.hasSelection {
+				if y < m.padY {
+					state.scrollBy(1)
+				} else if y > m.padY+float32(state.rows)*m.cellHeight {
+					state.scrollBy(-1)
+				}
+				state.selection[i] = state.pointAt(x+cellDX, y+cellDY, m)
+			}
+			state.mu.Unlock()
+			c.repaint()
+		})
+	}
+	// 2. 操作条优先放在选区外，放不下时避开手柄热区放在可视区内。
+	bar := ui.Row().Style(mygostyle.Position(mygostyle.Absolute), mygostyle.MaxWidth(mygostyle.Percent(100))).Hidden(func() bool { return !selection.Get().shown || handleHeld.Get() })
+	StylePopupPanel(bar).Style(mygostyle.Direction(mygostyle.Horizontal), mygostyle.Gap(gap))
+	barSize := bar.Size()
+	at := ui.NewMemo(func() ui.Rect {
+		g, z, b := selection.Get(), size.Get(), barSize.Get()
+		x := z.Width / 2
+		if g.visible[0] && g.visible[1] {
+			x = (g.points[0].X + g.points[1].X) / 2
+		}
+		var handles []ui.Rect
+		for i, p := range g.points {
+			if g.visible[i] {
+				handles = append(handles, ui.Rect{X: p.X - target/2, Y: p.Y - target/2, W: target, H: target})
+			}
+		}
+		return terminalBarBounds(z, b, x, g.top, g.bottom, gap, handles)
+	})
+	bar.Style(
+		mygostyle.Left(func() float32 { return at.Get().X }),
+		mygostyle.Top(func() float32 { return at.Get().Y }),
+		mygostyle.Invisible(func() bool { return at.Get().Empty() }),
+	).AccessHidden(func() bool { return at.Get().Empty() })
+	bar.Children(func() {
+		for _, name := range []string{"copy", "paste", "selectAll"} {
+			GhostButton(text(name)).KeepFocus().Style(mygostyle.MinWidth(0), mygostyle.Shrink(1)).OnClick(func() {
+				c.Command(name, true)
+				if name != "selectAll" {
+					c.clearSelection()
+				}
+			})
+		}
+	})
+}
+
+// terminalBarBounds 返回视口内不遮挡手柄的浮条位置，放不下返回空矩形。
+func terminalBarBounds(view, bar ui.Size, center, top, bottom, gap float32, handles []ui.Rect) ui.Rect {
+	w, h := bar.Width, bar.Height
+	if w <= 0 || h <= 0 || w > view.Width || h > view.Height {
+		return ui.Rect{}
+	}
+	x := min(max(0, center-w/2), view.Width-w)
+	above, below := top-h-gap, bottom+gap
+	for _, r := range handles {
+		above = min(above, r.Y-h-gap)
+		below = max(below, r.Y+r.H+gap)
+	}
+	if above >= 0 {
+		return ui.Rect{X: x, Y: above, W: w, H: h}
+	}
+	if below+h <= view.Height {
+		return ui.Rect{X: x, Y: below, W: w, H: h}
+	}
+	// 3. 剩下的候选位置贴住视口或手柄热区的一边。
+	xs := []float32{x, 0, view.Width - w}
+	ys := []float32{0, view.Height - h}
+	for _, r := range handles {
+		xs = append(xs, r.X-w-gap, r.X+r.W+gap)
+		ys = append(ys, r.Y-h-gap, r.Y+r.H+gap)
+	}
+	for _, y := range ys {
+		if y < 0 || y+h > view.Height {
+			continue
+		}
+		for _, x := range xs {
+			if x < 0 || x+w > view.Width {
+				continue
+			}
+			candidate := ui.Rect{X: x, Y: y, W: w, H: h}
+			safe := true
+			for _, r := range handles {
+				if !r.Intersect(candidate).Empty() {
+					safe = false
+					break
+				}
+			}
+			if safe {
+				return candidate
+			}
+		}
+	}
+	return ui.Rect{}
 }
 
 // caretRect 返回光标格相对元素的矩形，供输入法定位候选框。
@@ -698,6 +1011,9 @@ func (s *TerminalState) send(opt TerminalOpt, data string) {
 	s.hasSelection = false
 	s.mu.Unlock()
 	if opt.OnInput != nil && data != "" {
+		if opt.OnUserInput != nil {
+			opt.OnUserInput()
+		}
 		opt.OnInput([]byte(data))
 	}
 }
@@ -709,11 +1025,14 @@ func (s *TerminalState) handleText(text string, opt TerminalOpt) {
 	s.preedit = ""
 	s.mu.Unlock()
 	printable := strings.Map(func(r rune) rune {
-		if r < 0x20 || r == 0x7f {
+		if r != '\r' && r < 0x20 || r == 0x7f {
 			return -1
 		}
 		return r
-	}, text)
+	}, terminalNewlines.Replace(text))
+	if strings.ContainsRune(text, '\n') || strings.ContainsRune(printable, '\r') && printable != "\r" {
+		printable = s.encodePaste(printable)
+	}
 	s.send(opt, printable)
 }
 
@@ -742,8 +1061,43 @@ func (s *TerminalState) handleKeyDown(ev ui.KeyEvent, opt TerminalOpt) bool {
 		s.send(opt, data)
 		return true
 	}
-	_, typesText := terminalKeyChars[ev.Key]
-	return typesText && ev.Mods&ui.Super == 0
+	return false
+}
+
+var terminalNewlines = strings.NewReplacer("\r\n", "\r", "\n", "\r")
+
+func (s *TerminalState) encodePaste(text string) string {
+	s.mu.Lock()
+	bracketed := s.bracketedPaste
+	s.mu.Unlock()
+	if bracketed {
+		return "\x1b[200~" + strings.ReplaceAll(text, "\x1b[201~", "") + "\x1b[201~"
+	}
+	return text
+}
+
+// SendKey 向已挂载的终端发送辅助条的控制键或光标键。
+func (s *TerminalState) SendKey(key ui.Key) {
+	// 1. 按当前终端模式编码，发送后更新画面。
+	if input := s.input.Load(); input != nil && s.handleKeyDown(ui.KeyEvent{Key: key}, *input) {
+		s.mu.Lock()
+		if s.outputChanged != nil {
+			s.outputChanged()
+		}
+		s.mu.Unlock()
+	}
+}
+
+// Paste 把剪贴板交给已挂载的终端；从界面事件调用。
+func (s *TerminalState) Paste() {
+	if input := s.input.Load(); input != nil {
+		s.handleCommand("paste", *input)
+		s.mu.Lock()
+		if s.outputChanged != nil {
+			s.outputChanged()
+		}
+		s.mu.Unlock()
+	}
 }
 
 // handleCommand 执行复制、粘贴和全选；复制与粘贴同时服务编辑菜单和快捷键。
@@ -761,14 +1115,7 @@ func (s *TerminalState) handleCommand(name string, opt TerminalOpt) bool {
 		if text == "" {
 			return true
 		}
-		text = strings.NewReplacer("\r\n", "\r", "\n", "\r").Replace(text)
-		s.mu.Lock()
-		bracketed := s.bracketedPaste
-		s.mu.Unlock()
-		if bracketed {
-			text = "\x1b[200~" + strings.ReplaceAll(text, "\x1b[201~", "") + "\x1b[201~"
-		}
-		s.send(opt, text)
+		s.send(opt, s.encodePaste(terminalNewlines.Replace(text)))
 	case "selectAll":
 		s.mu.Lock()
 		s.selection = [2]terminalPoint{{0, 0}, {s.historyLines() + s.rows - 1, s.cols - 1}}
@@ -825,7 +1172,8 @@ func (s *TerminalState) selectWord(point terminalPoint) {
 func (s *TerminalState) handlePointer(ev ui.PointerEvent, m terminalMetrics) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.reportPointer(ev, m) {
+	// 手指长按由 MyGo 合成为选词的双击，不是远端鼠标事件。
+	if ev.Pointer != ui.PointerTouch && s.reportPointer(ev, m) {
 		return true
 	}
 	switch ev.Kind {
@@ -861,6 +1209,20 @@ func (s *TerminalState) handlePointer(ev ui.PointerEvent, m terminalMetrics) boo
 		selecting := s.selecting
 		s.selecting = false
 		return selecting
+	}
+}
+
+// reportTap 将已完成的轻触作为落点上的一次鼠标点击交给程序。
+func (s *TerminalState) reportTap(press ui.PointerEvent, m terminalMetrics) {
+	// 1. 按下与松开各自持锁；模拟器输入回调可以在两次上报之间写回终端。
+	s.mu.Lock()
+	reported := s.reportPointer(press, m)
+	s.mu.Unlock()
+	if reported {
+		press.Kind = ui.PointerRelease
+		s.mu.Lock()
+		s.reportPointer(press, m)
+		s.mu.Unlock()
 	}
 }
 
@@ -1126,26 +1488,188 @@ func encodeTerminalKey(goos string, applicationKeys, altScreen bool, mods ui.Mod
 	return "", false
 }
 
-// AccessoryKey 描述软键盘补充操作及其可选锁定状态。
+// AccessoryKey 描述终端软键盘的辅助操作。
 type AccessoryKey struct {
-	Label    string
-	Selected func() bool
-	OnClick  func()
+	Label       string
+	AccessLabel string // 非空时替代默认朗读名称。
+	Icon        *ui.SVG
+	Selected    func() bool
+	OnClick     func()
+	OnSwipe     func(ui.Key) // 非空时显示四向滑动键，不响应普通点击。
 }
 
-// KeyboardAccessoryBar 将控制键等宽排布，按键时保留终端的输入焦点。
-func KeyboardAccessoryBar(keys []AccessoryKey) ui.Element {
+// KeyboardAccessoryBarOpt 描述主行、更多操作行和更多按钮的名称。
+type KeyboardAccessoryBarOpt struct {
+	Keys      []AccessoryKey
+	MoreKeys  []AccessoryKey
+	MoreLabel string
+	CanSwipe  func() bool // 非空时，返回 false 会停止本次滑动连发。
+}
+
+// KeyboardAccessoryBar 显示紧凑的辅助键和可展开的下一行；按键保留输入焦点。
+func KeyboardAccessoryBar(opt KeyboardAccessoryBarOpt) ui.Element {
+	// 1. 主行所有按键等宽，滚动行仍按内容定宽。
 	t := GetTheme()
 	gap := t.Space(1)
-	return ui.Row().Style(mygostyle.Gap(gap), mygostyle.Padding(gap), mygostyle.NoShrink(true), mygostyle.Background(t.Colors.Panel)).Children(func() {
-		for _, key := range keys {
-			button := Button(key.Label).KeepFocus().Style(mygostyle.Grow(1), mygostyle.Width(0), mygostyle.MinWidth(0), mygostyle.Justify(mygostyle.Center), mygostyle.Padding(0, gap))
-			if key.Selected != nil {
-				button.Style(mygostyle.When(key.Selected, mygostyle.Background(t.Colors.Selected)))
+	height := t.IconButtonStyle(iconButtonTerminal).Target
+	moreOpen := ui.NewSignal(false)
+	keyText := t.Typography.terminalKey
+	textStyle := mygostyle.Of(mygostyle.Font(t.Typography.Font), mygostyle.FontSize(keyText.Size), mygostyle.FontWeight(keyText.Weight), mygostyle.FixedLineHeight(keyText.LineHeight))
+	hasMore := len(opt.MoreKeys) > 0
+	row := func(keys []AccessoryKey, scrolls bool) {
+		strip := ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(gap), mygostyle.Padding(0, gap), mygostyle.NoShrink(true), mygostyle.MinWidth(0))
+		if scrolls {
+			strip.Style(mygostyle.Overflow(mygostyle.ScrollX))
+			strip.TouchScrollable(true, false)
+		}
+		mainGap := gap / 4
+		equalWidth := mygostyle.Of(mygostyle.Width(mygostyle.Auto), mygostyle.MinWidth(0), mygostyle.Basis(0), mygostyle.Grow(1), mygostyle.Shrink(1), mygostyle.Padding(0, mainGap))
+		if !scrolls {
+			strip.Style(mygostyle.Gap(mainGap))
+		}
+		strip.Children(func() {
+			for _, key := range keys {
+				var button ui.Element
+				label := cmp.Or(key.AccessLabel, key.Label)
+				if key.OnSwipe != nil {
+					button = terminalDirectionButton(label, key.OnSwipe, opt.CanSwipe)
+				} else if key.Icon != nil {
+					button = IconButtonWith(key.Icon, label, IconButtonOpt{Size: iconButtonTerminal, ActiveFunc: key.Selected}).OnClick(key.OnClick)
+				} else {
+					width := ui.ShapeText(key.Label, textStyle, 0).Width + 2*gap
+					button = buttonWithSelection("", buttonGhost, key.Selected).Label(label).
+						Style(mygostyle.Height(height), mygostyle.Justify(mygostyle.Center), mygostyle.Padding(0, gap)).OnClick(key.OnClick)
+					if scrolls {
+						button.Style(mygostyle.Width(max(t.Space(8), width)), mygostyle.NoShrink(true))
+					}
+					button.Children(func() { ui.Text(key.Label).Style(textStyle, mygostyle.SingleLine(true)) })
+				}
+				if !scrolls {
+					button.Style(equalWidth)
+				}
 			}
-			button.OnClick(key.OnClick)
+			if !scrolls && hasMore {
+				IconButtonWith(IconEllipsis, opt.MoreLabel, IconButtonOpt{Size: iconButtonTerminal, ActiveFunc: moreOpen.Get}).
+					Style(equalWidth).Expanded(moreOpen).OnClick(func() { moreOpen.Set(!moreOpen.Peek()) })
+			}
+		})
+	}
+	// 2. 额外操作在主行下方单独滚动，整条按键条贴着键盘。
+	return ui.Column().KeepFocus().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(gap, 0), mygostyle.Gap(gap), mygostyle.NoShrink(true), mygostyle.Background(t.Colors.Panel)).Children(func() {
+		row(opt.Keys, false)
+		if hasMore {
+			ui.Show(moreOpen.Get, func() { row(opt.MoreKeys, true) })
 		}
 	})
+}
+
+// terminalDirectionIcon 是四向键的图标。
+var terminalDirectionIcon = mustIcon("move")
+
+// terminalDirectionButton 从落点判断方向，并按持续时间加速连发。
+func terminalDirectionButton(label string, sendKey func(ui.Key), canSwipe func() bool) ui.Element {
+	// 1. 按键同一时间只跟踪一根手指和一条定时链。
+	const startDistance, stopDistance = 12, 8
+	const firstDelay = 350 * time.Millisecond
+	c := ui.Current()
+	windowActive, windowHidden := c.WindowActive(), c.WindowHidden()
+	var direction ui.Key
+	var started time.Time
+	var fingerID uint64
+	var dragging bool
+	var cancelRepeat func()
+	stopRepeat := func() {
+		if cancelRepeat != nil {
+			cancelRepeat()
+			cancelRepeat = nil
+		}
+		direction = ui.KeyUnknown
+	}
+	endSwipe := func() {
+		dragging = false
+		stopRepeat()
+	}
+	isAvailable := func() bool {
+		return windowActive.Get() && !windowHidden.Get() && (canSwipe == nil || canSwipe())
+	}
+	ui.Effect(func() {
+		if !isAvailable() {
+			endSwipe()
+		}
+	})
+	// 应用失活由主循环直接处理，不等窗口下一帧，也不等手指取消。
+	offResignActive := mygo.App.OnDidResignActive(endSwipe)
+	ui.OnCleanup(func() {
+		offResignActive()
+		endSwipe()
+	})
+
+	// 2. 每次至多发送一步；以后续实际触发时刻安排下一步。
+	var repeat func()
+	repeat = func() {
+		cancelRepeat = nil
+		if !isAvailable() {
+			endSwipe()
+			return
+		}
+		sendKey(direction)
+		p := min(1, max(0, float64(c.Now().Sub(started)-firstDelay)/float64(650*time.Millisecond)))
+		interval := time.Duration(math.Round(50+110*(1-p)*(1-p))) * time.Millisecond
+		cancelRepeat = c.After(interval, repeat)
+	}
+
+	// 3. 合成指针只显示按压；原始手指移动从本次按下点判断方向。
+	button := IconButtonWith(terminalDirectionIcon, label, IconButtonOpt{Size: iconButtonTerminal})
+	button.OnPointer(func(ui.PointerEvent) {}).OnTouch(func(touch ui.Touch) {
+		switch touch.Phase {
+		case ui.TouchBegan:
+			if !dragging && isAvailable() {
+				fingerID, dragging = touch.ID, true
+			}
+		case ui.TouchEnded, ui.TouchCanceled:
+			if dragging && touch.ID == fingerID {
+				endSwipe()
+			}
+		case ui.TouchMoved:
+			if !dragging || touch.ID != fingerID {
+				return
+			}
+			if !isAvailable() {
+				endSwipe()
+				return
+			}
+			dx, dy := float64(touch.X-touch.StartX), float64(touch.Y-touch.StartY)
+			absX, absY := math.Abs(dx), math.Abs(dy)
+			if max(absX, absY) <= stopDistance {
+				stopRepeat()
+				return
+			}
+			horizontal := absX >= absY
+			if direction == ui.KeyLeft || direction == ui.KeyRight {
+				horizontal = absY < startDistance || absY < 1.5*absX
+			} else if direction == ui.KeyUp || direction == ui.KeyDown {
+				horizontal = absX >= startDistance && absX >= 1.5*absY
+			}
+			distance, next, negative := dy, ui.KeyDown, ui.KeyUp
+			if horizontal {
+				distance, next, negative = dx, ui.KeyRight, ui.KeyLeft
+			}
+			if distance < 0 {
+				next = negative
+			}
+			if next == direction && distance != 0 {
+				return
+			}
+			stopRepeat()
+			if math.Abs(distance) < startDistance {
+				return
+			}
+			direction, started = next, c.Now()
+			sendKey(direction)
+			cancelRepeat = c.After(firstDelay, repeat)
+		}
+	})
+	return button
 }
 
 // KeyboardOnly 终端是否只需软键盘而不使用文档选区手柄？

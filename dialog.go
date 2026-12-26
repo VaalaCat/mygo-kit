@@ -3,6 +3,7 @@ package kit
 import (
 	s "github.com/VaalaCat/mygo/style"
 	"github.com/VaalaCat/mygo/ui"
+	"github.com/VaalaCat/mygo/ui/mobile"
 )
 
 // dialogWidth 是 Dialog 面板的宽度。
@@ -38,7 +39,7 @@ type DialogOpt struct {
 	// FocusInput 由正文显式聚焦主输入，不自动聚焦确认按钮。
 	FocusInput bool
 	Title      string
-	// Description 显示在标题栏下方、滚动正文之前，次要色；为空时不显示。
+	// Description 显示在滚动正文区域的开头，次要色；为空时不显示。
 	Description string
 	// HeaderExtra 放在标题栏下方、滚动正文上方且不随正文滚动，例如弹窗内的分段切换。
 	HeaderExtra func()
@@ -50,6 +51,8 @@ type DialogOpt struct {
 	ConfirmDisabled func() bool
 	// OnConfirm 在点击确认或按 Enter 后调用。
 	OnConfirm func()
+	// KeepOpenOnConfirm 保留弹窗，由异步确认结果决定何时关闭。
+	KeepOpenOnConfirm bool
 }
 
 // DialogWith 创建带固定标题栏、全宽滚动正文和固定页脚的模态对话框。
@@ -70,19 +73,19 @@ func dialogLayout(open *ui.Signal[bool], build func() DialogOpt, body func(func(
 	size := ui.Current().Size()
 	ui.DynamicOn(func() bool { return t.isSheetDialog(size.Get().Width) }, func(narrow bool) {
 		if narrow {
-			measuredSheet(open, "", func(measure func(ui.Element)) { dialogContent(open, ui.Untrack(build), body, confirming, measure) })
+			bottomSheet(open, "", func() { dialogContent(open, ui.Untrack(build), body, confirming, true) })
 			return
 		}
 		ui.DialogBase(open, func(back, panel ui.Element) {
 			opt := ui.Untrack(build)
 			dialogFrame(back, panel, &t, opt.Title)
-			dialogContent(open, opt, body, confirming, nil)
+			dialogContent(open, opt, body, confirming, false)
 		})
 	})
 }
 
 // dialogContent 固定标题与操作，只让正文滚动。
-func dialogContent(open *ui.Signal[bool], opt DialogOpt, body func(func()), confirming bool, measure func(ui.Element)) {
+func dialogContent(open *ui.Signal[bool], opt DialogOpt, body func(func()), confirming, sheet bool) {
 	// 1. 确认按钮和单行输入共用同一确认动作。
 	t := GetTheme()
 	disabled := func() bool { return opt.ConfirmDisabled != nil && opt.ConfirmDisabled() }
@@ -90,7 +93,9 @@ func dialogContent(open *ui.Signal[bool], opt DialogOpt, body func(func()), conf
 		if disabled() {
 			return
 		}
-		open.Set(false)
+		if !opt.KeepOpenOnConfirm {
+			open.Set(false)
+		}
 		if opt.OnConfirm != nil {
 			opt.OnConfirm()
 		}
@@ -101,37 +106,25 @@ func dialogContent(open *ui.Signal[bool], opt DialogOpt, body func(func()), conf
 	// 2. 固定标题栏和附加区，正文独立滚动。
 	hasContent := body != nil || opt.Description != "" || opt.HeaderExtra != nil
 	edge := t.Space(3)
-	if measure != nil {
+	if sheet {
 		edge = t.Metrics.SheetInset + t.Metrics.HighlightInset
 	}
-	header := HeaderWith(opt.Title, HeaderOpt{Inset: edge}, nil)
-	if measure != nil {
+	header := ui.Row().Style(s.MinHeight(t.Metrics.HeaderHeight), s.NoShrink(true), s.Padding(t.Space(2), edge), s.Align(s.Center), s.Background(t.Colors.Panel)).Children(func() {
+		t.TextRole(ui.Text(opt.Title), TextUI).Style(s.Shrink(1), s.MinWidth(0))
+	})
+	if sheet {
 		header.Style(s.Background(t.Colors.Raised))
-		measure(header)
 	}
-	if measure != nil || t.Touch {
+	if sheet || t.Touch {
 		header.TabStop(false).FocusRing(false).AutoFocus(ui.FocusOptions{PreventScroll: true})
 	}
 	if hasContent {
-		divider := Divider(DividerHorizontal)
-		if measure != nil {
-			measure(divider)
-		}
+		Divider(DividerHorizontal)
 	} else {
 		header.Style(s.Background(t.Colors.Raised))
 	}
-	if opt.Description != "" || opt.HeaderExtra != nil {
-		extra := ui.Column().Style(s.NoShrink(true), s.Padding(t.Space(3), edge, 0), s.Gap(t.Space(2))).Children(func() {
-			if opt.Description != "" {
-				t.TextRole(ui.Text(opt.Description), TextUI).Style(s.TextColor(t.Colors.TextSecondary))
-			}
-			if opt.HeaderExtra != nil {
-				opt.HeaderExtra()
-			}
-		})
-		if measure != nil {
-			measure(extra)
-		}
+	if opt.HeaderExtra != nil {
+		ui.Column().Style(s.NoShrink(true), s.Padding(t.Space(3), edge, 0)).Children(opt.HeaderExtra)
 	}
 	if hasContent {
 		ui.ScrollView().Style(s.Shrink(1), s.MinHeight(0)).Children(func() {
@@ -143,10 +136,13 @@ func dialogContent(open *ui.Signal[bool], opt DialogOpt, body func(func()), conf
 				inset, gap = edge-t.RowInset(), 0
 			}
 			inner := ui.Column().Style(s.Padding(t.Space(3), inset, foot), s.Gap(gap), s.NoShrink(true), s.Align(s.Stretch))
-			if measure != nil {
-				measure(inner)
-			}
 			inner.Children(func() {
+				if opt.Description != "" {
+					description := t.TextRole(ui.Text(opt.Description), TextUI).Style(s.TextColor(t.Colors.TextSecondary), s.MinWidth(0), s.NoShrink(true))
+					if opt.Body == DialogBodyList {
+						description.Style(s.Padding(0, edge-inset, t.Space(2)))
+					}
+				}
 				if body != nil {
 					body(submit)
 				}
@@ -157,7 +153,7 @@ func dialogContent(open *ui.Signal[bool], opt DialogOpt, body func(func()), conf
 	if !confirming && opt.FooterStart == nil {
 		return
 	}
-	footer := ui.Row().Style(s.Reverse(true), s.Justify(s.Start), s.Padding(t.Space(1), edge, t.Space(3)), s.Gap(t.Space(2)), s.NoShrink(true)).Children(func() {
+	ui.Row().Style(s.Reverse(true), s.Justify(s.Start), s.Padding(t.Space(1), edge, t.Space(3)), s.Gap(t.Space(2)), s.NoShrink(true)).Children(func() {
 		if confirming {
 			label := opt.ConfirmLabel
 			if label == "" {
@@ -170,7 +166,7 @@ func dialogContent(open *ui.Signal[bool], opt DialogOpt, body func(func()), conf
 				confirm = PrimaryButton(label)
 			}
 			confirm.Disabled(disabled).OnClick(submit)
-			if !opt.FocusInput && measure == nil && !t.Touch {
+			if !opt.FocusInput && !sheet && !t.Touch {
 				confirm.AutoFocus()
 				suppressButtonFocus[confirm] = true
 				confirm.OnFocus(func(in bool) {
@@ -188,9 +184,6 @@ func dialogContent(open *ui.Signal[bool], opt DialogOpt, body func(func()), conf
 			opt.FooterStart()
 		}
 	})
-	if measure != nil {
-		measure(footer)
-	}
 }
 
 // dialogFrame 设置对话框遮罩和面板的统一外观。
@@ -200,4 +193,72 @@ func dialogFrame(back, panel ui.Element, t *Theme, title string) {
 	panel.Style(microTransition(*t, true))
 	panel.Style(s.Width(dialogWidth), s.MaxWidth(s.Percent(90)), s.MaxHeight(s.Percent(85)), s.Radius(t.Metrics.RadiusLarge), s.Overflow(s.Clip), s.Background(t.Colors.Raised), s.BorderWidth(1), s.BorderColor(t.Colors.Border), s.Gap(0)).Label(title)
 	applyPanelShadow(panel, t.Style.DialogShadow)
+}
+
+// SettingLayer 显示带固定页头和独立正文滚动区的设置弹层。有锚点时桌面从锚点展开。
+func SettingLayer(open *ui.Signal[bool], anchor ui.Element, opt SettingPageOpt, compact func() bool, content func()) {
+	t := GetTheme()
+	const settingsLayerHeight, settingsPopoverHeight = 640, 420
+	const settingsSheetFraction, sheetGrabberHeight = .92, 17
+	opt.transparent, opt.titleInset = true, true
+	actions := opt.Actions
+	if !t.Touch {
+		opt.Actions = func() {
+			if actions != nil {
+				actions()
+			}
+			root := func() bool { return opt.BackVisible == nil || !opt.BackVisible() }
+			ui.Show(root, func() { IconButtonTip(IconX, text("close")).OnClick(func() { open.Set(false) }) })
+		}
+	}
+	page := func() { SettingPage(opt, content) }
+	viewport := ui.Current().Size()
+	if t.Touch {
+		sheet := mobile.SheetOptions{Detents: []float32{settingsSheetFraction}, Label: opt.Title, Background: t.settingsPage, FitContent: compact != nil}
+		if compact != nil {
+			base := page
+			safe := ui.Current().SafeArea()
+			page = func() {
+				ui.Column().Style(s.Height(func() s.Length {
+					if compact() {
+						return s.Auto
+					}
+					return s.Offset(max(0, viewport.Get().Height*settingsSheetFraction-safe.Get().Bottom-sheetGrabberHeight))
+				}), s.MinHeight(0), s.Shrink(1)).Children(base)
+			}
+		}
+		mobile.Sheet(open, sheet, page)
+		return
+	}
+	if anchor.Valid() {
+		PopoverWith(anchor, open, ui.Placement{Side: ui.SideTop, Align: s.End}, func(panel ui.Element, _ *ui.Signal[ui.Element]) {
+			room := func() float32 {
+				bounds := anchor.Bounds()
+				return max(0, min(settingsPopoverHeight, max(bounds.Y, viewport.Get().Height-bounds.Y-bounds.H)-t.Space(2)))
+			}
+			panel.Style(s.Padding(0), s.Background(t.settingsPage), s.Width(dialogWidth), s.MaxWidth(s.Percent(90)), s.MaxHeight(room), s.Height(func() s.Length {
+				if compact != nil && compact() {
+					return s.Auto
+				}
+				return s.Offset(room())
+			}), s.Overflow(s.Clip)).Children(page)
+		})
+		return
+	}
+	ui.DialogBase(open, func(back, panel ui.Element) {
+		dialogFrame(back, panel, &t, opt.Title)
+		panel.Style(s.Height(settingsLayerHeight), s.Background(t.settingsPage)).Children(page)
+	})
+}
+
+// SettingLayerAction 使用对应密度设置页的主操作样式。
+func SettingLayerAction(action NavAction) ui.Element {
+	if GetTheme().Touch {
+		return NavTextButton(action, true)
+	}
+	button := PrimaryButton(action.Label).OnClick(action.OnClick)
+	if action.Disabled != nil {
+		button.Disabled(action.Disabled)
+	}
+	return button
 }

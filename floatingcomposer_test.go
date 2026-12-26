@@ -2,6 +2,7 @@ package kit
 
 import (
 	"image"
+	"math"
 	"testing"
 	"time"
 
@@ -177,7 +178,8 @@ func TestFloatingComposer(t *testing.T) {
 			tt.Advance(time.Second)
 			if tc == "confirm" {
 				r, end := chip.Bounds(), surface()
-				if end.Min.X != int(r.X) || end.Min.Y != int(r.Y) || end.Dx() != int(r.W) || end.Dy() != int(r.H) {
+				snap := func(x float32) int { return int(math.Round(float64(x))) }
+				if want := image.Rect(snap(r.X), snap(r.Y), snap(r.X+r.W), snap(r.Y+r.H)); end != want {
 					t.Fatal("落点未显现", r, end)
 				}
 			}

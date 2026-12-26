@@ -42,6 +42,7 @@ type TextStyle struct {
 // Typography 保存主题排版与标题阶梯。
 type Typography struct {
 	TerminalSize         float32
+	terminalKey          TextStyle
 	CountWeight          s.Weight
 	LargeTitle, NavTitle TextStyle
 	Headings             [3]TextStyle
@@ -83,6 +84,9 @@ type IconButtonStyle struct {
 
 // IconButtonStyle 按按钮用途计算尺寸；工具栏与标签栏共享同一档。
 func (t Theme) IconButtonStyle(size IconButtonSize) IconButtonStyle {
+	if size == IconButtonProcessRow {
+		size = IconButtonRow
+	}
 	v := t.iconButtons[size]
 	v.Foreground, v.Hover, v.Active = t.Colors.TextSecondary, t.Colors.Hover, t.Colors.Active
 	return v
@@ -116,7 +120,7 @@ func (t Theme) RowInset() float32 { return t.Space(3) }
 
 // Metrics 保存四像素网格、控件与栏高及圆角尺寸。
 type Metrics struct {
-	CompletionRadius, CodeCopyRadius, GroupHighlightRadius, GroupHighlightOutset                      float32
+	CompletionRadius, CodeCopyRadius                                                                  float32
 	RadiusMin, SheetInset, HighlightInset, RowHighlightInset, ComposerToolbarOutset, CompletionInset  float32
 	ActionGap, NavEndInset, DrawerEndInset, SidebarFooterHeight, SidebarFooterStart                   float32
 	ComposerStroke                                                                                    float32
@@ -124,36 +128,39 @@ type Metrics struct {
 	ComposerToolGap                                                                                   float32 // 输入栏相邻无底色操作的图形间距。
 	ComposerInputHeight, ComposerInputPadding                                                         float32
 	ComposerMinLines, ComposerMaxLines                                                                int
-	MessageMaxWidth, MessageInset, FormControlWidth, ComposerRadius                                   float32
+	MessageMaxWidth, MessageInset, ComposerRadius                                                     float32
 	BubbleMaxWidth, BubbleWidthPercent, BubbleInset                                                   float32
 	ComposerMinHeight, ComposerInset, ComposerTop, ComposerBottom                                     float32
+	skeletonBlockHeight, skeletonLineHeight                                                           float32
 	ThumbnailSize, ThumbnailGridSize                                                                  float32
 	TabCloseSlot, PrimaryRadius                                                                       float32
 	IconNav, IconRow, IconInline, IconSlot, SegmentIcon                                               float32
 	RowHeight, DoubleRowHeight, PopupRowHeight, PopupDoubleHeight, RowIndent                          float32
 	NavInset, RowActionInset, TreeInset, FrameHeaderHeight, JumpInset                                 float32
+	TerminalInsetX, TerminalMinLineHeight, terminalLineTightening                                     float32
 	CodeInset, CodeTopInset                                                                           float32
 
-	FieldGap, RowActionSize                     float32 // 触控字段间距、列表操作图标及底框。
-	PillHeight, PillInset                       float32 // 紧凑胶囊的视觉高度与水平内边距。
-	SolidButtonSize, SolidIconSize              float32 // 实心圆及其图标的视觉尺寸。
-	SectionTop                                  float32 // 触控设置分组上方留白。
-	MinTargetSize                               float32 // 紧凑按钮的最小点击尺寸。
-	Grid                                        float32
-	CompactHeight, ControlHeight, HeaderHeight  float32 // 紧凑控件 20、普通控件和列表行 28 或 32、标题栏 36
-	TabBarHeight, PaneToolbarHeight             float32 // 标签栏和正文工具栏
-	TabActionSize, TabCloseSize, TabActionInset float32 // 栏内图标按钮、关闭按钮及操作区外侧留白
-	StatusHeight                                float32
-	Radius, RadiusLarge                         float32 // 控件 4，浮层和卡片 8
-	PanelListRadius                             float32 // 面板列表 0
+	FieldGap, RowActionSize                                                  float32 // 触控字段间距、列表操作图标及底框。
+	PillHeight, PillInset                                                    float32 // 紧凑胶囊的视觉高度与水平内边距。
+	SolidButtonSize, SolidIconSize                                           float32 // 实心圆及其图标的视觉尺寸。
+	settingsPageWidth, settingsRowInset, settingsRowHeight, cardControlInset float32
+	settingsDoubleHeight, settingsInsetHeight                                float32
+	MinTargetSize                                                            float32 // 紧凑按钮的最小点击尺寸。
+	Grid                                                                     float32
+	CompactHeight, ControlHeight, HeaderHeight                               float32 // 紧凑控件 20、普通控件和列表行 28 或 32、标题栏 36
+	TabBarHeight, PaneToolbarHeight                                          float32 // 标签栏和正文工具栏
+	TabActionSize, TabCloseSize, TabActionInset                              float32 // 栏内图标按钮、关闭按钮及操作区外侧留白
+	StatusHeight                                                             float32
+	Radius, RadiusLarge                                                      float32 // 控件 4，浮层和卡片 8
+	PanelListRadius                                                          float32 // 面板列表 0
 }
 
-// 图标尺寸三档，照 Zed agent_ui：14 是行首图标、标签和文字工具按钮的默认值；
-// 12 用于 20 高紧凑控件和行尾指示（下拉箭头）；16 用于纯图标按钮与状态位。
+// 图标尺寸按用途选取，和设备密度、底框、点击区无关。
 const (
-	IconSizeSmall   float32 = 12
-	IconSizeDefault float32 = 14
-	IconSizeLarge   float32 = 16
+	IconSizeSmall   float32 = 12 // 辅助标记。
+	IconSizeDefault float32 = 14 // 次要操作和小型指示。
+	IconSizeLarge   float32 = 16 // 标准列表、菜单、消息和工具图标。
+	IconSizePrimary float32 = 20 // 一级导航和主要操作。
 )
 
 // RadiusFull 是圆形控件的圆角，大于任何控件边长的一半，实际绘制时贴合成圆。
@@ -165,6 +172,7 @@ type Motion struct {
 	Follow                                              *ui.Animation
 	Fade, DisclosureOpen, DisclosureClose, TooltipDelay time.Duration
 	Panel, Scroll                                       *ui.Animation // 共享预设，保持 Theme 可作为信号值比较。
+	spinnerPeriod, skeletonPeriod                       time.Duration
 	Reduced                                             bool
 }
 
@@ -256,9 +264,11 @@ type Theme struct {
 	disabledPrimaryBG, disabledPrimaryFG s.Color
 	disabledPrimaryOpacity               float32
 	countFrame                           *ui.SVG
+	processRowHeight                     float32 // 思考和工具标题共享的行高。
+	processTitleMarkerOffset             float32 // 工具标题的状态标记与文字墨迹对齐的偏移。
 
-	iconButtons          [iconButtonTabClose + 1]IconButtonStyle
-	formInput, formValue bool
+	settingsPage, settingsCard, settingsLine s.Color
+	iconButtons                              [iconButtonTabClose + 1]IconButtonStyle
 
 	Dark       bool
 	Touch      bool // 使用触控热区与窄屏抽屉布局。
@@ -298,11 +308,14 @@ func OneDark() Theme {
 func compactTheme(dark bool) Theme {
 	// 1. 设置共用的排版与紧凑控件。
 	return Theme{
-		Dark:       dark,
-		Typography: Typography{Font: "system-ui", MonoFont: FontMono, BodySize: 14, CaptionSize: 12, HeadingSize: 16, CodeSize: 12},
+		processRowHeight: 32,
+		Dark:             dark,
+		Typography:       Typography{Font: "system-ui", MonoFont: FontMono, BodySize: 14, CaptionSize: 12, HeadingSize: 16, CodeSize: 12},
 		Metrics: Metrics{Grid: 4, CompactHeight: 20, ControlHeight: 28, HeaderHeight: workspaceTitleBarHeight, TabBarHeight: 32, PaneToolbarHeight: 36,
-			TabActionSize: 22, TabCloseSize: 18, TabActionInset: 6, StatusHeight: 28, Radius: 4, RadiusLarge: 8, PanelListRadius: 0},
-		Motion: Motion{Reveal: markdown.Reveal{Unit: markdown.ByWord, CatchUp: 200 * time.Millisecond, Fade: 200 * time.Millisecond}, Follow: &messageFollow, TooltipDelay: 600 * time.Millisecond, Panel: &ui.Snappy, Scroll: &ui.Smooth, Fade: 120 * time.Millisecond, DisclosureOpen: 200 * time.Millisecond, DisclosureClose: 150 * time.Millisecond},
+			TabActionSize: 22, TabCloseSize: 18, TabActionInset: 6, StatusHeight: 28, Radius: 4, RadiusLarge: 8, PanelListRadius: 0,
+			skeletonBlockHeight: 112, skeletonLineHeight: 48},
+		Motion: Motion{Reveal: markdown.Reveal{Unit: markdown.ByWord, CatchUp: 200 * time.Millisecond, Fade: 200 * time.Millisecond}, Follow: &messageFollow, TooltipDelay: 600 * time.Millisecond, Panel: &ui.Snappy, Scroll: &ui.Smooth, Fade: 120 * time.Millisecond, DisclosureOpen: 200 * time.Millisecond, DisclosureClose: 150 * time.Millisecond,
+			spinnerPeriod: 900 * time.Millisecond, skeletonPeriod: 1500 * time.Millisecond},
 		Style: Style{
 			WorkspaceStyle: WorkspaceStyleFlush, ChromeStyle: ChromeStyleWorkbench,
 			ComposerStyle: ComposerStyleDocked, MessageStyle: MessageStyleCard,
@@ -398,7 +411,10 @@ func (t Theme) TextRole(e ui.Element, role TextRole) ui.Element {
 // scrollbarAlpha 是滚动条滑块在次要色上的不透明度。
 const scrollbarAlpha = 0.5
 
-// ApplyTheme 在窗口根节点保存主题并应用 MyGo 的文字、焦点和滚动条颜色。
+// tooltipMaxWidth 是宽窗口中提示浮层的宽度上限。
+const tooltipMaxWidth = 360
+
+// ApplyTheme 在窗口根节点保存主题并应用 MyGo 的文字、焦点、滚动条和提示样式。
 func ApplyTheme(t Theme) {
 	// 1. 保存单份主题值，并生成框架所需的基础样式。
 	c := ui.Current()
@@ -445,7 +461,25 @@ func ApplyTheme(t Theme) {
 	n.ScrollbarWidth = t.Space(1)
 	n.Font = t.Typography.Font
 	n.FontSize = t.Typography.BodySize
+	// 3. 提示采用主题的浮层颜色、说明字号与独立悬停延迟。
+	n.TooltipDelay = t.Motion.TooltipDelay
+	n.TooltipWarm = -1
 	c.SetTheme(n)
+	c.SetTooltipStyle(tooltipStyle(t))
+}
+
+// tooltipStyle 设置提示的主题色、排版和微过渡。
+func tooltipStyle(t Theme) s.Attr {
+	// 1. 按面板尺寸裁剪提示文字。
+	captionLineHeight := t.Typography.CaptionLineHeight
+	if captionLineHeight == 0 {
+		captionLineHeight = t.Space(4)
+	}
+	return s.Of(
+		s.MaxWidth(tooltipMaxWidth), s.Overflow(s.Clip), s.Padding(t.Space(1), t.Space(2)), s.Radius(t.Metrics.RadiusLarge),
+		s.Background(t.Colors.Raised), s.TextColor(t.Colors.Text), s.BorderWidth(1), s.BorderColor(t.Colors.Border),
+		s.FontSize(t.Typography.CaptionSize), s.FixedLineHeight(captionLineHeight), s.Shadow(s.BoxShadow{}), microTransition(t, false),
+	)
 }
 
 // GetTheme 返回本窗口的主题值；未设置时采用 One Light。

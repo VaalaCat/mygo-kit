@@ -86,9 +86,9 @@ func designPreview(t kit.Theme) {
 				kit.PrimaryButton("应用")
 				kit.PrimaryButton("提交").Disabled(true)
 			})
-			kit.SettingSection("连接设置", func() {
-				kit.FormRow(kit.FormRowOpt{Title: "服务地址", Kind: kit.FormKindText, Control: func() { kit.TextInput(ui.NewSignal("https://api.example.com/v1")).Label("Endpoint") }})
-				kit.FormRow(kit.FormRowOpt{Title: "显示方式", Kind: kit.FormKindValue, Control: func() {
+			kit.SettingSection(kit.SettingSectionOpt{Title: "连接设置"}, func() {
+				kit.FormRow(kit.FormRowOpt{Title: "服务地址", Body: func() { kit.TextInput(ui.NewSignal("https://api.example.com/v1")).Label("Endpoint") }})
+				kit.FormRow(kit.FormRowOpt{Title: "显示方式", Body: func() {
 					kit.Select(ui.NewSignal("native"), kit.SelectOpt{Label: "界面模式", Options: []kit.SelectOption{{Value: "native", Label: "原生"}, {Value: "web", Label: "浏览器"}, {Value: "auto", Label: "跟随系统"}}})
 				}})
 			})

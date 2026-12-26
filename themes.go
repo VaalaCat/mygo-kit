@@ -2,6 +2,7 @@ package kit
 
 import (
 	"math"
+	"runtime"
 	"time"
 
 	"github.com/VaalaCat/mygo/style"
@@ -41,7 +42,7 @@ type ThemeOptions struct {
 	RowDensity  int     // 列表行密度：-1 紧凑，0 主题默认，1 宽松。
 	// 字号为零时保留对应密度的默认值，三个字号独立调节。
 	BodySize, CodeSize, TerminalSize float32
-	// Touch 为触摸操作设置独立的图标、点击区和正文排版。
+	// Touch 为触摸操作设置独立的点击区和正文排版。
 	Touch bool
 }
 
@@ -134,21 +135,25 @@ func BuildTheme(styleID, paletteID string, dark bool, options ...ThemeOptions) (
 	theme.Colors.Conversation = theme.Colors.Panel
 	theme.Colors.Grouped, theme.Colors.Scrim = theme.Colors.Canvas, style.RGBA(0, 0, 0, .4)
 	m.TabCloseSlot, m.PrimaryRadius = 14, m.Radius
-	m.IconNav, m.IconRow, m.IconInline, m.IconSlot, m.SegmentIcon = 16, 14, 12, 16, 12
+	m.IconNav, m.IconRow, m.IconInline, m.IconSlot, m.SegmentIcon = IconSizePrimary, IconSizeLarge, IconSizeDefault, IconSizeLarge, IconSizeDefault
 	m.RowHeight, m.DoubleRowHeight, m.PopupRowHeight, m.PopupDoubleHeight, m.RowIndent = m.ControlHeight, 44, 24, 40, 16
 	m.MinTargetSize, m.RowActionSize, m.PillHeight, m.PillInset = m.CompactHeight, m.CompactHeight, m.ControlHeight, 8
-	m.SolidButtonSize, m.SolidIconSize, m.SectionTop, m.FieldGap = m.ControlHeight, m.IconNav, 16, 8
+	m.SolidButtonSize, m.SolidIconSize, m.FieldGap = m.ControlHeight, m.IconNav, 8
+	m.settingsPageWidth, m.settingsRowInset, m.settingsRowHeight = 720, 12, 40
+	m.settingsDoubleHeight, m.settingsInsetHeight = 60, 32
 	m.NavInset, m.RowActionInset, m.TreeInset, m.FrameHeaderHeight, m.JumpInset = 12, 8, 6, m.HeaderHeight, 12
 	if theme.Style.WorkspaceStyle == WorkspaceStyleIsland {
 		m.TreeInset = 8
 	}
 	m.CodeInset, m.CodeTopInset = 8, 8
-	m.ComposerGap, m.ComposerContentWidth, m.ComposerInputHeight, m.ComposerInputPadding = 4, 808, textAreaMinHeight, 4
+	m.TerminalInsetX, m.TerminalMinLineHeight = theme.Space(3), theme.Space(4)
+	const desktopComposerInputHeight = 56
+	m.ComposerGap, m.ComposerContentWidth, m.ComposerInputHeight, m.ComposerInputPadding = 4, 808, desktopComposerInputHeight, 4
 	m.ComposerMinLines, m.ComposerMaxLines = 2, 8
 	m.SheetInset, m.HighlightInset, m.RowHighlightInset = theme.Space(4), theme.Space(2), theme.Space(1)
-	m.MessageMaxWidth, m.MessageInset, m.FormControlWidth, m.ComposerRadius = 800, MessageColumnInset, 200, m.RadiusLarge
+	m.MessageMaxWidth, m.MessageInset, m.ComposerRadius = 800, MessageColumnInset, m.RadiusLarge
 	m.BubbleMaxWidth, m.BubbleWidthPercent, m.BubbleInset = 620, 78, 8
-	m.ComposerMinHeight, m.ComposerInset, m.ComposerTop, m.ComposerBottom = textAreaMinHeight+m.ControlHeight+theme.Space(5), 12, 8, 8
+	m.ComposerMinHeight, m.ComposerInset, m.ComposerTop, m.ComposerBottom = m.ComposerInputHeight+m.ControlHeight+theme.Space(5), 12, 8, 8
 	if theme.Style.ComposerStyle == ComposerStyleFloating {
 		theme.Colors.Composer = theme.Colors.Inset
 		if dark {
@@ -162,13 +167,19 @@ func BuildTheme(styleID, paletteID string, dark bool, options ...ThemeOptions) (
 	ty.ProseLineHeight, ty.UILineHeight, ty.CaptionLineHeight, ty.TokenLineHeight, ty.CodeLineHeight, ty.CodeLabelLineHeight, ty.TitleLineHeight = 24, 20, 16, 20, 20, 16, 24
 	ty.LargeTitle, ty.NavTitle = TextStyle{24, 32, 600}, TextStyle{14, 20, 600}
 	ty.Headings = [3]TextStyle{{20, 28, 600}, {16, 24, 600}, {14, 22, 600}}
-	ty.CountSize, ty.CountWeight = m.IconNav*10/24, style.Medium
+	ty.CountSize, ty.CountWeight = 20.0/3, style.Medium
 	// 4. 触控模式给按钮和列表留出独立的间距，不显示桌面状态栏。
 	if len(options) > 0 && options[0].Touch {
 		theme.Touch = true
+		theme.processRowHeight = 36
+		if runtime.GOOS == "linux" {
+			theme.processTitleMarkerOffset = 1
+		}
 		theme.Style.TopBarEdge = TopBarEdgeFade
 		theme.Style.ComposerStyle = ComposerStyleFloating
-		m.MessageMaxWidth, m.FormControlWidth = 680, 0
+		m.MessageMaxWidth = 680
+		m.settingsPageWidth, m.settingsRowInset, m.settingsRowHeight = 640, 16, 56
+		m.settingsDoubleHeight, m.settingsInsetHeight = 72, 36
 		m.ComposerGap, m.ComposerContentWidth, m.ComposerInputHeight, m.ComposerInputPadding = 8, 648, 24, 0
 		m.ComposerEdge, m.ComposerFoot, m.ComposerWideEdge, m.ComposerWideFoot = 16, 10, 24, 16
 		m.ComposerMinLines, m.ComposerMaxLines = 1, 5
@@ -181,12 +192,11 @@ func BuildTheme(styleID, paletteID string, dark bool, options ...ThemeOptions) (
 		ty.LargeTitle, ty.NavTitle = TextStyle{28, 34, 600}, TextStyle{17, 22, 600}
 		ty.Headings = [3]TextStyle{{22, 30, 600}, {18, 26, 600}, {16, 24, 600}}
 		theme.Style.DrawerShadow = Shadow{X: 4, Blur: 16, Color: style.RGBA(0, 0, 0, .08)}
-		m.IconNav, m.IconRow, m.IconInline, m.IconSlot, m.SegmentIcon = 20, 20, 14, 18, 14
-		m.SectionTop = 18
 		m.TabCloseSlot, m.PrimaryRadius = 44, RadiusFull
 		m.NavInset, m.RowActionInset, m.TreeInset, m.FrameHeaderHeight, m.JumpInset = 16, 12, 12, 44, 12
 		m.RowHeight, m.DoubleRowHeight, m.PopupRowHeight, m.PopupDoubleHeight, m.RowIndent = 44, 56, 44, 56, m.IconSlot+theme.Space(2)
 		m.CodeInset, m.CodeTopInset = 12, 4
+		m.TerminalInsetX, m.TerminalMinLineHeight, m.terminalLineTightening = theme.Space(1), theme.Space(1), 1
 		m.BubbleWidthPercent, m.BubbleInset = 80, 12
 		m.ComposerMinHeight, m.ComposerInset = 96, 16
 		m.ThumbnailSize, m.ThumbnailGridSize = 56, 56
@@ -194,7 +204,7 @@ func BuildTheme(styleID, paletteID string, dark bool, options ...ThemeOptions) (
 		m.ControlHeight, m.HeaderHeight = 36, 56
 		m.MinTargetSize, m.TabActionSize, m.TabCloseSize = 44, 44, 44
 		m.PillHeight, m.PillInset = 36, 10
-		m.SolidButtonSize, m.SolidIconSize = m.PillHeight, 20
+		m.SolidButtonSize, m.SolidIconSize = m.PillHeight, m.IconNav
 		m.ComposerToolGap = 18
 
 		m.TabBarHeight, m.PaneToolbarHeight = 48, 48
@@ -237,21 +247,34 @@ func BuildTheme(styleID, paletteID string, dark bool, options ...ThemeOptions) (
 	if dark && (theme.isOne || touch) {
 		c.ComposerControl, c.ComposerControlHover, c.ComposerControlActive = c.Hover, c.Active, style.Hex("#424242")
 	}
+	// 设置卡片抬高一层；输入与未选标签沿用设置页底色。
+	theme.settingsCard = c.Canvas
+	theme.settingsPage = c.Canvas.Mix(c.Text, .06)
+	theme.settingsLine = c.Canvas.Mix(c.Text, .135)
+	if dark {
+		theme.settingsPage = c.Canvas
+		raise := float32(.135)
+		if touch {
+			raise = .195
+		}
+		theme.settingsCard = theme.settingsPage.Mix(c.Text, raise)
+		theme.settingsLine = theme.settingsCard.Mix(c.Text, .135)
+	}
+	m.cardControlInset = theme.MenuPadding()
+	if m.RadiusLarge > 0 {
+		m.cardControlInset = m.RadiusLarge - m.Radius
+	}
 	m.CompletionRadius = theme.NestedRadius(m.RadiusLarge, 1+theme.Space(1))
 	m.CodeCopyRadius = m.CompletionRadius
-	m.GroupHighlightRadius = m.PanelListRadius
-	m.GroupHighlightOutset = theme.Space(2)
 	m.ActionGap, m.DrawerEndInset, m.SidebarFooterHeight, m.SidebarFooterStart = theme.Space(1), theme.Space(1), m.HeaderHeight, theme.Space(2)
 	theme.disabledPrimaryBG, theme.disabledPrimaryFG, theme.disabledPrimaryOpacity = theme.Colors.Accent, theme.Colors.AccentText, .5
 	theme.countFrame = countIconFrame
 	if theme.Touch {
 		theme.disabledPrimaryBG, theme.disabledPrimaryFG, theme.disabledPrimaryOpacity = theme.Colors.Inset, theme.Colors.TextTertiary, 1
 		m.ActionGap, m.NavEndInset, m.DrawerEndInset, m.SidebarFooterHeight, m.SidebarFooterStart = 0, m.RowActionInset, m.RowActionInset, m.RowHeight, m.NavInset
-		m.GroupHighlightRadius = 0
-		m.GroupHighlightOutset = theme.Space(4)
 		theme.countFrame = touchCountIconFrame
 	}
-	// 5. 按钮使用四个公开档位，标签关闭只在标签组件内部使用。
+	// 5. 设置图标按钮的公开档位及组件专用档位。
 	set := func(size IconButtonSize, glyph, surface, target float32) {
 		radius := m.Radius
 		if theme.Touch {
@@ -260,17 +283,24 @@ func BuildTheme(styleID, paletteID string, dark bool, options ...ThemeOptions) (
 		theme.iconButtons[size] = IconButtonStyle{Glyph: glyph, Surface: surface, Target: target, Radius: radius}
 	}
 	set(IconButtonNav, m.IconNav, m.ControlHeight, max(m.ControlHeight, m.MinTargetSize))
+	set(iconButtonRegular, m.IconRow, m.ControlHeight, max(m.ControlHeight, m.MinTargetSize))
 	set(IconButtonRow, m.IconRow, m.RowActionSize, m.MinTargetSize)
+	terminalGlyph := IconSizeSmall
 	if theme.Touch {
-		theme.iconButtons[IconButtonToolbar] = theme.iconButtons[IconButtonNav]
+		terminalGlyph = IconSizeDefault
+	}
+	set(iconButtonTerminal, terminalGlyph, theme.Space(6), theme.Space(6)+theme.Space(1))
+	if theme.Touch {
+		theme.iconButtons[IconButtonToolbar] = theme.iconButtons[iconButtonRegular]
 		set(IconButtonInline, m.IconInline, 30, m.MinTargetSize)
 		theme.iconButtons[iconButtonTabClose] = theme.iconButtons[IconButtonInline]
 	} else {
 		set(IconButtonToolbar, m.IconRow, m.TabActionSize, m.TabActionSize)
-		set(IconButtonInline, m.IconRow, 18, 18)
-		set(iconButtonTabClose, m.IconRow, m.TabCloseSize, m.TabCloseSize)
+		set(IconButtonInline, m.IconInline, 18, 18)
+		set(iconButtonTabClose, m.IconInline, m.TabCloseSize, m.TabCloseSize)
 	}
 	ty.TerminalSize = ty.CodeSize
+	ty.terminalKey = TextStyle{ty.CaptionSize, ty.CaptionLineHeight, 400}
 	if len(options) > 0 {
 		opt := options[0]
 		ty.applySizes(opt)
@@ -281,10 +311,13 @@ func BuildTheme(styleID, paletteID string, dark bool, options ...ThemeOptions) (
 		}
 		if opt.RowDensity != 0 {
 			density := float32(min(1, max(-1, opt.RowDensity)))
-			height := 28 + 4*density
+			baseHeight, densityStep := float32(28), float32(4)
 			if theme.Touch {
-				height = 44 + 6*density
+				baseHeight, densityStep = 44, 6
 			}
+			delta := densityStep * density
+			height := baseHeight + delta
+			theme.processRowHeight += delta
 			m.DoubleRowHeight += height - m.RowHeight
 			m.PopupDoubleHeight += height - m.PopupRowHeight
 			m.RowHeight, m.PopupRowHeight = height, height
@@ -470,6 +503,12 @@ var palettePresets = [...]struct {
 	},
 }
 
+// 终端字号的可选范围。
+const (
+	TerminalFontSizeMin = 4
+	TerminalFontSizeMax = 24
+)
+
 // applySizes 按当前密度的排版比例缩放界面与代码行距。
 func (ty *Typography) applySizes(opt ThemeOptions) {
 	clamp := func(v float32) float32 { return min(24, max(10, v)) }
@@ -491,6 +530,14 @@ func (ty *Typography) applySizes(opt ThemeOptions) {
 		ty.CodeSize = size
 	}
 	if opt.TerminalSize != 0 {
-		ty.TerminalSize = clamp(opt.TerminalSize)
+		ty.TerminalSize = min(TerminalFontSizeMax, max(TerminalFontSizeMin, opt.TerminalSize))
 	}
+}
+
+// inputHeight 返回当前设备密度下有边界的单行输入高度。
+func (t Theme) inputHeight() float32 {
+	if t.Touch {
+		return t.Metrics.MinTargetSize
+	}
+	return t.Metrics.ControlHeight
 }

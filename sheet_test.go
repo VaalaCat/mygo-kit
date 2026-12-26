@@ -2,6 +2,7 @@ package kit
 
 import (
 	"fmt"
+	"math"
 	"testing"
 	"time"
 
@@ -371,8 +372,8 @@ func TestSheetControls(t *testing.T) {
 			t.Error("missing check")
 		}
 		tt.Click("Search")
-		if !tt.Focused("Search") || pixelNear(tt, r.Center().X, r.Y, theme.Colors.BorderFocused, 1) {
-			t.Error("unexpected focus border")
+		if !tt.Focused("Search") || !pixelNear(tt, r.Center().X, r.Y, theme.Colors.BorderFocused, 1) {
+			t.Error("missing focus border")
 		}
 		tt.Close()
 	}
@@ -416,7 +417,7 @@ func TestSheetSectionAlignment(t *testing.T) {
 		want := 28
 		if icons {
 			start = 50
-			want = 54
+			want = 52
 		}
 		a, b := ink(int(first.Center().Y), start), ink(int(second.Center().Y), start)
 		if heading != 28 || a != want || b != a || first.W != 358 {
@@ -553,7 +554,7 @@ func TestSheetSearch(t *testing.T) {
 			BottomSheet(open, "Models", func() {
 				SheetSearch(query, SearchFieldOpt{Placeholder: "Filter"})
 				section = SheetSection("█Models")
-				FormRow(FormRowOpt{Title: "Level", Kind: FormKindSegmented, Value: ui.NewSignal("a"), Select: SelectOpt{Options: []SelectOption{{Value: "a", Label: "Low"}, {Value: "b", Label: "High"}}}})
+				SegmentedWith(ui.NewSignal(0), []SegmentedItem{{Label: "Low"}, {Label: "High"}}, SegmentedOpt{FullWidth: true})
 				SheetItem(ListRowOpt{Title: "Chosen", Selected: true})
 			})
 		}, 390, 844)
@@ -635,7 +636,7 @@ func TestSheetSearchSpacing(t *testing.T) {
 	}
 }
 
-// TestBottomSheetRemoveRow 逐帧检查删行后留在原位的操作和补位的列表行。
+// TestBottomSheetRemoveRow 检查删行期间的收拢、淡出和面板高度。
 func TestBottomSheetRemoveRow(t *testing.T) {
 	ui.TakeTurn(t)
 	for _, tc := range []struct {
@@ -645,17 +646,34 @@ func TestBottomSheetRemoveRow(t *testing.T) {
 		{"first", 3, 0}, {"middle", 3, 1}, {"last", 3, 2}, {"scrolling", 18, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			// 1. 短列表跟踪末尾操作，长列表从首行滚动再回到顶部。
 			theme, _ := BuildTheme("workbench", "one", false, ThemeOptions{Touch: true})
-			removed := ui.NewSignal(-1)
+			rows := make([]int, tc.count)
+			for i := range rows {
+				rows[i] = i
+			}
+			items := ui.NewSignalFunc(rows, nil)
+			const title = "Tabs"
+			removedName := fmt.Sprintf("Tab %d", tc.remove)
+			clicks := 0
+			ink := s.RGB(180, 30, 50)
+			var removeRow ui.Element
 			tt := ui.NewTester(func() {
 				ApplyTheme(theme)
-				BottomSheet(ui.NewSignal(true), "Tabs", func() {
-					ui.Dynamic(func() {
-						for i := range tc.count {
-							if i != removed.Get() {
-								SheetItem(ListRowOpt{Title: fmt.Sprintf("Tab %d", i)})
+				BottomSheet(ui.NewSignal(true), title, func() {
+					ui.For(items, func(i int) int { return i }, func(i int) {
+						opt := ListRowOpt{Title: fmt.Sprintf("Tab %d", i)}
+						if i == tc.remove {
+							opt.Buttons = []IconAction{{Icon: IconX, Label: "Close tab", OnClick: func() {
+								items.Set(append(append([]int{}, rows[:tc.remove]...), rows[tc.remove+1:]...))
+							}}}
+						}
+						row := SheetItem(opt).OnClick(func() {
+							if i == tc.remove {
+								clicks++
 							}
+						}).Style(SheetRowTransition())
+						if i == tc.remove {
+							removeRow = row.Style(s.Background(ink))
 						}
 					})
 					SheetItem(ListRowOpt{Title: "Add"})
@@ -664,29 +682,77 @@ func TestBottomSheetRemoveRow(t *testing.T) {
 			defer tt.Close()
 			tt.SetInsets(40, 0, 34, 0)
 			tt.Advance(time.Second)
-			watch := "Add"
-			want, _ := tt.Find(watch)
-			if tc.count == 18 {
-				watch = "Tab 1"
-				want, _ = tt.Find("Tab 0")
-				panel, _ := tt.Find("Tabs")
-				if panel.H != 844*.75 || want.Y < panel.Y || want.Y+want.H > 844 {
-					t.Fatalf("panel=%v first=%v", panel, want)
-				}
-				tt.Scroll(want.Center(), 0, 150)
-				if first, _ := tt.Find("Tab 0"); first.Y >= want.Y {
-					t.Fatal("列表没有滚动", first)
-				}
-				tt.Scroll(want.Center(), 0, -150)
-				tt.Advance(time.Second)
+			initial, _ := tt.Find(title)
+			oldRow := removeRow.Bounds()
+			if oldRow.Empty() || !pixelNear(tt, oldRow.X+oldRow.W-16, oldRow.Center().Y, ink, 1) {
+				t.Fatal(oldRow)
 			}
-			// 2. 删除当帧起，短列表的末尾操作与长列表补位后的首行都不再移动。
-			removed.Set(tc.remove)
-			for frame := range 4 {
-				tt.Frame()
-				got, ok := tt.Find(watch)
-				if !ok || got.Y < want.Y-1 || got.Y > want.Y+1 || tt.HasExactText(fmt.Sprintf("Tab %d", tc.remove)) {
-					t.Fatalf("frame=%d %s=%v want Y=%g", frame, watch, got, want.Y)
+			footer, _ := tt.Find("Add")
+			first := fmt.Sprintf("Tab %d", 0)
+			if tc.remove == 0 {
+				first = "Tab 1"
+			}
+			beforeFirst, _ := tt.Find(first)
+
+			// 2. 删除后不再响应输入，尚在离场的行同时收拢和淡出。
+			closeButton, ok := tt.Find("Close tab")
+			if !ok {
+				t.Fatal("close button missing")
+			}
+			tt.FingerDown(closeButton.Center())
+			tt.FingerUp(closeButton.Center())
+			midway, fading := false, false
+			prevHeight := initial.H
+			for frame := range 9 {
+				if frame > 0 {
+					tt.Frame()
+				}
+				if tc.count == 3 {
+					add, ok := tt.Find("Add")
+					if !ok || math.Abs(float64(add.Y-footer.Y)) > 1 {
+						t.Fatalf("frame %d: add button Y=%g, before deletion %g", frame, add.Y, footer.Y)
+					}
+				}
+				panel, _ := tt.Find(title)
+				row := removeRow.Bounds()
+				if tt.HasExactText(removedName) || panel.H > prevHeight+.1 || math.Abs(float64(panel.Y+panel.H-initial.Y-initial.H)) > 1 {
+					t.Fatalf("frame %d: panel %v, exiting row %v", frame, panel, row)
+				}
+				image := tt.Image()
+				coloredRows := 0
+				for y := 0; y < image.Bounds().Dy(); y++ {
+					pixel := image.RGBAAt(int(oldRow.X+oldRow.W-16), y)
+					if int(pixel.R)-int(pixel.G) > 12 {
+						coloredRows++
+						fading = fading || pixel.G > ink.G
+					}
+				}
+				midway = midway || coloredRows > 0 && float32(coloredRows) < oldRow.H-1
+				if !row.Empty() && math.Abs(float64(row.Y-panel.Y-(oldRow.Y-initial.Y))) > 1 {
+					t.Fatalf("frame %d: empty space appeared above the rows: panel=%v row=%v", frame, panel, row)
+				}
+				if tc.count > 3 && math.Abs(float64(panel.H-initial.H)) > .1 {
+					t.Fatalf("capped panel changed height %v -> %v", initial, panel)
+				}
+				if frame == 0 {
+					tt.ClickAt(oldRow.Center())
+				}
+				prevHeight = panel.H
+			}
+			tt.Advance(time.Second)
+			panel, _ := tt.Find(title)
+			if !midway || !fading || clicks > 0 || removeRow.Valid() {
+				t.Fatalf("row collapse=%v fade=%v clicks=%d row still mounted=%v", midway, fading, clicks, removeRow.Valid())
+			}
+			if tc.count == 3 {
+				last, _ := tt.Find("Add")
+				afterFirst, _ := tt.Find(first)
+				gap := beforeFirst.Y - initial.Y
+				if tc.remove == 0 {
+					gap -= oldRow.H
+				}
+				if math.Abs(float64(initial.H-panel.H-oldRow.H)) > 1 || math.Abs(float64(last.Y-footer.Y)) > 1 || math.Abs(float64(afterFirst.Y-panel.Y-gap)) > 1 {
+					t.Fatalf("panel %v -> %v, footer %v -> %v, first gap %g -> %g", initial, panel, footer, last, gap, afterFirst.Y-panel.Y)
 				}
 			}
 		})
@@ -807,7 +873,7 @@ func TestBottomSheetModelEntrance(t *testing.T) {
 	}
 }
 
-// TestBottomSheetShrink 检查滑入途中和停稳后缩短正文时，面板都从实际高度平滑收缩。
+// TestBottomSheetShrink 验证批量筛选直接调整面板高度，不再追踪弹簧。
 func TestBottomSheetShrink(t *testing.T) {
 	ui.TakeTurn(t)
 	for _, count := range []int{6, 18, 500} {
@@ -830,16 +896,16 @@ func TestBottomSheetShrink(t *testing.T) {
 			if count > 6 {
 				tt.Advance(time.Second)
 			}
-			// 2. 无论原始内容多高，减至一行后都不能先向上冲或直接跳到终点。
+			// 2. 批量换行后立即使用新的自然高度。
 			initial, _ := tt.Find("Models")
 			rows.Set(1)
-			for range 5 {
+			for range 3 {
 				tt.Frame()
 			}
 			partway, _ := tt.Find("Models")
 			tt.Advance(time.Second)
 			final, _ := tt.Find("Models")
-			if !(initial.H > partway.H && partway.H > final.H && final.H > 0) {
+			if initial.H <= partway.H || math.Abs(float64(partway.H-final.H)) > 1 || final.H <= 0 {
 				t.Fatalf("height: %v -> %v -> %v", initial.H, partway.H, final.H)
 			}
 		})

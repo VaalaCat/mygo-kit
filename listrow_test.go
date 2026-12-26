@@ -300,7 +300,7 @@ func TestProjectTreeColumns(t *testing.T) {
 	for _, tc := range []struct {
 		style                string
 		inset, indent, start float32
-	}{{"workbench", 6, 20, 28}, {"floating", 12, 16, 32}} {
+	}{{"workbench", 6, 20, 30}, {"floating", 12, 16, 36}} {
 		t.Run(tc.style, func(t *testing.T) {
 			// 1. 在同一列依次绘制文件、子项和改动。
 			theme, _ := BuildTheme(tc.style, "one", false)
@@ -459,5 +459,87 @@ func TestRowActionsTouch(t *testing.T) {
 				t.Fatal(calls)
 			}
 		}
+	}
+}
+
+// TestListRowActionSpacing 测量实际悬停底色之间的间距。
+func TestListRowActionSpacing(t *testing.T) {
+	for _, id := range []string{"workbench", "floating", "sharp"} {
+		for _, tc := range []struct {
+			name         string
+			panel, touch bool
+		}{
+			{"list", false, false}, {"panel", true, false}, {"touch list", false, true}, {"touch panel", true, true},
+		} {
+			t.Run(id+"/"+tc.name, func(t *testing.T) {
+				theme := actionSpacingTheme(id, tc.touch)
+				var row ui.Element
+				tt := ui.NewTester(func() {
+					ApplyTheme(theme)
+					ui.Column().Style(s.Padding(16), s.Background(theme.Colors.Canvas)).Children(func() {
+						build := ListRow
+						if tc.panel {
+							build = PanelListRow
+						}
+						row = build(ListRowOpt{Title: "Title", Buttons: []IconAction{{Icon: IconEllipsis, Label: "Actions"}}}).Style(s.Width(s.Fill))
+					})
+				}, 360, 100)
+				defer tt.Close()
+				d, x := 4, 4
+				if tc.touch {
+					d, x = 7, 19
+				}
+				checkRowActionSpacing(t, tt, theme, row, d, x)
+			})
+		}
+	}
+}
+
+func actionSpacingTheme(id string, touch bool) Theme {
+	theme, _ := BuildTheme(id, "one", false, ThemeOptions{Touch: touch})
+	theme.Colors.Canvas = s.Hex("#e6e6e6")
+	theme.Colors.HoverOverlay = s.Hex("#957044")
+	theme.Colors.Hover = s.Hex("#25476b")
+	return theme
+}
+
+func checkRowActionSpacing(t *testing.T, tt *ui.Tester, theme Theme, row ui.Element, vertical, end int) {
+	t.Helper()
+	r := row.Bounds()
+	tt.MoveTo(r.Center())
+	button, ok := tt.Find("Actions")
+	if !ok {
+		t.Fatal("no button")
+	}
+	tt.MoveTo(button.Center())
+	tt.Frame()
+	im := tt.Image()
+	ink := func(want s.Color) (left, top, right, bottom int) {
+		left, top = int(r.X+r.W), int(r.Y+r.H)
+		for y := int(r.Y); y < int(r.Y+r.H); y++ {
+			for x := int(r.X); x < int(r.X+r.W); x++ {
+				c := im.RGBAAt(x, y)
+				if c.R == want.R && c.G == want.G && c.B == want.B {
+					left = min(left, x)
+					right = max(right, x+1)
+					top = min(top, y)
+					bottom = max(bottom, y+1)
+				}
+			}
+		}
+		return
+	}
+	_, rt, rr, rb := ink(theme.Colors.HoverOverlay)
+	bl, bt, br, bb := ink(theme.Colors.Hover)
+	wantSize := 20
+	if theme.Touch {
+		// 圆形边缘有抗锯齿，44pt 热区中的 32pt 圆仅有 30pt 实色。
+		wantSize = 30
+		if button.W != 44 || button.H != 44 {
+			t.Errorf("changed touch target %v", button)
+		}
+	}
+	if br-bl != wantSize || bb-bt != wantSize || bt-rt != vertical || rb-bb != vertical || rr-br != end {
+		t.Fatalf("row=%v target=%v face=%dx%d gaps=(%d,%d,%d), want (%d,%d,%d)", r, button, br-bl, bb-bt, bt-rt, rb-bb, rr-br, vertical, vertical, end)
 	}
 }

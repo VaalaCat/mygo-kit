@@ -64,9 +64,11 @@ func getTitleBarHeight() float32 {
 // IconAction 描述槽位操作，尺寸和颜色由所在行或导航栏决定。
 type IconAction struct {
 	Icon       *ui.SVG
+	Size       IconButtonSize // 省略时沿用所在槽位的档位。
 	Label      string
 	OnClick    func()
 	Menu       []MenuItem
+	MenuOpen   *ui.Signal[bool] // 非空时由调用方持有菜单开关。
 	Disabled   func() bool
 	Count      func() int
 	BadgeCount func() int
@@ -75,6 +77,9 @@ type IconAction struct {
 
 // render 在指定档位挂载操作，计数和菜单沿用统一图标按钮。
 func (a IconAction) render(size IconButtonSize) ui.Element {
+	if a.Size != iconButtonRegular {
+		size = a.Size
+	}
 	opt := IconButtonOpt{Size: size, ActiveFunc: a.Active, BadgeCount: a.BadgeCount, Tooltip: a.Label}
 	var b ui.Element
 	if a.Count != nil {
@@ -85,7 +90,9 @@ func (a IconAction) render(size IconButtonSize) ui.Element {
 	if a.Disabled != nil {
 		b.Disabled(a.Disabled)
 	}
-	if a.Menu != nil {
+	if a.Menu != nil && a.MenuOpen != nil {
+		MenuButtonWith(b, a.MenuOpen, a.Menu)
+	} else if a.Menu != nil {
 		MenuButton(b, a.Menu)
 	} else if a.OnClick != nil {
 		b.OnClick(a.OnClick)
@@ -152,39 +159,46 @@ func navBar(opt NavBarOpt, panelActions func()) ui.Element {
 				if panelActions != nil {
 					panelActions()
 				} else if len(opt.Trailing) > 0 {
-					opt.Trailing[0].render(IconButtonNav)
+					opt.Trailing[0].render(iconButtonRegular)
 				}
 				IconButtonWith(IconX, text("close"), IconButtonOpt{Tone: iconButtonDrawerClose}).OnClick(opt.OnClose)
 			}
 			ui.Row().Style(s.NoShrink(true), s.Gap(t.Metrics.ActionGap), s.Align(s.Center)).Children(closeActions)
 			return
 		}
+		// 1. 先绘制次要和主要文本操作。
 		if opt.Primary != nil || opt.Secondary != nil {
 			for _, a := range []*NavAction{opt.Secondary, opt.Primary} {
 				if a == nil {
 					continue
 				}
-				ink, weight := t.Colors.TextSecondary, s.Weight(400)
-				if a == opt.Primary {
-					ink, weight = t.Colors.Accent, s.Semibold
-				}
-				b := ui.ButtonBase().Label(a.Label).Style(s.Height(s.Fill), s.Padding(0, t.ControlInset()), s.NoShrink(true)).OnClick(a.OnClick)
-				if a.Disabled != nil {
-					b.Disabled(a.Disabled)
-				}
-				b.Children(func() {
-					t.TextRole(ui.Text(a.Label), TextUI).Style(s.TextColor(ink), s.FontWeight(weight), s.SingleLine(true))
-				})
+				NavTextButton(*a, a == opt.Primary)
 			}
-			return
 		}
+		// 2. 在文本操作之后绘制末端图标。
 		trailing := func() {
-			for _, a := range opt.Trailing[:min(2, len(opt.Trailing))] {
-				a.render(IconButtonNav)
+			for _, a := range opt.Trailing[:min(3, len(opt.Trailing))] {
+				a.render(iconButtonRegular)
 			}
 		}
 		if len(opt.Trailing) > 0 {
 			ui.Row().Style(s.NoShrink(true), s.Gap(t.Metrics.ActionGap), s.Align(s.Center)).Children(trailing)
 		}
+	})
+}
+
+// NavTextButton 绘制无常态底框的导航栏文字操作。
+func NavTextButton(action NavAction, primary bool) ui.Element {
+	t := GetTheme()
+	ink, weight := t.Colors.TextSecondary, s.Weight(400)
+	if primary {
+		ink, weight = t.Colors.Accent, s.Semibold
+	}
+	button := ui.ButtonBase().Label(action.Label).Style(s.Height(s.Fill), s.Padding(0, t.ControlInset()), s.NoShrink(true)).OnClick(action.OnClick)
+	if action.Disabled != nil {
+		button.Disabled(action.Disabled)
+	}
+	return button.Children(func() {
+		t.TextRole(ui.Text(action.Label), TextUI).Style(s.TextColor(ink), s.FontWeight(weight), s.SingleLine(true))
 	})
 }

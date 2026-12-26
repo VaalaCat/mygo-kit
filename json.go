@@ -181,7 +181,7 @@ func JSONView[V ui.StringValue](source V, opt JSONOpt) ui.Element {
 					clear(s.folded)
 					s.updateRows()
 				})
-				tooltip(button, button, label, ui.Placement{Side: ui.SideBottom, Align: style.Center, Offset: t.Space(1)})
+				TooltipWith(button, TooltipOpt{DynamicText: label})
 			})
 			wrapLabel := text("jsonWrap")
 			IconButtonWith(IconJSONWrap, wrapLabel, IconButtonOpt{Size: IconButtonInline, ActiveFunc: wrap.Get, Tooltip: wrapLabel}).Checked(wrap).OnClick(func() {
@@ -205,10 +205,10 @@ func JSONView[V ui.StringValue](source V, opt JSONOpt) ui.Element {
 						}
 						return IconJSONTaller
 					}}).Label(label).OnClick(func() { expanded.Set(!expanded.Peek()) })
-					tooltip(button, button, label, ui.Placement{Side: ui.SideBottom, Align: style.Center, Offset: t.Space(1)})
+					TooltipWith(button, TooltipOpt{DynamicText: label})
 				})
 			}
-			frameCopyButton(frame, opt.CopyLabel, false, func() { c.WriteClipboard(documentText(source)) })
+			frameCopyButton(opt.CopyLabel, false, func() { c.WriteClipboard(documentText(source)) })
 		})
 		ui.Dynamic(func() {
 			rows.Get()

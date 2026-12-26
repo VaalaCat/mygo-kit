@@ -2,6 +2,7 @@ package kit
 
 import (
 	"image"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -122,7 +123,7 @@ func TestMarkdownImageResourceSignal(t *testing.T) {
 					OnLink: func(url string) { openedLink = url },
 				}
 				if tc.linked {
-					opt.OnImage = func(string, string, int) { t.Error("linked image opened the image preview") }
+					opt.OnImage = func(string, string, int, ui.Element) { t.Error("linked image opened the image preview") }
 				}
 				if tc.streaming {
 					MarkdownStream(source, false, opt)
@@ -135,8 +136,8 @@ func TestMarkdownImageResourceSignal(t *testing.T) {
 				t.Fatalf("loading image missing: %q", tt.Texts())
 			}
 			nodeID := func(role ui.AccessRole, name string) uint64 {
-				for _, node := range tt.Access().Nodes {
-					if node.Role == role && strings.TrimSpace(node.Label) == name {
+				for _, node := range tt.AccessAll() {
+					if node.Role == role && strings.TrimSpace(node.Name) == name {
 						return node.ID
 					}
 				}
@@ -194,7 +195,10 @@ func TestMarkdownImageClickOffset(t *testing.T) {
 			var clickedOffset, clicks int
 			tt := ui.NewTester(func() {
 				ApplyTheme(OneLight())
-				opt := MarkdownOpt{Image: func(string) ImageResource { return resource.Get() }, OnImage: func(url, alt string, offset int) {
+				opt := MarkdownOpt{Image: func(string) ImageResource { return resource.Get() }, OnImage: func(url, alt string, offset int, image ui.Element) {
+					if image.Bounds().Empty() {
+						t.Error("image callback must identify the rendered image")
+					}
 					clickedURL, clickedAlt, clickedOffset = url, alt, offset
 					clicks++
 				}}
@@ -458,6 +462,32 @@ func TestMarkdownQuoteListAlignment(t *testing.T) {
 	}
 }
 
+// TestMarkdownAnchorWithAppLinkCallback 检查页内跳转和应用外链各由一方处理。
+func TestMarkdownAnchorWithAppLinkCallback(t *testing.T) {
+	const external = "https://example.com/guide"
+	src := "[Jump](#target)\n\n[Guide](" + external + ")\n\n" + strings.Repeat("Before.\n\n", 30) + "# Target\n\nDestination."
+	scroll := ui.NewScrollState()
+	var opened []string
+	tt := ui.NewTester(func() {
+		ApplyTheme(OneLight())
+		ui.ScrollView().TrackScroll(scroll).Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+			Markdown(src, MarkdownOpt{OnLink: func(url string) { opened = append(opened, url) }})
+		})
+	}, 400, 160)
+	defer tt.Close()
+	for _, label := range []string{"Guide", "Jump"} {
+		r, ok := tt.Find(label)
+		if !ok {
+			t.Fatal(tt.Texts())
+		}
+		tt.ClickAt(ui.Point{X: r.X + 5, Y: r.Center().Y})
+	}
+	tt.Advance(time.Second)
+	if scroll.Y() <= 0 || !slices.Equal(opened, []string{external}) || len(tt.OpenedURLs()) != 0 {
+		t.Fatalf("anchor scroll=%g, application links=%v, system links=%v", scroll.Y(), opened, tt.OpenedURLs())
+	}
+}
+
 // TestMarkdownLinkSignal 检查原生段落和自绘段落在链接更新后使用同一目标。
 func TestMarkdownLinkSignal(t *testing.T) {
 	for _, custom := range []bool{false, true} {
@@ -608,7 +638,7 @@ func TestTouchMarkdownImages(t *testing.T) {
 				theme, _ := BuildTheme("workbench", "one", false, ThemeOptions{Touch: true})
 				ApplyTheme(theme)
 				ui.Column().Style(s.Padding(0, 16)).Children(func() {
-					Markdown("![photo](source)", MarkdownOpt{Image: func(string) ImageResource { return ImageResource{Source: bitmap, Alt: "bitmap"} }, OnImage: func(string, string, int) {}})
+					Markdown("![photo](source)", MarkdownOpt{Image: func(string) ImageResource { return ImageResource{Source: bitmap, Alt: "bitmap"} }, OnImage: func(string, string, int, ui.Element) {}})
 				})
 			}, 390, 1000)
 			defer tt.Close()
@@ -751,8 +781,8 @@ func TestMarkdownStreamParagraphIdentity(t *testing.T) {
 	defer tt.Close()
 	id := func() uint64 {
 		tt.Frame()
-		for _, n := range tt.Access().Nodes {
-			if strings.HasPrefix(n.Label, "正文开头") {
+		for _, n := range tt.AccessAll() {
+			if strings.HasPrefix(n.Name, "正文开头") {
 				return n.ID
 			}
 		}
@@ -806,6 +836,105 @@ func TestMarkdownExcerptView(t *testing.T) {
 				t.Error(stream, tc, r, ok, line, found)
 			}
 		}
+	}
+}
+
+// TestMarkdownTableExcerptBounds 验证表格摘录覆盖单格、同行和跨行。
+func TestMarkdownTableExcerptBounds(t *testing.T) {
+	for _, thumb := range []bool{false, true} {
+		var view *markdown.ViewElement
+		var find func(string) (ui.Rect, bool)
+		tt := ui.NewTester(func() {
+			theme, _ := BuildTheme("workbench", "one", false, ThemeOptions{Touch: thumb})
+			ApplyTheme(theme)
+			ui.Column().Style(s.Padding(24, 16)).Children(func() {
+				const source = `Ordinary paragraph
+
+| Key | Value |
+| --- | --- |
+| **alpha** | beta |
+| gamma | delta |`
+				Markdown(source, MarkdownOpt{
+					OnView:          func(v *markdown.ViewElement) { view = v },
+					OnExcerptBounds: func(f func(string) (ui.Rect, bool)) { find = f },
+				})
+			})
+		}, 390, 250)
+		if find == nil || view == nil {
+			t.Fatal("excerpt lookup missing")
+		}
+		for _, tc := range []struct{ excerpt, first, last string }{
+			{"alpha", "alpha", "alpha"},
+			{"alpha beta", "alpha", "beta"},
+			{"beta\ngamma", "beta", "gamma"},
+			{"Ordinary paragraph", "Ordinary paragraph", "Ordinary paragraph"},
+			{"gamma beta", "", ""},
+		} {
+			t.Run(tc.excerpt, func(t *testing.T) {
+				r, ok := find(tc.excerpt)
+				if tc.first == "" {
+					if ok {
+						t.Fatalf("found out-of-order cells at %v", r)
+					}
+					return
+				}
+				if !ok || r.Empty() {
+					t.Fatalf("excerpt = %v, found = %v", r, ok)
+				}
+				origin := view.Bounds()
+				r.X += origin.X
+				r.Y += origin.Y
+				for _, name := range []string{tc.first, tc.last} {
+					cell, ok := tt.Find(name)
+					if !ok || r.X >= cell.X+cell.W || r.X+r.W <= cell.X || r.Y >= cell.Y+cell.H || r.Y+r.H <= cell.Y {
+						t.Fatalf("excerpt %v does not overlap %q at %v", r, name, cell)
+					}
+				}
+			})
+		}
+		tt.Close()
+	}
+}
+
+// TestMarkdownTableHighlightClip 验证横滚表格只在可视区内高亮。
+func TestMarkdownTableHighlightClip(t *testing.T) {
+	for _, tc := range []struct {
+		excerpt string
+		visible bool
+	}{{"Visible", true}, {"Hidden target", false}} {
+		t.Run(tc.excerpt, func(t *testing.T) {
+			alpha := ui.NewSignal(float32(0))
+			var reader ui.Element
+			tt := ui.NewTester(func() {
+				ApplyTheme(OneLight())
+				reader = ui.Column().Style(s.Width(140))
+				reader.Children(func() {
+					Markdown("| Visible | Hidden target |\n| --- | --- |\n| First column wide enough to fill the reader | Other |", MarkdownOpt{
+						Highlight: func() (string, float32) { return tc.excerpt, alpha.Get() },
+					})
+				})
+			}, 420, 180)
+			defer tt.Close()
+			before := tt.Image()
+			alpha.Set(.5)
+			tt.Frame()
+			after := tt.Image()
+			bounds := reader.Bounds()
+			changed := false
+			for y := range after.Bounds().Dy() {
+				for x := range after.Bounds().Dx() {
+					if before.RGBAAt(x, y) != after.RGBAAt(x, y) {
+						changed = true
+						if !bounds.Contains(ui.Point{X: float32(x) + .5, Y: float32(y) + .5}) {
+							t.Fatalf("highlight outside reader %v at %d,%d", bounds, x, y)
+						}
+					}
+				}
+			}
+			if changed != tc.visible {
+				t.Fatalf("highlight changed pixels = %v, want %v", changed, tc.visible)
+			}
+		})
 	}
 }
 

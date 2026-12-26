@@ -2,6 +2,7 @@ package kit
 
 import (
 	"image"
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -19,6 +20,41 @@ func menuTestItems(chosen *[]string) []MenuItem {
 		{Separator: true},
 		{Title: "Archive", OnSelect: pick("Archive")},
 		{Title: "Delete", Danger: true, OnSelect: pick("Delete")},
+	}
+}
+
+// TestMenuItemTooltip 验证禁用菜单项的提示只在桌面显示。
+func TestMenuItemTooltip(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		touch bool
+	}{{"desktop", false}, {"touch", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			clicked := false
+			tt := ui.NewTester(func() {
+				theme, _ := BuildTheme("workbench", "one", false, ThemeOptions{Touch: tc.touch})
+				ApplyTheme(theme)
+				ui.Column().Style(s.Padding(40)).Children(func() {
+					MenuButton(Button("More"), []MenuItem{{Title: "Export", Tooltip: "No data to export", Disabled: true, OnSelect: func() { clicked = true }}})
+				})
+			}, 520, 280)
+			defer tt.Close()
+			tt.Click("More")
+			tt.Advance(time.Second)
+			row, ok := tt.AccessByRole(ui.RoleMenuItem, "Export")
+			if !ok || !row.Disabled {
+				t.Fatalf("disabled row missing: %+v", row)
+			}
+			tt.MoveTo(row.Bounds.Center())
+			tt.Advance(time.Second)
+			if shown := tt.HasText("No data to export"); shown == tc.touch {
+				t.Fatalf("touch=%v tooltip shown=%v", tc.touch, shown)
+			}
+			tt.ClickAt(row.Bounds.Center())
+			if clicked {
+				t.Fatal("selected a disabled menu item")
+			}
+		})
 	}
 }
 
@@ -715,9 +751,10 @@ func TestCheckedMenu(t *testing.T) {
 					t.Error("checked row has background", name)
 				}
 				ink := false
+				frame := tt.Image()
 				for y := int(r.Center().Y) - 8; y < int(r.Center().Y)+8; y++ {
 					for x := 344; x < 360; x++ {
-						if pixelNear(tt, float32(x), float32(y), theme.Colors.Accent, 3) {
+						if px := frame.RGBAAt(x, y); int(px.R)+24 < int(theme.Colors.Raised.R) && abs(int(px.R)-int(theme.Colors.Accent.R)) < abs(int(px.R)-int(theme.Colors.Raised.R)) {
 							ink = true
 							break
 						}
@@ -1479,6 +1516,84 @@ func TestSubmenuValueFade(t *testing.T) {
 				}
 			} else if closing != full {
 				t.Error("收起后灰值未复原", closing, full)
+			}
+		})
+	}
+}
+
+// TestMenuIconActions 检查图标操作的布局、无障碍名称和菜单选择行为。
+func TestMenuIconActions(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		touch bool
+	}{{"desktop", false}, {"touch", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			// 1. 与常规菜单行比较热区，确认禁用项仍保留等宽位置。
+			theme, _ := BuildTheme("workbench", "one", false, ThemeOptions{Touch: tc.touch})
+			var chosen string
+			var open *ui.Signal[bool]
+			tt := ui.NewTester(func() {
+				ApplyTheme(theme)
+				open = MenuButton(Button("Open"), []MenuItem{{IconActions: []IconAction{
+					{Icon: IconChevronLeft, Label: "Back", OnClick: func() { chosen = "Back" }},
+					{Icon: IconChevronRight, Label: "Forward", Disabled: func() bool { return true }, OnClick: func() { chosen = "Forward" }},
+					{Icon: IconRefresh, Label: "Reload", OnClick: func() { chosen = "Reload" }},
+				}}, {Separator: true}, {Title: "Details"}})
+			}, 330, 400)
+			defer tt.Close()
+			click := func(label string) {
+				t.Helper()
+				if err := tt.Click(label); err != nil {
+					t.Fatal(err)
+				}
+				tt.Advance(time.Second)
+			}
+			click("Open")
+			lookup := func(label string) ui.AccessInfo {
+				t.Helper()
+				item, ok := tt.AccessByRole(ui.RoleMenuItem, label)
+				if !ok {
+					t.Fatalf("未找到菜单项 %q", label)
+				}
+				return item
+			}
+			back, forward, reload, details := lookup("Back"), lookup("Forward"), lookup("Reload"), lookup("Details")
+			a, b, c := back.Bounds, forward.Bounds, reload.Bounds
+			if a.Y != b.Y || b.Y != c.Y || a.W <= 0 || math.Abs(float64(a.W-b.W)) > .01 || math.Abs(float64(b.W-c.W)) > .01 || a.H != details.Bounds.H || a.X+a.W > b.X || b.X+b.W > c.X || a.X != details.Bounds.X || c.X+c.W != details.Bounds.X+details.Bounds.W || !forward.Disabled {
+				t.Fatalf("图标操作热区或禁用状态不符：%v / %v / %v，常规行 %v", a, b, c, details.Bounds)
+			}
+			// 2. 手指或指针不能触发禁用项，选择其他项时执行并关闭。
+			p := b.Center()
+			tt.FingerDown(p)
+			tt.FingerUp(p)
+			if chosen != "" || !open.Peek() {
+				t.Fatalf("禁用项触发或关闭了菜单：%q", chosen)
+			}
+			click("Reload")
+			if chosen != "Reload" || open.Peek() {
+				t.Fatalf("点击未执行或关闭菜单：%q", chosen)
+			}
+			// 3. 左右键在行内跳过禁用项，上下键进出整行。
+			chosen = ""
+			click("Open")
+			tt.Key(0, ui.KeyHome)
+			tt.Key(0, ui.KeyDown)
+			if !lookup("Details").Focused {
+				t.Fatal("向下没有离开图标行")
+			}
+			tt.Key(0, ui.KeyUp)
+			if !lookup("Back").Focused {
+				t.Fatal("向上没有回到图标行")
+			}
+			tt.Key(0, ui.KeyLeft)
+			if !lookup("Reload").Focused {
+				t.Fatal("向左没有绕回行末")
+			}
+			tt.Key(0, ui.KeyRight)
+			tt.Key(0, ui.KeyRight)
+			tt.Key(0, ui.KeyEnter)
+			if chosen != "Reload" || open.Peek() {
+				t.Fatalf("键盘未执行或关闭菜单：%q", chosen)
 			}
 		})
 	}

@@ -14,8 +14,10 @@ type SelectOption struct {
 	Value, Label string
 	// Description 显示在选项行右侧，12/16 次要色单行；触发器不显示它，同名分组标题已经可见时不重复显示。
 	Description string
-	Disabled    bool
-	Icon        *ui.SVG
+	// Status 在候选项显示次要色状态点与文字，不显示在选择按钮上。
+	Status   string
+	Disabled bool
+	Icon     *ui.SVG
 	// Header 让这一项成为分组标题：不可选，方向键跳过，Value 被忽略；
 	// 搜索时只在组内有匹配项时保留。
 	Header bool
@@ -82,6 +84,9 @@ func SelectOptions(opt SelectOptionsOpt) {
 			if opt.showDescriptions {
 				row.Description = option.Description
 			}
+			if option.Status != "" {
+				row.Trailing = func() { SelectOptionStatus(option.Status) }
+			}
 			item := SheetItem(row).Role(ui.RoleOption)
 			if !option.Disabled && opt.Disabled != nil {
 				item.Disabled(opt.Disabled)
@@ -101,6 +106,17 @@ const (
 
 // Select 显示工具栏选择器，搜索时方向键移动高亮、Enter 选中、Esc 关闭。
 func Select(value *ui.Signal[string], opt SelectOpt) ui.Element {
+	return selectControl(value, opt, false)
+}
+
+// SheetSelect 在抽屉内用一整行显示字段和选中值。
+func SheetSelect(value *ui.Signal[string], opt SelectOpt) ui.Element {
+	t := GetTheme()
+	opt.ShowLabel = true
+	return Select(value, opt).Style(s.Width(s.Fill), s.AlignSelf(s.Stretch), s.Height(t.Metrics.RowHeight), s.PaddingX(t.Metrics.HighlightInset))
+}
+
+func selectControl(value *ui.Signal[string], opt SelectOpt, setting bool) ui.Element {
 	// 桌面下拉使用瞬切档，不延迟键盘导航。
 	// 1. 触发器显示选项名称，未匹配时显示原值或占位符。
 	c := ui.Current()
@@ -124,15 +140,18 @@ func Select(value *ui.Signal[string], opt SelectOpt) ui.Element {
 		trigger.Label(opt.Label)
 	}
 	if t.Touch {
-		trigger.Style(s.Shrink(1), s.MinWidth(t.Metrics.MinTargetSize), s.AlignSelf(s.Center))
-	}
-	if !t.Touch {
-		StyleSelectTrigger(trigger, open, opt.Bordered)
-		if t.formValue {
-			trigger.Style(s.Width(t.Metrics.FormControlWidth))
+		trigger.Style(s.Shrink(1), s.MinWidth(t.Metrics.MinTargetSize))
+		if !opt.Bordered {
+			trigger.Style(s.AlignSelf(s.Center))
 		}
+	}
+	if opt.Bordered || !t.Touch {
+		StyleSelectTrigger(trigger, open, opt.Bordered)
 	} else {
 		trigger.Style(s.TextColor(t.Colors.TextSecondary))
+	}
+	if setting {
+		trigger.Style(s.Height(t.settingControlHeight(t.Space(1))), s.Padding(0, 0, 0, t.ControlInset()), s.Gap(settingChevronGap(t, IconChevronDown)))
 	}
 	selected := ui.NewMemo(func() *SelectOption {
 		v := value.Get()
@@ -167,9 +186,10 @@ func Select(value *ui.Signal[string], opt SelectOpt) ui.Element {
 			ui.Icon(opt.TriggerIcon).Style(s.Width(size), s.Height(size), s.NoShrink(true), s.TextColor(t.RowIcons().Foreground))
 		}
 		text := t.TextRole(ui.Text(label).Style(s.SingleLine(true), s.Shrink(1)), TextUI)
-		if t.Touch {
-			text.Style(s.MinWidth(0), s.Ellipsis("…"), s.TextColor(t.Colors.TextSecondary))
-		} else if opt.Bordered {
+		if t.Touch || setting {
+			text.Style(s.MinWidth(0), s.Ellipsis("…"))
+		}
+		if opt.Bordered {
 			text.Style(s.TextColor(func() s.Color {
 				if selected.Get() == nil && value.Get() == "" {
 					return t.Colors.TextTertiary
@@ -182,7 +202,11 @@ func Select(value *ui.Signal[string], opt SelectOpt) ui.Element {
 		if t.Touch && opt.ShowLabel {
 			icon = IconChevronRight
 		}
-		ui.Icon(icon).Style(s.Width(chevron), s.Height(chevron), s.NoShrink(true), s.TextColor(t.Colors.TextSecondary))
+		if setting {
+			settingTrailingIcon(icon, chevron, t.Colors.TextSecondary)
+		} else {
+			ui.Icon(icon).Style(s.Width(chevron), s.Height(chevron), s.NoShrink(true), s.TextColor(t.Colors.TextSecondary))
+		}
 	})
 	// 2. 触控单选用底部面板；不另挂桌面弹层。
 	if t.Touch {
@@ -313,7 +337,7 @@ func Select(value *ui.Signal[string], opt SelectOpt) ui.Element {
 				}
 			})
 		})
-	})
+	}, ui.Placement{Offset: t.Space(1)})
 	return trigger
 }
 
@@ -351,13 +375,18 @@ func selectVisibleOptions(options []SelectOption, query string, searchable bool)
 // selectOptionText 绘制选项行内容：标签在左，说明在右（12/16 次要色，放不下时截断）。
 func selectOptionText(option SelectOption, groupLabel string) {
 	// 1. 标签与图标在左侧并排，说明占剩余宽度。
-	if option.Icon == nil {
+	if option.Icon == nil && option.Status == "" {
 		RowTitle(option.Label).Style(s.SingleLine(true), s.NoShrink(true))
 	} else {
 		t := GetTheme()
 		ui.Row().Style(s.Align(s.Center), s.Gap(t.Space(2)), s.Shrink(1), s.MinWidth(0)).Children(func() {
-			iconSlot(option.Icon, t.RowIcons().Foreground)
+			if option.Icon != nil {
+				iconSlot(option.Icon, t.RowIcons().Foreground)
+			}
 			RowTitle(option.Label).Style(s.SingleLine(true), s.Shrink(1), s.MinWidth(0), s.Ellipsis("…"))
+			if option.Status != "" {
+				SelectOptionStatus(option.Status)
+			}
 		})
 	}
 	if option.Description != "" && option.Description != groupLabel {
@@ -365,22 +394,30 @@ func selectOptionText(option SelectOption, groupLabel string) {
 	}
 }
 
+// SelectOptionStatus 显示选项旁的次要状态点和文字。
+func SelectOptionStatus(label string) {
+	t := GetTheme()
+	ui.Row().Style(s.NoShrink(true), s.Gap(t.Space(1)), s.Align(s.Center)).Children(func() {
+		StatusDot(t.Colors.TextSecondary)
+		t.TextRole(ui.Text(label), TextCaption).Style(s.TextColor(t.Colors.TextSecondary))
+	})
+}
+
 // StyleSelectTrigger 给选择器和带品牌图标的选择器使用同一套触发器外观。
 func StyleSelectTrigger(trigger ui.Element, open func() bool, bordered bool) {
 	// 1. 表单触发器使用输入框边线，工具栏触发器使用按钮底色。
 	t := GetTheme()
+	if bordered {
+		inputChrome(t, trigger, InputRoleField, nil, open)
+		if t.Style.FocusOutside && !t.Touch {
+			StyleControlFocus(trigger)
+		}
+		trigger.Style(s.Height(t.inputHeight()), s.Padding(0, t.ControlInset()), s.TextColor(t.Colors.Text))
+		return
+	}
 	trigger.FocusRing(false).Style(s.TextColor(t.Colors.TextSecondary))
 	if t.Style.FocusOutside {
 		StyleControlFocus(trigger)
-	}
-	if bordered {
-		trigger.Style(s.TextColor(t.Colors.Text), s.Background(t.Colors.Input), s.Hover(s.Background(t.Colors.HoverOverlay.Over(t.Colors.Input))), s.BorderWidth(1), s.BorderColor(func() s.Color {
-			if open() || !t.Style.FocusOutside && trigger.FocusVisible() {
-				return t.Colors.BorderFocused
-			}
-			return t.Colors.Border
-		}))
-		return
 	}
 	ui.Effect(func() { open(); trigger.Repaint() })
 	trigger.Draw(func(p *ui.Painter, r ui.Rect) {

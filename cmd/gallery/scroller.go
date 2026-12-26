@@ -51,7 +51,7 @@ func init() {
 					kit.Button(t(label)).OnClick(func() { streaming.Set(!streaming.Peek()) })
 				})
 			})
-			kit.MessageScroller(messages, func(message *ui.Signal[string]) *ui.Signal[string] { return message }, kit.MessageScrollerOpt[*ui.Signal[string], *ui.Signal[string]]{OnReachTop: func() { topLoads.Set(topLoads.Peek() + 1) }}, func(message *ui.Signal[string], _ ui.ListRow) {
+			kit.MessageScroller(messages, func(message *ui.Signal[string]) *ui.Signal[string] { return message }, kit.MessageScrollerOpt[*ui.Signal[string], *ui.Signal[string]]{OnReachTop: func() { topLoads.Set(topLoads.Peek() + 1) }}, func(message *ui.Signal[string], _ kit.MessageListRow) {
 				ui.Column().Style(s.Padding(theme.Space(2), theme.Space(3)), s.Radius(theme.Metrics.RadiusLarge), s.Background(theme.Colors.Panel)).Children(func() { ui.Text(message) })
 			})
 		})

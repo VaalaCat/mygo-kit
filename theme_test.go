@@ -266,15 +266,18 @@ func TestOneThemeBaseline(t *testing.T) {
 	}
 }
 
-// oneThemeBaseline 记录改动前 One 的各个角色值，不调用主题装配器。
+// oneThemeBaseline 记录 One 各个角色的预期值，不调用主题装配器。
 func oneThemeBaseline(dark bool) Theme {
 	// 1. 记录两种模式共用的字体、尺寸和动效。
 	baseline := Theme{
-		Dark:       dark,
-		Typography: Typography{Font: "system-ui", MonoFont: FontMono, BodySize: 14, CaptionSize: 12, HeadingSize: 16, CodeSize: 12},
+		processRowHeight: 32,
+		Dark:             dark,
+		Typography:       Typography{Font: "system-ui", MonoFont: FontMono, BodySize: 14, CaptionSize: 12, HeadingSize: 16, CodeSize: 12},
 		Metrics: Metrics{Grid: 4, CompactHeight: 20, ControlHeight: 28, HeaderHeight: 36, TabBarHeight: 32, PaneToolbarHeight: 36,
-			TabActionSize: 22, TabCloseSize: 18, TabActionInset: 6, StatusHeight: 28, Radius: 4, RadiusLarge: 8, PanelListRadius: 0},
-		Motion: Motion{Reveal: markdown.Reveal{Unit: markdown.ByWord, CatchUp: 200 * time.Millisecond, Fade: 200 * time.Millisecond}, Follow: &messageFollow, TooltipDelay: 600 * time.Millisecond, Panel: &ui.Snappy, Scroll: &ui.Smooth, Fade: 120_000_000, DisclosureOpen: 200_000_000, DisclosureClose: 150_000_000, Reduced: false},
+			TabActionSize: 22, TabCloseSize: 18, TabActionInset: 6, StatusHeight: 28, Radius: 4, RadiusLarge: 8, PanelListRadius: 0,
+			skeletonBlockHeight: 112, skeletonLineHeight: 48},
+		Motion: Motion{Reveal: markdown.Reveal{Unit: markdown.ByWord, CatchUp: 200 * time.Millisecond, Fade: 200 * time.Millisecond}, Follow: &messageFollow, TooltipDelay: 600 * time.Millisecond, Panel: &ui.Snappy, Scroll: &ui.Smooth, Fade: 120_000_000, DisclosureOpen: 200_000_000, DisclosureClose: 150_000_000, Reduced: false,
+			spinnerPeriod: 900 * time.Millisecond, skeletonPeriod: 1500 * time.Millisecond},
 	}
 	// 2. 记录各模式的完整颜色与语法色。
 	h := s.Hex
@@ -332,31 +335,40 @@ func oneThemeBaseline(dark bool) Theme {
 	baseline.Colors.Composer = baseline.Colors.Canvas
 	baseline.Colors.Conversation = baseline.Colors.Panel
 	baseline.Colors.Grouped, baseline.Colors.Scrim = baseline.Colors.Canvas, s.RGBA(0, 0, 0, .4)
+	baseline.settingsPage, baseline.settingsCard, baseline.settingsLine = h("#f0f0f0"), h("#ffffff"), h("#dedede")
+	if dark {
+		baseline.settingsPage, baseline.settingsCard, baseline.settingsLine = h("#171717"), h("#343434"), h("#4d4d4d")
+	}
 	m := &baseline.Metrics
-	m.ComposerGap, m.ComposerContentWidth, m.ComposerInputHeight, m.ComposerInputPadding = 4, 808, textAreaMinHeight, 4
+	m.settingsPageWidth, m.settingsRowInset, m.settingsRowHeight, m.cardControlInset = 720, 12, 40, 4
+	m.settingsDoubleHeight, m.settingsInsetHeight = 60, 32
+	m.ComposerGap, m.ComposerContentWidth, m.ComposerInputHeight, m.ComposerInputPadding = 4, 808, 56, 4
 	m.ComposerMinLines, m.ComposerMaxLines = 2, 8
 	m.SheetInset, m.HighlightInset, m.RowHighlightInset = 16, 8, 4
-	m.MessageMaxWidth, m.MessageInset, m.FormControlWidth, m.ComposerRadius = 800, 16, 200, m.RadiusLarge
+	m.MessageMaxWidth, m.MessageInset, m.ComposerRadius = 800, 16, m.RadiusLarge
 	m.BubbleMaxWidth, m.BubbleWidthPercent, m.BubbleInset = 620, 78, 8
 	m.ComposerMinHeight, m.ComposerInset, m.ComposerTop, m.ComposerBottom = 104, 12, 8, 8
 	m.ThumbnailSize, m.ThumbnailGridSize = 40, 40
-	m.CompletionRadius, m.CodeCopyRadius, m.GroupHighlightOutset = 3, 3, 8
+	m.CompletionRadius, m.CodeCopyRadius = 3, 3
 	m.ActionGap, m.DrawerEndInset, m.SidebarFooterHeight, m.SidebarFooterStart = 4, 4, 36, 8
-	m.IconNav, m.IconRow, m.IconInline, m.IconSlot, m.SegmentIcon = 16, 14, 12, 16, 12
+	m.IconNav, m.IconRow, m.IconInline, m.IconSlot, m.SegmentIcon = 20, 16, 14, 16, 14
 	m.RowHeight, m.DoubleRowHeight, m.PopupRowHeight, m.PopupDoubleHeight, m.RowIndent = 28, 44, 24, 40, 16
 	m.MinTargetSize, m.RowActionSize, m.PillHeight, m.PillInset = 20, 20, 28, 8
-	m.SolidButtonSize, m.SolidIconSize, m.SectionTop, m.FieldGap = 28, 16, 16, 8
+	m.SolidButtonSize, m.SolidIconSize, m.FieldGap = 28, 20, 8
 	m.NavInset, m.RowActionInset, m.TreeInset, m.FrameHeaderHeight, m.JumpInset = 12, 8, 6, 36, 12
 	m.CodeInset, m.CodeTopInset, m.TabCloseSlot, m.PrimaryRadius = 8, 8, 14, 4
+	m.TerminalInsetX, m.TerminalMinLineHeight = 12, 16
 	ty := &baseline.Typography
 	ty.TerminalSize = ty.CodeSize
 	ty.ProseLineHeight, ty.UILineHeight, ty.CaptionLineHeight, ty.TokenLineHeight, ty.CodeLineHeight, ty.CodeLabelLineHeight, ty.TitleLineHeight = 24, 20, 16, 20, 20, 16, 24
+	ty.terminalKey = TextStyle{12, 16, 400}
 	ty.LargeTitle, ty.NavTitle = TextStyle{24, 32, 600}, TextStyle{14, 20, 600}
 	ty.Headings = [3]TextStyle{{20, 28, 600}, {16, 24, 600}, {14, 22, 600}}
 	ty.CountSize, ty.CountWeight = 160.0/24, 500
-	for i, pair := range [][2]float32{{16, 28}, {14, 22}, {14, 20}, {14, 18}, {14, 18}} {
+	for i, pair := range [][2]float32{{16, 28}, {20, 28}, {16, 22}, {16, 20}, {14, 18}, {12, 28}, {14, 18}} {
 		baseline.iconButtons[i] = IconButtonStyle{Glyph: pair[0], Target: pair[1], Surface: pair[1], Radius: 4}
 	}
+	baseline.iconButtons[iconButtonTerminal].Surface = 24
 	baseline.disabledPrimaryBG, baseline.disabledPrimaryFG, baseline.disabledPrimaryOpacity = baseline.Colors.Accent, baseline.Colors.AccentText, .5
 	baseline.countFrame = countIconFrame
 	return baseline
@@ -739,7 +751,10 @@ func TestBuildTheme(t *testing.T) {
 		ComposerStyle: ComposerStyleDocked, MessageStyle: MessageStyleCard, ButtonChrome: ButtonChromeGhost, TabStyle: TabStyleFlush}
 	floating := Style{BrowserAlign: s.Center, WorkspaceStyle: WorkspaceStyleIsland, ChromeStyle: ChromeStyleMinimal,
 		ComposerStyle: ComposerStyleFloating, MessageStyle: MessageStyleBubble, ButtonChrome: ButtonChromeSurface, TabStyle: TabStyleUnderline, FocusOutside: true}
-	regularMotion := Motion{Reveal: markdown.Reveal{Unit: markdown.ByWord, CatchUp: 200 * time.Millisecond, Fade: 200 * time.Millisecond}, Follow: &messageFollow, TooltipDelay: 600 * time.Millisecond, Panel: &ui.Snappy, Scroll: &ui.Smooth, Fade: 120 * time.Millisecond, DisclosureOpen: 200 * time.Millisecond, DisclosureClose: 150 * time.Millisecond}
+	regularMotion := Motion{Reveal: markdown.Reveal{Unit: markdown.ByWord, CatchUp: 200 * time.Millisecond, Fade: 200 * time.Millisecond}, Follow: &messageFollow, TooltipDelay: 600 * time.Millisecond, Panel: &ui.Snappy, Scroll: &ui.Smooth, Fade: 120 * time.Millisecond, DisclosureOpen: 200 * time.Millisecond, DisclosureClose: 150 * time.Millisecond,
+		spinnerPeriod: 900 * time.Millisecond, skeletonPeriod: 1500 * time.Millisecond}
+	sharpMotion := regularMotion
+	sharpMotion.Fade, sharpMotion.DisclosureOpen, sharpMotion.DisclosureClose = 60*time.Millisecond, 80*time.Millisecond, 60*time.Millisecond
 	for _, tc := range []struct {
 		id      string
 		style   Style
@@ -748,7 +763,7 @@ func TestBuildTheme(t *testing.T) {
 	}{
 		{"workbench", workbench, [4]float32{4, 8, 0, 28}, regularMotion},
 		{"floating", floating, [4]float32{8, 12, 8, 32}, regularMotion},
-		{"sharp", workbench, [4]float32{0, 0, 0, 28}, Motion{Reveal: markdown.Reveal{Unit: markdown.ByWord, CatchUp: 200 * time.Millisecond, Fade: 200 * time.Millisecond}, Follow: &messageFollow, TooltipDelay: 600 * time.Millisecond, Panel: &ui.Snappy, Scroll: &ui.Smooth, Fade: 60 * time.Millisecond, DisclosureOpen: 80 * time.Millisecond, DisclosureClose: 60 * time.Millisecond}},
+		{"sharp", workbench, [4]float32{0, 0, 0, 28}, sharpMotion},
 	} {
 		for _, palette := range wantPalettes {
 			t.Run(tc.id+"/"+palette.ID, func(t *testing.T) {
@@ -1031,7 +1046,7 @@ func TestThemeTouchDensity(t *testing.T) {
 				r, found := tt.Find(label)
 				want := float32(36)
 				switch label {
-				case "Row", "File", "Compact", "Toolbar", "Close tab":
+				case "Input", "Row", "File", "Compact", "Toolbar", "Close tab":
 					want = 44
 				case "Tab":
 					want = 48
@@ -1055,19 +1070,24 @@ func TestThemeTouchDensity(t *testing.T) {
 func TestThemeSizes(t *testing.T) {
 	for _, touch := range []bool{false, true} {
 		base, _ := BuildTheme("workbench", "one", false, ThemeOptions{Touch: touch})
-		for _, n := range []float32{0, 8, 12, 16, 20, 28} {
-			theme, _ := BuildTheme("workbench", "one", false, ThemeOptions{Touch: touch, BodySize: n, CodeSize: n, TerminalSize: n})
+		for _, tc := range []struct{ size, wantReading, wantTerminal float32 }{
+			{0, 0, 0}, {3, 10, 4}, {4, 10, 4}, {8, 10, 8}, {12, 12, 12}, {16, 16, 16}, {20, 20, 20}, {24, 24, 24}, {28, 24, 24},
+		} {
+			theme, _ := BuildTheme("workbench", "one", false, ThemeOptions{Touch: touch, BodySize: tc.size, CodeSize: tc.size, TerminalSize: tc.size})
 			ty := theme.Typography
-			if n == 0 {
+			if tc.size == 0 {
 				if theme != base || ty.TerminalSize != ty.CodeSize {
 					t.Fatal(ty)
 				}
 				continue
 			}
-			want := min(24, max(10, n))
+			want := tc.wantReading
 			scale := want / base.Typography.BodySize
-			if theme.Touch != touch || ty.BodySize != want || ty.TerminalSize != want || ty.CodeSize != want || ty.NavTitle.LineHeight != base.Typography.NavTitle.LineHeight*scale || ty.UILineHeight != base.Typography.UILineHeight*scale || ty.CaptionSize != base.Typography.CaptionSize*scale || ty.CodeLineHeight != base.Typography.CodeLineHeight*(want/base.Typography.CodeSize) {
-				t.Fatal(n, ty)
+			if theme.Touch != touch || ty.BodySize != want || ty.CodeSize != want || ty.NavTitle.LineHeight != base.Typography.NavTitle.LineHeight*scale || ty.UILineHeight != base.Typography.UILineHeight*scale || ty.CaptionSize != base.Typography.CaptionSize*scale || ty.CodeLineHeight != base.Typography.CodeLineHeight*(want/base.Typography.CodeSize) {
+				t.Fatalf("字号输入 %g：正文与代码排版不符：%+v", tc.size, ty)
+			}
+			if ty.TerminalSize != tc.wantTerminal || ty.terminalKey != base.Typography.terminalKey {
+				t.Fatalf("字号输入 %g：终端字号 %g，期望 %g；辅助键字号 %g", tc.size, ty.TerminalSize, tc.wantTerminal, ty.terminalKey.Size)
 			}
 		}
 	}

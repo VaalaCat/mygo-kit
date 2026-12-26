@@ -17,8 +17,25 @@ func Shimmer(value string) ui.Element {
 
 // shimmerLabel 用同一个文字节点排版整段内容，微光只改变字素颜色。
 func shimmerLabel(value func() string, running func() bool) ui.Element {
-	c := ui.Current()
+	return shimmerLabelWithInk(value, shimmerInk(GetTheme(), running))
+}
+
+func shimmerLabelWithInk(value func() string, ink func(int, int) s.Color) ui.Element {
 	t := GetTheme()
+	glyphs := ui.NewMemoFunc(func() []string { return textGraphemes(value()) }, nil)
+	return t.TextRole(ui.Spans(func() []ui.Span {
+		parts := glyphs.Get()
+		spans := make([]ui.Span, len(parts))
+		for i, glyph := range parts {
+			spans[i] = ui.Span{Text: glyph, Style: s.TextColor(ink(i, len(parts)))}
+		}
+		return spans
+	}).Style(s.NoWrap(true)), TextUI)
+}
+
+// shimmerInk 保持独立于正文的扫光相位。
+func shimmerInk(t Theme, running func() bool) func(int, int) s.Color {
+	c := ui.Current()
 	phase := ui.NewSignal[*ui.Animated](nil)
 	ui.Watch(func() bool { return running() && !t.Motion.Reduced && !c.Preferences().ReduceMotion }, func(active, _ bool) {
 		if active {
@@ -27,22 +44,15 @@ func shimmerLabel(value func() string, running func() bool) ui.Element {
 			phase.Set(nil)
 		}
 	})
-	glyphs := ui.NewMemoFunc(func() []string { return textGraphemes(value()) }, nil)
-	return t.TextRole(ui.Spans(func() []ui.Span {
-		parts := glyphs.Get()
+	return func(i, count int) s.Color {
 		center := float32(-shimmerWidth)
 		if loop := phase.Get(); loop != nil {
-			center += loop.Get() * float32(len(parts)+2*shimmerWidth)
+			center += loop.Get() * float32(count+2*shimmerWidth)
 		}
-		spans := make([]ui.Span, len(parts))
-		for i, glyph := range parts {
-			distance := float32(i) - center
-			if distance < 0 {
-				distance = -distance
-			}
-			strength := max(0, 1-distance/shimmerWidth)
-			spans[i] = ui.Span{Text: glyph, Style: s.TextColor(t.Colors.TextSecondary.Mix(t.Colors.Text, strength))}
+		distance := float32(i) - center
+		if distance < 0 {
+			distance = -distance
 		}
-		return spans
-	}).Style(s.NoWrap(true)), TextUI)
+		return t.Colors.TextSecondary.Mix(t.Colors.Text, max(0, 1-distance/shimmerWidth))
+	}
 }

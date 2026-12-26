@@ -58,7 +58,7 @@ func TestSelect(t *testing.T) {
 					frame := tt.Image()
 					for x := int(row.X + row.W - 24); x < int(row.X+row.W-4); x++ {
 						for y := int(row.Y + 5); y < int(row.Y+row.H-5); y++ {
-							if pixel := frame.RGBAAt(x, y); pixel.R == theme.Colors.TextSecondary.R && pixel.G == theme.Colors.TextSecondary.G && pixel.B == theme.Colors.TextSecondary.B {
+							if pixel := frame.RGBAAt(x, y); int(pixel.R)+24 < int(want.R) && int(pixel.G)+24 < int(want.G) && int(pixel.B)+24 < int(want.B) {
 								ink = true
 							}
 						}
@@ -615,6 +615,61 @@ func TestSelectOptions(t *testing.T) {
 				if center := float32(left+right) / 2; center < 351.5 || center > 352.5 {
 					t.Fatalf("checkmark center=%g, want 38pt from panel right edge", center)
 				}
+			}
+		})
+	}
+}
+
+// TestBorderedSelectMatchesField 验证带框选择器与单行输入使用相同的尺寸和像素。
+func TestBorderedSelectMatchesField(t *testing.T) {
+	testInputThemes(t, func(t *testing.T, theme Theme) {
+		var field, choice ui.Element
+		tt := ui.NewTester(func() {
+			ApplyTheme(theme)
+			ui.Column().Style(s.Padding(16), s.Gap(10), s.Align(s.Start)).Children(func() {
+				field = TextInput(ui.NewSignal("")).Style(s.Width(240))
+				choice = Select(ui.NewSignal(""), SelectOpt{Label: "Choice", Bordered: true}).Style(s.Width(240), s.AlignSelf(s.Start))
+			})
+		}, 320, 180)
+		defer tt.Close()
+		a, b := field.Bounds(), choice.Bounds()
+		if theme.Touch && b.H != 44 || a.H != b.H || a.W != b.W {
+			t.Fatal(a, b)
+		}
+		pixels := tt.Image()
+		for _, x := range []int{0, 2, int(a.W / 2)} {
+			for _, y := range []int{0, 2, int(a.H / 2)} {
+				if pixels.RGBAAt(int(a.X)+x, int(a.Y)+y) != pixels.RGBAAt(int(b.X)+x, int(b.Y)+y) {
+					t.Fatal("pixel mismatch", x, y, a, b)
+				}
+			}
+		}
+	})
+}
+
+// TestBorderedSelectStretchesInField 验证短选项不影响窄屏字段宽度。
+func TestBorderedSelectStretchesInField(t *testing.T) {
+	for _, width := range []float32{320, 390} {
+		t.Run(fmt.Sprint(width), func(t *testing.T) {
+			var field, choice ui.Element
+			tt := ui.NewTester(func() {
+				theme, _ := BuildTheme("workbench", "one", false, ThemeOptions{Touch: true})
+				ApplyTheme(theme)
+				ui.Column().Style(s.Width(s.Fill), s.Padding(16)).Children(func() {
+					Field(FieldOpt{Label: "Name"}, func() ui.Element {
+						field = TextInput(ui.NewSignal("")).Element
+						return field
+					})
+					Field(FieldOpt{Label: "Choice"}, func() ui.Element {
+						choice = Select(ui.NewSignal("a"), SelectOpt{Bordered: true, Options: []SelectOption{{Value: "a", Label: "A"}}})
+						return choice
+					})
+				})
+			}, width, 180)
+			defer tt.Close()
+			a, b := field.Bounds(), choice.Bounds()
+			if a.W != width-32 || b.W != a.W || b.X != a.X || a.H != 44 || b.H != a.H {
+				t.Fatalf("input=%v select=%v", a, b)
 			}
 		})
 	}

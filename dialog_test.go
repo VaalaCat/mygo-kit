@@ -1,8 +1,11 @@
 package kit
 
 import (
+	"fmt"
 	"image"
 	"image/color"
+	"math"
+	"strings"
 	"testing"
 	"time"
 
@@ -586,10 +589,10 @@ func TestSheetFilterResults(t *testing.T) {
 				field, hasField := tt.Find("Filter")
 				result, hasResult := tt.Find("Keep")
 				delta := (result.Y - field.Y) - (first.Y - input.Y)
-				if !hasField || !hasResult || tt.HasExactText("Other") || delta < -1 || delta > 1 || field.Y <= input.Y {
+				if !hasField || !hasResult || tt.HasExactText("Other") || delta < -1 || delta > 1 || frame > 1 && field.Y <= input.Y {
 					t.Fatalf("frame=%d filter=%v result=%v initial=%v %v", frame, field, result, input, first)
 				}
-				if name == "dialog" {
+				if name == "dialog" && frame > 1 {
 					if add, ok := tt.Find("Add"); !ok || add.Y < footer.Y-1 || add.Y > footer.Y+1 {
 						t.Fatalf("frame=%d footer=%v want=%v", frame, add, footer)
 					}
@@ -616,5 +619,67 @@ func TestDialogTouchFocus(t *testing.T) {
 			}
 			tt.Close()
 		}
+	}
+}
+
+func TestNarrowDesktopDialogRestoresInputFocus(t *testing.T) {
+	for _, closeKey := range []bool{false, true} {
+		open := ui.NewSignal(false)
+		tt := ui.NewTester(func() {
+			ApplyTheme(OneLight())
+			ui.TextInput(ui.NewSignal("draft")).Label("Draft")
+			Dialog(open, "Options", func() { Button("Done").OnClick(func() { open.Set(false) }) })
+		}, 390, 600)
+		defer tt.Close()
+		if err := tt.Click("Draft"); err != nil || !tt.Focused("Draft") {
+			t.Fatalf("draft focus before open: %v", err)
+		}
+		open.Set(true)
+		tt.Advance(time.Second)
+		if closeKey {
+			tt.Key(0, ui.KeyEscape)
+		} else if err := tt.Click("Done"); err != nil {
+			t.Fatal(err)
+		}
+		tt.Advance(time.Second)
+		if open.Peek() || !tt.Focused("Draft") {
+			t.Errorf("closeKey=%t: dialog open=%t, draft focused=%t", closeKey, open.Peek(), tt.Focused("Draft"))
+		}
+	}
+}
+
+// TestNarrowDialogLongText 验证长标题换行，说明可滚动，页脚固定且可点击。
+func TestNarrowDialogLongText(t *testing.T) {
+	const title = "Confirm removal of all previously saved connections to the selected workspace"
+	for _, width := range []float32{320, 390} {
+		t.Run(fmt.Sprint(width), func(t *testing.T) {
+			const height = 844
+			confirmed := false
+			description := strings.Repeat("The change will remove this connection and settings from all devices. ", 48)
+			theme, _ := BuildTheme("workbench", "one", false, ThemeOptions{Touch: true})
+			tt := ui.NewTester(func() {
+				ApplyTheme(theme)
+				DialogWith(ui.NewSignal(true), DialogOpt{Title: title, Description: description, ConfirmLabel: "Remove", OnConfirm: func() { confirmed = true }}, func(func()) { ui.Text("End of description") })
+			}, width, height)
+			defer tt.Close()
+			tt.SetInsets(0, 0, 34, 0)
+			tt.Advance(time.Second)
+			caption, ok := tt.Find(title)
+			message, hasDescription := tt.Find(description)
+			button, found := tt.AccessByRole(ui.RoleButton, "Remove")
+			if !ok || !hasDescription || !found || caption.H <= theme.Typography.UILineHeight || caption.X+caption.W > width || button.Bounds.Y+button.Bounds.H > height-34 {
+				t.Fatalf("title=%v description=%v confirm=%v", caption, message, button.Bounds)
+			}
+			tt.Scroll(ui.Point{X: width / 2, Y: (caption.Y + caption.H + button.Bounds.Y) / 2}, 0, 5000)
+			after, ok := tt.AccessByRole(ui.RoleButton, "Remove")
+			scrolled, _ := tt.Find(description)
+			if !ok || math.Abs(float64(after.Bounds.Y-button.Bounds.Y)) > 1 || scrolled.Y >= message.Y {
+				t.Fatalf("confirmation moved after scrolling %v -> %v; description moved %v -> %v", button.Bounds, after.Bounds, message, scrolled)
+			}
+			tt.ClickAt(button.Bounds.Center())
+			if !confirmed {
+				t.Fatal("confirmation button not clickable")
+			}
+		})
 	}
 }

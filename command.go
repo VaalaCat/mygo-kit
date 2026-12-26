@@ -139,9 +139,9 @@ func commandRow(command Command, index int, highlighted *ui.Signal[int], reserve
 	// 2. 图标和标题在左，快捷键在右。
 	row.Children(func() {
 		if command.Icon != nil {
-			ui.Icon(command.Icon).Style(s.Width(IconSizeDefault), s.Height(IconSizeDefault), s.NoShrink(true), s.TextColor(t.Colors.TextSecondary))
+			iconSlot(command.Icon, t.RowIcons().Foreground)
 		} else if reserveIcon {
-			ui.Box().Style(s.Width(IconSizeDefault), s.Height(IconSizeDefault), s.NoShrink(true))
+			ListRowIconSlot()
 		}
 		t.TextRole(ui.Text(command.Title).Style(s.SingleLine(true), s.Shrink(1)), TextUI)
 		ui.Spacer()

@@ -15,21 +15,23 @@ const (
 	menuTouchMax = 280
 	menuInset    = 6
 	menuRadius   = 16
-	menuChevron  = 16
 )
 
 // MenuItem 是菜单的一个条目；Separator 为真时只画一条分隔线，其余字段忽略。
 type MenuItem struct {
-	Rows     func() []MenuItem    // 在当前位置插入随数据变化的菜单行，更新时保留菜单和其他分组。
-	Value    string               // 行尾当前值。
-	Children []MenuItem           // 二级菜单，忽略本行的选择回调。
-	KeepOpen bool                 // 操作后保留菜单，便于连续多选。
-	State    func() MenuItemState // 覆盖静态勾选、禁用、值和说明，读取调用方信号。
-	Checked  bool                 // 在行尾显示选中对勾。
-	Section  string               // 非空时只绘制分组标题，不参与选择。
+	IconActions []IconAction         // 弹出菜单中的一排等宽图标操作，选择后关闭菜单。
+	Rows        func() []MenuItem    // 在当前位置插入随数据变化的菜单行，更新时保留菜单和其他分组。
+	Value       string               // 行尾当前值。
+	Children    []MenuItem           // 二级菜单，忽略本行的选择回调。
+	KeepOpen    bool                 // 操作后保留菜单，便于连续多选。
+	State       func() MenuItemState // 覆盖静态勾选、禁用、值和说明，读取调用方信号。
+	Checked     bool                 // 在行尾显示选中对勾。
+	Section     string               // 非空时只绘制分组标题，不参与选择。
 	// Icon 是条目图标，14；任一条目有图标时，没有图标的条目也留出图标位，标题对齐。
 	Icon  *ui.SVG
 	Title string
+	// Tooltip 是行旁的悬停提示，禁用项也可显示。
+	Tooltip string
 	// Shortcut 是行尾右对齐显示的快捷键提示，例如 "⌘N"，只显示不注册。
 	Shortcut string
 	// Danger 让标题和图标用危险色。
@@ -187,6 +189,8 @@ func menuPanel(menu *ui.MenuParts, target ui.Element, entries []MenuItem) {
 			p.Offset = 0
 		}
 		placement = append(placement, p)
+	} else if !target.Valid() {
+		placement = append(placement, ui.Placement{Offset: t.Space(1)})
 	}
 	// 2. 挂载按实际锚点缩放和淡入淡出的一级菜单。
 	menu.Popup(func(panel ui.Element) {
@@ -234,7 +238,7 @@ func styleMenuCard(t Theme, panel, anchor ui.Element, context, nested bool) {
 	if !t.Touch {
 		return
 	}
-	panel.Style(style.Margin(0), style.Padding(menuInset-1), style.Radius(menuRadius), style.MinWidth(menuTouchMin), style.MaxWidth(menuTouchMax))
+	panel.Style(style.Padding(menuInset-1), style.Radius(menuRadius), style.MinWidth(menuTouchMin), style.MaxWidth(menuTouchMax))
 	if nested {
 		panel.Style(style.MaxWidth(style.Auto))
 	}
@@ -242,6 +246,7 @@ func styleMenuCard(t Theme, panel, anchor ui.Element, context, nested bool) {
 
 // menuRows 只让真实菜单项参加键盘导航。子菜单由原生浮层栈控制焦点和关闭。
 func menuRows(t Theme, menu *ui.MenuParts, panel ui.Element, items []MenuItem, nested bool) {
+	chevron := t.RowIcons().Leading
 	// 1. 触控子菜单展开时缩小并调暗父菜单。
 	keyboard := ui.NewSignal(false)
 	dim := ui.NewSignal(false)
@@ -291,6 +296,37 @@ func menuRows(t Theme, menu *ui.MenuParts, panel ui.Element, items []MenuItem, n
 			el.Style(ui.LiveOpacity(opacity.Get))
 		}
 	}
+	styleMenuRow := func(row ui.Element, hasDescription func() bool) {
+		styleButtonCursor(row)
+		if t.Touch {
+			row.Style(style.Radius(t.NestedRadius(menuRadius, menuInset)), style.Height(func() float32 {
+				if hasDescription != nil && hasDescription() {
+					return t.Metrics.DoubleRowHeight
+				}
+				return t.Metrics.RowHeight
+			}), style.Pressed(style.Background(t.Colors.ActiveOverlay)), style.Dynamic(func() style.Attr {
+				if keyboard.Get() {
+					return style.FocusVisible(style.Background(t.Colors.HoverOverlay))
+				}
+				return style.Attr{}
+			})).FocusRing(false)
+			row.OnKey(func(k ui.KeyEvent) bool {
+				switch k.Key {
+				case ui.KeyUp, ui.KeyDown, ui.KeyHome, ui.KeyEnd:
+					keyboard.Set(true)
+				}
+				return false
+			})
+		} else {
+			row.Style(style.Dynamic(func() style.Attr {
+				if hasDescription != nil && hasDescription() {
+					return style.Of(style.Height(style.Auto), style.MinHeight(t.Metrics.PopupRowHeight), style.Padding(t.Space(1), t.RowInset()))
+				}
+				return style.Height(t.Metrics.PopupRowHeight)
+			}))
+			row.Draw(func(p *ui.Painter, r ui.Rect) { paintPopupChoice(p, r, &t, row, row.Focused()) })
+		}
+	}
 	renderMenuItems(items, func(item MenuItem, separate bool) {
 		if item.Separator {
 			MenuSeparator()
@@ -301,6 +337,23 @@ func menuRows(t Theme, menu *ui.MenuParts, panel ui.Element, items []MenuItem, n
 				MenuSeparator()
 			}
 			decorate(RowDescription(item.Section).Style(style.Padding(t.Space(1), t.RowInset()), style.NoShrink(true)))
+			return
+		}
+		if len(item.IconActions) > 0 {
+			menu.Group(func(row ui.Element) {
+				row.Style(style.Width(style.Fill), style.Gap(t.Space(2)), style.NoShrink(true))
+				for _, action := range item.IconActions {
+					button := menu.Item().Label(action.Label).OnClick(action.OnClick)
+					if action.Disabled != nil {
+						button.Disabled(action.Disabled)
+					}
+					stylePopupRow(&t, button, false).Style(style.Width(style.Auto), style.Basis(0), style.Grow(1), style.MinWidth(0), style.Padding(0))
+					styleMenuRow(button, nil)
+					decorate(button)
+					styleIconButton(button, action.Icon, IconButtonOpt{Tone: iconButtonMenuAction})
+					Tooltip(button, action.Label)
+				}
+			})
 			return
 		}
 		var row ui.Element
@@ -320,38 +373,13 @@ func menuRows(t Theme, menu *ui.MenuParts, panel ui.Element, items []MenuItem, n
 		st := ui.NewMemo(item.state)
 		stylePopupRow(&t, row, false).Style(style.Gap(t.Space(2))).Label(item.Title).Disabled(func() bool { return st.Get().Disabled })
 		decorate(row)
+		if item.Tooltip != "" {
+			TooltipWith(row, TooltipOpt{Text: item.Tooltip, Placement: ui.Placement{Side: ui.SideRight, Align: style.Center}})
+		}
 		if hasChecks {
 			row.Checked(func() bool { return st.Get().Checked })
 		}
-		styleButtonCursor(row)
-		if t.Touch {
-			row.Style(style.Radius(t.NestedRadius(menuRadius, menuInset)), style.Height(func() float32 {
-				if st.Get().Description != "" {
-					return t.Metrics.DoubleRowHeight
-				}
-				return t.Metrics.RowHeight
-			}), style.Pressed(style.Background(t.Colors.ActiveOverlay)), style.Dynamic(func() style.Attr {
-				if keyboard.Get() {
-					return style.FocusVisible(style.Background(t.Colors.HoverOverlay))
-				}
-				return style.Attr{}
-			})).FocusRing(false)
-			row.OnKey(func(k ui.KeyEvent) bool {
-				switch k.Key {
-				case ui.KeyUp, ui.KeyDown, ui.KeyHome, ui.KeyEnd:
-					keyboard.Set(true)
-				}
-				return false
-			})
-		} else {
-			row.Style(style.Dynamic(func() style.Attr {
-				if st.Get().Description != "" {
-					return style.Of(style.Height(style.Auto), style.MinHeight(t.Metrics.PopupRowHeight), style.Padding(t.Space(1), t.RowInset()))
-				}
-				return style.Height(t.Metrics.PopupRowHeight)
-			}))
-			row.Draw(func(p *ui.Painter, r ui.Rect) { paintPopupChoice(p, r, &t, row, row.Focused()) })
-		}
+		styleMenuRow(row, func() bool { return st.Get().Description != "" })
 		ink := t.Colors.Text
 		if item.Danger {
 			ink = t.Colors.Danger
@@ -385,7 +413,7 @@ func menuRows(t Theme, menu *ui.MenuParts, panel ui.Element, items []MenuItem, n
 				t.TextRole(ui.Text(item.Shortcut).Style(style.SingleLine(true), style.NoShrink(true)), TextCaption).Style(style.TextColor(t.Colors.TextSecondary))
 			}
 			if sub != nil {
-				ui.Icon(IconChevronRight).Style(style.Width(menuChevron), style.Height(menuChevron), style.NoShrink(true), style.TextColor(t.Colors.TextMetadata))
+				ui.Icon(IconChevronRight).Style(style.Width(chevron), style.Height(chevron), style.NoShrink(true), style.TextColor(t.Colors.TextMetadata))
 			} else if hasChecks {
 				ui.DynamicOn(func() bool { return st.Get().Checked }, func(checked bool) {
 					if !t.Touch {
@@ -504,11 +532,11 @@ func menuRows(t Theme, menu *ui.MenuParts, panel ui.Element, items []MenuItem, n
 						iconOffset = -iconOffset
 					}
 				}
-				header := stylePopupRow(&t, sub.Item().KeepOpen(), false).Style(style.Gap(t.Space(2)), style.TextColor(ink), style.PaddingEnd(t.RowInset()+menuChevron+t.Space(2))).Label(item.Title).OnClick(sub.Close)
+				header := stylePopupRow(&t, sub.Item().KeepOpen(), false).Style(style.Gap(t.Space(2)), style.TextColor(ink), style.PaddingEnd(t.RowInset()+chevron+t.Space(2))).Label(item.Title).OnClick(sub.Close)
 				header.Style(ui.Animate(&ui.Transition{Animation: *t.Motion.Panel, Pose: true, ClipInset: true, ExitDuration: t.Motion.DisclosureClose}), style.Dynamic(func() style.Attr {
 					c := closed()
 					start := style.Of(style.X(c.Left+iconOffset), style.Y(c.Top))
-					exit := style.Exit(start, style.ClipInset(style.Inset{Right: menuChevron}))
+					exit := style.Exit(start, style.ClipInset(style.Inset{Right: chevron}))
 					if !dim.Get() {
 						return style.Of(start, exit)
 					}
@@ -525,7 +553,7 @@ func menuRows(t Theme, menu *ui.MenuParts, panel ui.Element, items []MenuItem, n
 						return 1
 					}), style.Exit(style.Opacity(1)))
 				}
-				ui.Icon(IconChevronRight).PassThrough(true).Style(style.Position(style.Absolute), style.Top(menuInset-1+(t.Metrics.RowHeight-menuChevron)/2), style.Right(t.RowInset()+menuInset-1), style.Width(menuChevron), style.Height(menuChevron), style.TextColor(t.Colors.TextMetadata), move(func(c style.Inset) style.Transform { return style.Transform{X: -c.Right, Y: c.Top} }, style.Transform{Rotate: 90}))
+				ui.Icon(IconChevronRight).PassThrough(true).Style(style.Position(style.Absolute), style.Top(menuInset-1+(t.Metrics.RowHeight-chevron)/2), style.Right(t.RowInset()+menuInset-1), style.Width(chevron), style.Height(chevron), style.TextColor(t.Colors.TextMetadata), move(func(c style.Inset) style.Transform { return style.Transform{X: -c.Right, Y: c.Top} }, style.Transform{Rotate: 90}))
 				ui.Column().Style(style.Gap(0), style.NoShrink(true), move(func(c style.Inset) style.Transform { return style.Transform{Y: c.Top} }, style.Transform{})).Children(func() {
 					MenuSeparator().Style(style.MarginX(t.RowInset()), style.MarginTop(menuInset), style.MarginBottom(t.Space(1)-2))
 					menuRows(t, sub, card, item.Children, true)

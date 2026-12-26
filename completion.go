@@ -25,14 +25,20 @@ type CompletionOpt struct {
 	Items []CompletionItem
 	// Loading 在候选后面（没有候选时单独）显示加载行。
 	Loading bool
-	// Error 非空时显示一行错误。
+	// Error 非空时显示可换行的错误。
 	Error string
 	// Empty 是没有候选、没有加载也没有错误时的提示；为空用库内置的「没有匹配项」。
 	Empty string
 }
 
+// CompletionInput 是补全层需要的原生输入接口，单行与多行输入均可传入。
+type CompletionInput interface {
+	OnKey(fn func(ui.KeyEvent) bool) ui.Element
+	Composing() bool
+}
+
 // CompletionMenu 在锚点上方显示候选，输入框保持焦点。选中时报告序号，Esc 关闭到 Open 变回 false。
-func CompletionMenu(anchor ui.Element, input *ui.TextAreaElement, options func() CompletionOpt, onSelect func(int)) {
+func CompletionMenu(anchor ui.Element, input CompletionInput, options func() CompletionOpt, onSelect func(int)) {
 	// 补全随输入瞬切，不保留旧候选。
 	// 1. 仅在候选或状态行变化时更新浮层，关闭后重置高亮和取消状态。
 	t := GetTheme()
@@ -57,7 +63,7 @@ func CompletionMenu(anchor ui.Element, input *ui.TextAreaElement, options func()
 		}
 	}
 	// 2. 组字和没有候选时让编辑器处理按键；方向键循环移动并滚到对应行。
-	input.OnKey(func(ev ui.KeyEvent) bool {
+	field := input.OnKey(func(ev ui.KeyEvent) bool {
 		if ev.Mods != 0 || input.Composing() || !opt.Peek().Open || dismissed.Peek() {
 			return false
 		}
@@ -93,9 +99,9 @@ func CompletionMenu(anchor ui.Element, input *ui.TextAreaElement, options func()
 				if t.Metrics.CompletionInset > 0 {
 					return t.Metrics.CompletionInset
 				}
-				input.Size().Get()
+				field.Size().Get()
 				anchor.Size().Get()
-				return max(input.Bounds().X+inputInsets[input.Element]-anchor.Bounds().X-t.Space(1)-1, 0)
+				return max(field.Bounds().X+inputInsets[field]-anchor.Bounds().X-t.Space(1)-1, 0)
 			}
 			ui.ScrollView().KeepFocus().Style(s.MaxHeight(float32(completionMaxRows) * t.Metrics.ControlHeight)).Children(func() {
 				ui.Column().Style(s.Gap(0)).Children(func() {
@@ -141,13 +147,13 @@ func completionRows(opt CompletionOpt, start func() float32, highlighted *ui.Sig
 			})
 		})
 	}
-	// 2. 加载、错误和空提示都是一整行，样式与列表里的 InlineHint、FieldMessage 一致。
+	// 2. 绘制加载、错误和空提示。
 	if opt.Loading {
 		InlineHint("", true).Style(s.PaddingStart(start))
 	}
 	if opt.Error != "" {
-		ui.Row().Style(s.Height(t.Metrics.ControlHeight), s.NoShrink(true), s.Padding(0, t.Space(3), 0, 0), s.PaddingStart(start), s.Align(s.Center)).Children(func() {
-			FieldMessage(MessageError, opt.Error).Style(s.SingleLine(true))
+		ui.Row().Style(s.MinHeight(t.Metrics.ControlHeight), s.NoShrink(true), s.Padding(0, t.Space(3), 0, 0), s.PaddingStart(start), s.Align(s.Center)).Children(func() {
+			FieldMessage(MessageError, opt.Error).Style(s.Shrink(1), s.MinWidth(0))
 		})
 	}
 	if len(opt.Items) == 0 && !opt.Loading && opt.Error == "" {

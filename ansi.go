@@ -184,8 +184,9 @@ type ansiOutput struct {
 // ANSIOutputOpt 设置输出工具栏标题及复制操作名称。
 type ANSIOutputOpt struct {
 	Embedded         bool    // 工具详情已有外框，省略独立阅读器装饰。
-	MaxHeight        float32 // 非零时根据行数自动定高。
+	MaxHeight        float32 // 非零时自动定高；内嵌输出只限制正文。
 	Title, CopyLabel string
+	TitleView        func() // 非空时绘制内嵌标题，可放文件链接。
 	Plain            bool
 	FollowEnd        bool
 }
@@ -194,7 +195,7 @@ type ANSIOutputOpt struct {
 func ANSIOutput[V ui.StringValue](source V, opt ANSIOutputOpt) ui.Element {
 	// 1. 标题与复制名称为空时采用本地化默认值；缓存文本解析结果，主题变化时刷新颜色。
 	c := ui.Current()
-	if opt.Title == "" {
+	if opt.Title == "" && !opt.Embedded {
 		opt.Title = text("output")
 	}
 	if opt.CopyLabel == "" {
@@ -202,6 +203,7 @@ func ANSIOutput[V ui.StringValue](source V, opt ANSIOutputOpt) ui.Element {
 	}
 	t := GetTheme()
 	root := ui.Column()
+	titledTool := opt.Embedded && (opt.Title != "" || opt.TitleView != nil)
 	if !opt.Embedded {
 		contentFrame(root)
 	}
@@ -258,17 +260,18 @@ func ANSIOutput[V ui.StringValue](source V, opt ANSIOutputOpt) ui.Element {
 		root.Style(s.Height(func() float32 {
 			lines := len(output.Get().lines)
 			if opt.Embedded {
-				return min(opt.MaxHeight, float32(lines)*t.Typography.CodeLineHeight)
+				height := min(opt.MaxHeight, float32(lines)*t.Typography.CodeLineHeight)
+				if titledTool {
+					height += t.Metrics.FrameHeaderHeight
+				}
+				return height
 			}
 			return t.OutputHeight(lines, opt.MaxHeight)
 		}))
 	}
 	// 2. 复制当前全文，列表只挂载可见行。
 	root.Children(func() {
-		if opt.Embedded {
-			opt.Title = ""
-		}
-		frameHeader(root, opt.Embedded, opt.Title, opt.CopyLabel, false, func() {
+		copyOutput := func() {
 			var text strings.Builder
 			for i, line := range output.Peek().lines {
 				if i > 0 {
@@ -279,12 +282,32 @@ func ANSIOutput[V ui.StringValue](source V, opt ANSIOutputOpt) ui.Element {
 				}
 			}
 			c.WriteClipboard(text.String())
-		})
+		}
+		if titledTool {
+			// 3. 标题占一行，尾部操作延伸到和工具 Inspect 相同的列。
+			ui.Row().Style(s.Height(t.Metrics.FrameHeaderHeight), s.NoShrink(true), s.Gap(t.Space(1)), s.Align(s.Center), s.MarginEnd(-t.Space(activityToolInset))).Children(func() {
+				ui.Row().Style(s.Grow(1), s.Basis(0), s.MinWidth(0), s.Overflow(s.ClipX)).Children(func() {
+					if opt.TitleView != nil {
+						opt.TitleView()
+					} else {
+						t.TextRole(ui.Text(opt.Title).Style(s.SingleLine(true), s.Shrink(1), s.MinWidth(0), s.Ellipsis("…")), TextCodeLabel).Style(s.TextColor(t.Colors.TextSecondary))
+					}
+				})
+				frameCopyButton(opt.CopyLabel, false, copyOutput).Unselectable()
+			})
+		} else {
+			frameHeader(root, opt.Embedded, opt.Title, opt.CopyLabel, false, copyOutput)
+		}
 		list := ui.List(func() []ansiLine { return output.Get().lines }, func(line ansiLine) int { return line.index }, func(line ansiLine, _ ui.ListRow) {
 			t.TextRole(ui.Spans(line.spans), TextCode).Style(s.NoWrap(true), s.MinHeight(t.Space(5)))
 		}).Style(s.Grow(1), s.MinHeight(0), s.Padding(t.Space(1), t.Space(2))).RowWidth(func() float64 { return float64(output.Get().width) })
 		if opt.Embedded {
 			list.Style(s.Padding(0))
+			if titledTool {
+				// 4. 指示条用卡片已有的右内边距，正文裁剪在透明边框内。
+				gutter := t.Space(2)
+				list.Style(s.MarginEnd(-gutter), s.BorderWidth(0, gutter, 0, 0), s.BorderColor(s.Transparent))
+			}
 		}
 		if opt.FollowEnd {
 			list.FollowEnd()

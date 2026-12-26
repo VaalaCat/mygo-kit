@@ -1,6 +1,7 @@
 package kit
 
 import (
+	"cmp"
 	s "github.com/VaalaCat/mygo/style"
 	"github.com/VaalaCat/mygo/ui"
 	"strconv"
@@ -16,12 +17,11 @@ const (
 	MessageError
 )
 
-// settingPageMaxWidth 是 SettingPage 内容区的最大宽度。
-const settingPageMaxWidth = 720
-
 // FieldOpt 是表单字段的标签、说明和错误；说明和错误都为空时控件下方不留空。
 type FieldOpt struct {
 	Label, Description, Error string
+	// DynamicDescription 取代静态说明；返回空串时隐藏说明。
+	DynamicDescription func() string
 }
 
 // Field 创建竖排表单字段：标签在上、控件在中、说明或错误在下，各段间距 4。
@@ -44,19 +44,29 @@ func Field(opt FieldOpt, control func() ui.Element) {
 				element.Focus()
 			})
 		}
-		element.Description(opt.Description).Error(opt.Error)
+		description := opt.DynamicDescription
+		if description == nil {
+			description = func() string { return opt.Description }
+		}
+		element.Description(description).Error(opt.Error)
 		// 3. 说明和错误在控件下方，错误优先。
 		switch {
 		case opt.Error != "":
 			FieldMessage(MessageError, opt.Error)
-		case opt.Description != "":
-			FieldMessage(MessageDescription, opt.Description)
+		case opt.DynamicDescription != nil || opt.Description != "":
+			fieldMessage(MessageDescription, description).Hidden(func() bool { return description() == "" })
 		}
 	})
 }
 
 // FieldMessage 创建一行 12/16 的说明、警告或错误文字，颜色由 kind 决定，可换行。
 func FieldMessage(kind MessageKind, text string) ui.Element {
+	// 1. 绘制静态说明或错误文字。
+	return fieldMessage(kind, func() string { return text })
+}
+
+// fieldMessage 绘制说明或错误文字。
+func fieldMessage(kind MessageKind, text func() string) ui.Element {
 	// 1. 说明用次要色，警告和错误用语义色。
 	t := GetTheme()
 	color := t.Colors.TextSecondary
@@ -77,14 +87,14 @@ type InlineHintOpt struct {
 	Flush bool
 }
 
-// InlineHint 创建列表里的一行次要提示，用于加载中或空列表；loading 为真时行首显示转圈，message 为空时用库内置的「加载中」。
+// InlineHint 创建列表里的次要提示，用于加载中或空列表；loading 为真时行首显示转圈，message 为空时用库内置的「加载中」。
 func InlineHint(message string, loading bool) ui.Element {
 	return InlineHintWith(message, loading, InlineHintOpt{})
 }
 
 // InlineHintWith 同 InlineHint，按 opt 指定左对齐线。
 func InlineHintWith(message string, loading bool, opt InlineHintOpt) ui.Element {
-	// 1. 一行 28 高，文字左对齐线默认与列表行的文字起点一致（12）。
+	// 1. 保留单行的最小高度，提示文字较长时换行。
 	t := GetTheme()
 	inset := opt.Inset
 	if inset == 0 && !opt.Flush {
@@ -94,12 +104,12 @@ func InlineHintWith(message string, loading bool, opt InlineHintOpt) ui.Element 
 		message = text("loading")
 	}
 
-	return ui.Row().Style(s.Height(t.Metrics.ControlHeight), s.NoShrink(true), s.Padding(0, inset), s.Gap(t.Space(2)), s.Align(s.Center)).Children(func() {
+	return ui.Row().Style(s.MinHeight(t.Metrics.ControlHeight), s.NoShrink(true), s.Padding(0, inset), s.Gap(t.Space(2)), s.Align(s.Center)).Children(func() {
 		if loading {
 			Spinner(IconSizeDefault)
 		}
 
-		t.TextRole(ui.Text(message).Style(s.SingleLine(true), s.Shrink(1)), TextCaption).Style(s.TextColor(t.Colors.TextTertiary))
+		t.TextRole(ui.Text(message).Style(s.Shrink(1), s.MinWidth(0)), TextCaption).Style(s.TextColor(t.Colors.TextTertiary))
 	})
 }
 
@@ -109,221 +119,607 @@ func (t Theme) SettingsHeaderHeight() float32 {
 	return max(t.Metrics.TabBarHeight, t.Metrics.ControlHeight+t.Space(3))
 }
 
-// SettingPage 创建设置页：右侧是 actions，内容区在页头下方滚动，页头始终可见；
-// 桌面内容靠左，触控内容居中，末行留出底部安全区。
-func SettingPage(title string, actions, content func()) ui.Element {
-	// 1. 标题栏不随内容滚动，标题文字起点与内容左边距同在 16。
+// settingControlHeight 按上下留白计算设置行内控件的高度。
+func (t Theme) settingControlHeight(inset float32) float32 {
+	return t.Metrics.settingsRowHeight - 2*inset
+}
+
+// SettingsNavigationTopBar 绘制设置侧栏标题，底色跟随侧栏。
+func SettingsNavigationTopBar(content func() ui.Element) ui.Element {
 	t := GetTheme()
+	bar := content()
+	if t.Style.WorkspaceStyle != WorkspaceStyleIsland {
+		stylePanelTopBar(bar, ui.Element{}, nil, nil)
+	}
+	return bar.Style(s.Height(t.SettingsHeaderHeight()), s.NoShrink(true))
+}
 
-	background, headerBackground := t.Colors.Grouped, t.Colors.TabBar
-	page := ui.Column().Style(s.Grow(1), s.Gap(0), s.Background(background))
+// SettingPageOpt 描述固定页头和页面滚动位置。
+type SettingPageOpt struct {
+	Title       string
+	LiveTitle   func() string
+	Back        func()
+	BackVisible func() bool
+	transparent bool
+	titleInset  bool
+	Status      func()
+	Actions     func()
+	Scroll      *ui.ScrollState
+}
+
+// SettingPage 将设置页内容放在固定页头下独立滚动。
+func SettingPage(opt SettingPageOpt, content func()) ui.Element {
+	t := GetTheme()
+	page := ui.Column().Style(s.Grow(1), s.MinWidth(0), s.MinHeight(0), s.Gap(0))
+	if !opt.transparent {
+		page.Style(s.Background(t.settingsPage))
+	}
 	return page.Children(func() {
-		if !t.Touch || title != "" || actions != nil {
-			header := ui.Row().Style(s.Padding(0, t.Space(2), 0, t.Space(4)), s.Gap(t.Space(3)), s.Align(s.Center), s.Background(headerBackground))
-
+		hasHeader := opt.Title != "" || opt.LiveTitle != nil || opt.Back != nil || opt.Actions != nil || opt.Status != nil
+		if hasHeader {
+			header := ui.Column().Style(s.Align(s.Stretch))
 			if !t.Touch {
 				stylePanelTopBar(header, ui.Element{}, nil, nil)
 			}
 			header.Style(s.Height(t.SettingsHeaderHeight()), s.NoShrink(true)).Children(func() {
-				t.TextRole(ui.Text(title).Style(s.SingleLine(true), s.Ellipsis("…"), s.MinWidth(0), s.Grow(1), s.Shrink(1)), TextUI)
+				bar := ui.Row().Style(s.Width(s.Fill), s.MaxWidth(t.Metrics.settingsPageWidth), s.Grow(1), s.Padding(0, t.Space(4)), s.Gap(t.Space(2)), s.Align(s.Center))
+				if t.Touch {
+					bar.Style(s.AlignSelf(s.Center))
+				}
+				bar.Children(func() {
+					if opt.Back != nil {
+						back := func() { IconButton(IconChevronLeft, text("back")).OnClick(opt.Back) }
+						if opt.BackVisible == nil {
+							back()
+						} else {
+							ui.Show(opt.BackVisible, back)
+						}
+					}
+					title := opt.LiveTitle
+					if title == nil {
+						title = func() string { return opt.Title }
+					}
+					titleText := t.TextRole(ui.Text(title), TextTitle).Style(s.SingleLine(true), s.Ellipsis("…"), s.MinWidth(0), s.Shrink(1))
+					if opt.titleInset {
+						titleText.Style(s.MarginStart(func() float32 {
+							if opt.Back != nil && (opt.BackVisible == nil || opt.BackVisible()) {
+								return 0
+							}
+							return t.Metrics.settingsRowInset
+						}))
+					}
+					if opt.Status != nil {
+						ui.Row().Style(s.Align(s.Center), s.NoShrink(true)).Children(opt.Status)
+					}
+					ui.Box().Style(s.Grow(1), s.MinWidth(0))
+					if opt.Actions != nil {
+						ui.Row().Style(s.NoShrink(true), s.Gap(t.Space(2)), s.Align(s.Center)).Children(opt.Actions)
+					}
+				})
+			})
+		}
+		body := func(view ui.Element) {
+			view.TrackScroll(opt.Scroll).Children(func() {
+				contentColumn := ui.Column().Style(s.Width(s.Fill), s.MaxWidth(t.Metrics.settingsPageWidth), s.Padding(t.Space(4)), s.Gap(t.Space(6)))
+				if t.Touch {
+					top := t.Space(4)
+					if !hasHeader {
+						top = 0
+					}
+					contentColumn.Style(s.AlignSelf(s.Center), s.Padding(top, t.Space(4), t.Space(6)))
+				}
+				contentColumn.Children(content)
+			})
+		}
+		if t.Touch && !hasHeader {
+			slot := ui.Column().Style(s.Grow(1), s.MinHeight(0))
+			margin, top := floatingBarInset(slot)
+			slot.Children(func() { body(ui.ScrollView().Style(s.Grow(1), s.MarginTop(margin), s.PaddingTop(top))) })
+		} else {
+			body(ui.ScrollView().Style(s.Grow(1), s.MinHeight(0)))
+		}
+	})
+}
 
-				if actions != nil {
-					ui.Row().Style(s.NoShrink(true), s.Gap(t.Space(3)), s.Align(s.Center)).Children(actions)
+// SettingSectionOpt 是卡片上方的小标题和下方的说明。
+type SettingSectionOpt struct {
+	Title, Footer string
+	// LiveFooter 是响应式文字说明；返回空串时不占空间。
+	LiveFooter func() string
+	// FooterContent 绘制自定义页脚。
+	FooterContent func()
+	// FooterVisible 为假时不挂载自定义页脚。
+	FooterVisible func() bool
+}
+
+const settingDividerWidth float32 = 1
+const settingInputWidth float32 = 56
+
+// SettingSection 以同一细线绘制卡片的内描边和行间分隔。
+func SettingSection(opt SettingSectionOpt, rows func()) ui.Element {
+	t := GetTheme()
+	caption := func(label string) {
+		t.TextRole(ui.Text(label), TextCaption).Style(s.FontWeight(s.Medium), s.TextColor(t.Colors.TextSecondary), s.MarginX(t.Metrics.settingsRowInset))
+	}
+	return ui.Column().Style(s.Width(s.Fill), s.MinWidth(0), s.Gap(t.Space(2))).Children(func() {
+		if opt.Title != "" {
+			caption(opt.Title)
+		}
+		radius := t.Metrics.RadiusLarge
+		card := ui.Column().Style(s.Width(s.Fill), s.MinWidth(0), s.Gap(settingDividerWidth), s.Radius(radius), s.Background(t.settingsCard), s.Overflow(s.Clip))
+		card.Dividers(s.Rule{Width: settingDividerWidth, Color: t.settingsLine}).DrawOver(func(p *ui.Painter, r ui.Rect) {
+			p.Border(r, t.settingsLine, settingDividerWidth, radius)
+		}).Children(rows)
+		if opt.Footer != "" {
+			caption(opt.Footer)
+		}
+		if opt.LiveFooter != nil {
+			ui.DynamicOn(opt.LiveFooter, func(label string) {
+				if label != "" {
+					caption(label)
 				}
 			})
 		}
-		// 2. 触控内容水平居中，底部跟随系统导航栏和键盘。
-		var view ui.Element
-		if t.Touch {
-			slot := ui.Column().Style(s.Grow(1), s.MinHeight(0))
-			margin, top := floatingBarInset(slot)
-			slot.Children(func() {
-				view = ui.ScrollView().Style(s.Grow(1), s.MarginTop(margin), s.PaddingTop(top))
-			})
-		} else {
-			view = ui.ScrollView().Style(s.Grow(1))
-		}
-		view.Children(func() {
-			column := ui.Column().Style(s.MaxWidth(settingPageMaxWidth), s.Padding(t.Space(4)), s.Gap(t.Space(4)))
-			if t.Touch {
-				const touchSettingsWidth = 640
-				// MyGo 已将贴底滚动视口和滚动范围同时延长一个底部安全区。
-				column.Style(s.Gap(0), s.AlignSelf(s.Center), s.Width(s.Fill), s.MaxWidth(touchSettingsWidth), s.Padding(0, t.Space(4), t.Space(6)))
+		if opt.FooterContent != nil {
+			footer := func() {
+				ui.Column().Style(s.MinWidth(0), s.Gap(0), s.MarginX(t.Metrics.settingsRowInset)).Children(opt.FooterContent)
 			}
-			column.Children(content)
-		})
-	})
-}
-
-// SettingSection 创建设置小节：标题和设置项共用左边距，行间由小节绘制分隔线。
-func SettingSection(title string, rows func(), actions ...func()) ui.Element {
-	// 1. 标题与第一行相距 8，行间没有额外间距。
-	t := GetTheme()
-
-	return ui.Column().Style(s.Gap(t.Space(2))).Children(func() {
-		header := ui.Row().Style(s.Gap(t.Space(2)), s.Align(s.Center))
-		if t.Touch {
-			header.Style(s.Padding(t.Metrics.SectionTop, t.Space(4), 0))
-		}
-		header.Children(func() {
-			label := ui.Text(title).Style(s.SingleLine(true), s.Ellipsis("…"), s.MinWidth(0), s.Grow(1))
-			if t.Touch {
-				t.TextRole(label, TextSection).Style(s.TextColor(t.Colors.TextSecondary))
+			if opt.FooterVisible == nil {
+				footer()
 			} else {
-				t.TextRole(label, TextTitle)
+				ui.Show(opt.FooterVisible, footer)
 			}
-			for _, action := range actions {
-				action()
-			}
-		})
-		// 2. 触控分组内缩行与行间线，末行不追加分隔线。
-		group := ui.Column().Style(s.Gap(0))
-		if t.Touch {
-			group.Style(s.Radius(t.NestedRadius(t.Space(4), 0)), s.Background(t.Colors.Panel), s.Overflow(s.Clip), s.Padding(0, t.Space(4)))
-			group.Children(func() {
-				WithListSeparators(ui.Column().Style(s.Gap(0))).Children(func() {
-					root := ui.Current().Root()
-					previous := windowThemes[root]
-					groupTheme := t
-					groupTheme.Metrics.HighlightInset = 0
-					windowThemes[root] = &groupTheme
-					defer func() { windowThemes[root] = previous }()
-					rows()
-				})
-			})
-		} else {
-			WithListSeparators(group).Children(rows)
 		}
 	})
 }
 
-// FormKind 决定表单控件的排列方式。
-type FormKind uint8
-
-const (
-	FormKindValue     FormKind = iota // 短值、开关或操作按钮。
-	FormKindText                      // 单行或多行文本输入。
-	FormKindSegmented                 // 至多五项的分段选择，更多选项使用普通值行。
-)
-
-// FormRowOpt 由控件种类选择排法，控件自行绑定值与校验。
+// FormRowOpt 描述设置里的一行。除 Open 与 Switch 可同时使用，其余控件必须互斥。
 type FormRowOpt struct {
-	Value              *ui.Signal[string] // 非空时使用 Select 配置，替代自定义 Control。
-	Select             SelectOpt
-	Title, Description string
-	Kind               FormKind
-	Control            func()
+	InputLabel                string
+	SecondInputLabel          string
+	SecondText                *ui.Signal[string]
+	SecondInput               InputOpt
+	RevealPassword, Search    bool
+	Title, Description, Error string
+	LiveError                 func() string
+	Text, Multiline           *ui.Signal[string]
+	Select                    *ui.Signal[string]
+	Switch                    *ui.Signal[bool]
+	Check                     *ui.Signal[bool]
+	CheckMixed                func() bool // 部分选中时显示横线，点击仍选中。
+	Open                      func()
+	Menu                      []MenuItem
+	Link                      string
+	Action                    func()
+	Body                      func()
+	Input                     InputOpt
+	Choices                   SelectOpt
+	Danger                    bool
+	SwitchLabel               string // 分离的开关可用不同的辅助名称。
+	PlainAction               bool
+	Disabled                  func() bool
+	Trailing                  func()
 }
 
-// FormRow 在桌面左右排布；触控下输入独占行宽，短值靠右。
+// FormRow 按内容种类排版，窄卡片只将文本输入移到标题下。
 func FormRow(opt FormRowOpt) ui.Element {
 	t := GetTheme()
-	title, description, control := opt.Title, opt.Description, opt.Control
-	if opt.Value != nil {
-		choices := opt.Select
-		choices.Label = title
-		choices.ShowLabel = true
-		if opt.Kind == FormKindSegmented && canSegment(choices) {
-			if len(choices.Options) < 5 {
-				return formSegments(t, opt.Value, choices)
+	kinds := 0
+	for _, set := range []bool{opt.Text != nil, opt.Multiline != nil, opt.Select != nil, opt.Switch != nil, opt.Check != nil, opt.Open != nil, opt.Menu != nil, opt.Action != nil, opt.Body != nil, opt.Link != ""} {
+		if set {
+			kinds++
+		}
+	}
+	if kinds > 1 && !(kinds == 2 && opt.Open != nil && opt.Switch != nil) {
+		panic("kit: a form row may have only one control")
+	}
+	if opt.Open != nil && opt.Switch != nil {
+		return splitSettingSwitch(t, opt)
+	}
+	minHeight := t.Metrics.settingsRowHeight
+	if opt.Title != "" && (opt.Description != "" || opt.Error != "") {
+		minHeight = t.Metrics.settingsDoubleHeight
+	}
+	if opt.Text != nil {
+		return settingTextRow(t, opt)
+	}
+	if opt.Body != nil && opt.Title == "" {
+		minHeight = t.Metrics.settingsInsetHeight + 2*t.Metrics.cardControlInset
+	}
+	descUnderTitle := opt.Multiline == nil && opt.Title != "" && opt.Error == "" && opt.Description != ""
+	interactive := opt.Open != nil || opt.Menu != nil || opt.Action != nil || opt.Link != ""
+	var row ui.Element
+	if interactive {
+		row = ui.ButtonBase().FocusRing(false).Label(opt.Title).Description(opt.Description)
+		styleButtonCursor(row)
+		styleSettingsRow(t, row)
+		if opt.Link != "" {
+			context := ui.Current()
+			row.Role(ui.RoleLink).OnClick(func() { context.OpenURL(opt.Link) })
+		}
+		if opt.Open != nil {
+			row.OnClick(opt.Open)
+		}
+		if opt.Action != nil {
+			row.OnClick(opt.Action)
+		}
+		if opt.Menu != nil {
+			MenuButton(row, opt.Menu)
+		}
+	} else {
+		row = ui.Column()
+	}
+	inset, d := t.Metrics.settingsRowInset, t.Metrics.cardControlInset
+	vertical := t.Space(1)
+	if descUnderTitle {
+		vertical = 0
+	}
+	if opt.Multiline != nil {
+		vertical = (minHeight - t.Typography.UILineHeight) / 2
+	} else if opt.Body != nil && opt.Title == "" {
+		vertical = d
+	}
+	row.Style(s.Direction(s.Vertical), s.Width(s.Fill), s.MinWidth(0), s.MinHeight(minHeight), s.Padding(vertical, inset), s.Gap(t.Space(1)), s.Justify(s.Center), s.Align(s.Stretch), s.Radius(0))
+	if opt.Disabled != nil {
+		row.Disabled(opt.Disabled)
+	}
+	return row.Children(func() {
+		if opt.Title != "" || opt.Select != nil || opt.Switch != nil || opt.Check != nil || opt.Trailing != nil {
+			var icon *ui.SVG
+			switch {
+			case opt.Open != nil:
+				icon = IconChevronRight
+			case opt.Menu != nil:
+				icon = IconChevronDown
+			case opt.Link != "":
+				icon = IconArrowUpRight
 			}
-			// 五段等宽，按最长标签和实际容器宽度决定是否平铺。
-			maxLabel := float32(0)
-			font := s.Of(s.Font(t.Typography.Font), s.FontSize(t.Typography.BodySize))
-			for _, choice := range choices.Options {
-				maxLabel = max(maxLabel, ui.ShapeText(choice.Label, font, 0).Width)
+			gap := t.Space(2)
+			if icon != nil && opt.Trailing != nil {
+				gap = settingChevronGap(t, icon)
 			}
-			required := float32(len(choices.Options)) * max(t.Metrics.MinTargetSize, maxLabel+2*t.ControlInset())
-			host := ui.Column().Style(s.Width(s.Fill), s.MinWidth(0))
-			size := host.Size()
-			return host.Children(func() {
-				ui.DynamicOn(func() bool { return size.Get().Width >= required }, func(fits bool) {
-					var row ui.Element
-					if fits {
-						row = formSegments(t, opt.Value, choices)
-					} else {
-						opt.Kind = FormKindValue
-						row = FormRow(opt)
+			primary := ui.Row().Style(s.MinWidth(0), s.Align(s.Center), s.Gap(gap))
+			primary.Children(func() {
+				if opt.Title != "" {
+					ink := t.Colors.Text
+					if opt.Danger {
+						ink = t.Colors.Danger
+					} else if opt.Action != nil && !opt.PlainAction {
+						ink = t.Colors.Accent
 					}
-					row.OnChange(func() { host.SetChanged() })
-				})
+					label := ui.Column().Style(s.MinWidth(0), s.Gap(0), s.Shrink(1), s.Grow(1))
+					label.Children(func() {
+						t.TextRole(ui.Text(opt.Title), TextUI).Style(s.TextColor(ink), s.SingleLine(true), s.Ellipsis("…"), s.MinWidth(0))
+						if descUnderTitle {
+							label.Style(s.Gap(t.Space(1)), s.PaddingY(t.settingTwoLinePadding()))
+							RowDescription(opt.Description).Style(s.MinWidth(0), s.BreakAll(true))
+						}
+					})
+				}
+				if opt.Trailing != nil {
+					ui.Row().Style(s.Align(s.Center), s.NoShrink(true), s.Gap(t.Space(2))).Children(opt.Trailing)
+				}
+				var control ui.Element
+				switch {
+				case opt.Select != nil:
+					choices := opt.Choices
+					choices.Label, choices.ShowLabel, choices.Bordered = opt.Title, false, false
+					control = selectControl(opt.Select, choices, true).Style(s.MaxWidth(s.Percent(60)), s.MinWidth(0), s.Shrink(1))
+				case opt.Switch != nil:
+					control = switchControl(opt.Switch, "", true)
+				case opt.Check != nil:
+					control = checkboxControl(opt.Check, "", true, nil, opt.CheckMixed)
+				case icon != nil:
+					size := t.RowIcons().Chevron
+					settingTrailingIcon(icon, size, t.Colors.TextSecondary)
+				}
+				if control.Valid() {
+					label := opt.Title
+					if opt.Switch != nil {
+						label = cmp.Or(opt.SwitchLabel, label)
+					}
+					control.Label(label).Description(opt.Description).Error(opt.Error).OnChange(func() { row.SetChanged() })
+					if opt.Disabled != nil {
+						control.Disabled(opt.Disabled)
+					}
+				}
 			})
 		}
-		row := Select(opt.Value, choices).Style(s.Width(s.Fill), s.AlignSelf(s.Stretch))
-		if t.Touch {
-			row.Style(s.Height(t.Metrics.RowHeight), s.Padding(0, t.Metrics.HighlightInset))
+		if opt.Multiline != nil {
+			input := opt.Input
+			input.Role = InputRoleEmbedded
+			area := TextAreaWith(opt.Multiline, input).Lines(3, 12)
+			area.Label(cmp.Or(opt.InputLabel, opt.Title))
+			area.OnChange(func() { row.SetChanged() })
+			if opt.Disabled != nil {
+				area.Disabled(opt.Disabled)
+			}
 		}
-		return row
-	}
-	if t.Touch && opt.Kind == FormKindText {
-		return ui.Column().Style(s.Padding(t.Space(3), 0), s.Gap(t.Metrics.FieldGap), s.Align(s.Stretch)).Children(func() {
-			if title != "" {
-				RowDescription(title)
-			}
-			// 只在本行创建输入控件时应用分组内嵌外观。
-			root := ui.Current().Root()
-			previous := windowThemes[root]
-			embedded := t
-			embedded.formInput = true
-			windowThemes[root] = &embedded
-			defer func() { windowThemes[root] = previous }()
-			control()
-			if description != "" {
-				RowDescription(description)
-			}
-		})
-	}
-	if t.Touch {
-		return ui.Column().Style(s.MinHeight(t.Metrics.HeaderHeight), s.Padding(t.Space(3), 0), s.Gap(t.Metrics.FieldGap), s.Justify(s.Center)).Children(func() {
-			ui.Row().Style(s.Align(s.Center), s.Gap(t.Space(2))).Children(func() {
-				RowTitle(title).Style(s.SingleLine(true), s.Ellipsis("…"), s.Grow(1), s.Shrink(1), s.MinWidth(0))
-				ui.Row().Style(s.MaxWidth(s.Percent(60)), s.MinWidth(0), s.Gap(t.Space(2)), s.Align(s.Center), s.Justify(s.End)).Children(control)
-			})
-			if description != "" {
-				RowDescription(description).Style(s.Width(s.Fill))
-			}
-		})
-	}
-	// 2. 桌面模式下说明与标题同列，右侧控件保持原宽。
-	return ui.Row().Style(s.MinHeight(t.Metrics.HeaderHeight), s.Padding(t.Space(2), 0), s.Gap(t.Space(4)), s.Align(s.Center)).Children(func() {
-		ui.Column().Style(s.Grow(1), s.Shrink(1), s.MinWidth(0)).Children(func() {
-			RowTitle(title)
-			if description != "" {
-				RowDescription(description)
-			}
-		})
 
-		if opt.Kind == FormKindText {
-			const fieldMinWidth = 240
-			ui.Column().Style(s.Grow(1), s.MinWidth(fieldMinWidth), s.Align(s.Stretch)).Children(control)
-		} else {
-			ui.Row().Style(s.NoShrink(true), s.Gap(t.Space(2)), s.Justify(s.End), s.Align(s.Center)).Children(func() {
-				root := ui.Current().Root()
-				previous := windowThemes[root]
-				valueTheme := t
-				valueTheme.formValue = true
-				windowThemes[root] = &valueTheme
-				defer func() { windowThemes[root] = previous }()
-				control()
-			})
+		if opt.Body != nil {
+			ui.Column().Style(s.MinWidth(0), s.Width(s.Fill), s.Gap(t.Space(2))).Children(opt.Body)
+		}
+		if opt.Error != "" {
+			FieldMessage(MessageError, opt.Error)
+		} else if opt.Description != "" && !descUnderTitle {
+			FieldMessage(MessageDescription, opt.Description)
 		}
 	})
 }
 
 // Stepper 用行级加减按钮调整整数，达到上下限时禁用对应按钮。
 func Stepper(value *ui.Signal[int], min, max int, suffix ...string) ui.Element {
-	t := GetTheme()
 	unit := ""
 	if len(suffix) > 0 {
 		unit = suffix[0]
 	}
+	return stepper(value, min, max, func(v int) string { return strconv.Itoa(v) + unit })
+}
+
+// StepperOptions 以加减按钮在有限档位间调整，值是当前档位的下标。
+func StepperOptions(value *ui.Signal[int], labels []string) ui.Element {
+	return stepper(value, 0, len(labels)-1, func(v int) string { return labels[v] })
+}
+
+func stepper(value *ui.Signal[int], min, max int, label func(int) string) ui.Element {
+	t := GetTheme()
 	row := ui.Row().Style(s.Align(s.Center), s.NoShrink(true))
 	return row.Children(func() {
 		button := func(icon *ui.SVG, label string, delta int, disabled func() bool) {
-			IconButtonWith(icon, label, IconButtonOpt{Size: IconButtonRow}).Disabled(disabled).OnClick(func() { value.Set(value.Peek() + delta); row.SetChanged() })
+			var control ui.Element
+			if delta > 0 {
+				control = SettingIconButton(icon, label)
+			} else {
+				control = IconButtonWith(icon, label, IconButtonOpt{Size: IconButtonRow})
+			}
+			control.Disabled(disabled).OnClick(func() { value.Set(value.Peek() + delta); row.SetChanged() })
 		}
 		button(IconMinus, "−", -1, func() bool { return value.Get() <= min })
-		t.TextRole(ui.Text(func() string { return strconv.Itoa(value.Get()) + unit }), TextUI).Style(s.Font(t.Typography.MonoFont), s.MinWidth(t.Space(8)+t.Space(2)), s.TextAlign(s.Center), s.SingleLine(true))
+		t.TextRole(ui.Text(func() string { return label(value.Get()) }), TextUI).Style(s.Font(t.Typography.MonoFont), s.MinWidth(t.Space(8)+t.Space(2)), s.TextAlign(s.Center), s.SingleLine(true))
 		button(IconPlus, "+", 1, func() bool { return value.Get() >= max })
 	})
+}
+
+// SettingNoticeLink 绘制卡片下方带操作的警告说明。
+func SettingNoticeLink(message, link string, action func()) {
+	t := GetTheme()
+	ui.Row().Style(s.Wrap(true), s.Gap(t.Space(1)), s.Align(s.Center)).Children(func() {
+		FieldMessage(MessageDescription, message)
+		LinkWithRole(link, TextCaption).OnClick(action)
+	})
+}
+
+// styleSettingsRow 使用卡片裁剪悬停底色，并沿同一条边显示键盘焦点。
+func styleSettingsRow(t Theme, row ui.Element) {
+	row.Draw(func(p *ui.Painter, r ui.Rect) {
+		if p.Disabled() {
+			return
+		}
+		switch {
+		case p.Pressed():
+			p.Fill(r, t.Colors.ActiveOverlay, 0)
+		case p.Hovered():
+			p.Fill(r, t.Colors.HoverOverlay, 0)
+		}
+	}).DrawOver(func(p *ui.Painter, r ui.Rect) {
+		if row.FocusVisible() && !p.Disabled() {
+			p.Border(r, t.Colors.BorderFocused, 1, t.Metrics.RadiusLarge)
+		}
+	})
+}
+
+// settingIconEndGap 是 24 点图标视框右缘与描边之间的空白。
+func settingIconEndGap(icon *ui.SVG, size float32) float32 {
+	switch icon {
+	case IconChevronRight:
+		return size * 8.25 / 24
+	case IconChevronDown:
+		return size * 5.25 / 24
+	case IconArrowUpRight:
+		return size * 6.25 / 24
+	default:
+		return 0
+	}
+}
+
+func settingTrailingIcon(icon *ui.SVG, size float32, ink s.Color) ui.Element {
+	return ui.Icon(icon).Style(s.Width(size), s.Height(size), s.NoShrink(true), s.TextColor(ink), s.MarginEnd(-settingIconEndGap(icon, size)))
+}
+
+// settingChevronGap 对齐文字末尾到箭头描边的距离。
+func settingChevronGap(t Theme, icon *ui.SVG) float32 {
+	return t.Space(2) - settingIconEndGap(icon, t.RowIcons().Chevron)
+}
+
+// SettingValue 绘制正文字号的次要色行尾值。
+func SettingValue(value string) ui.Element {
+	t := GetTheme()
+	return t.TextRole(ui.Text(value), TextUI).Style(s.TextColor(t.Colors.TextSecondary), s.SingleLine(true), s.Ellipsis("…"))
+}
+
+// splitSettingSwitch 保持详情入口和即时开关为两个独立的点击目标。
+func splitSettingSwitch(t Theme, opt FormRowOpt) ui.Element {
+	row := ui.Row().Style(s.Width(s.Fill), s.MinWidth(0), s.Align(s.Stretch))
+	return row.Children(func() {
+		FormRow(FormRowOpt{Title: opt.Title, Description: opt.Description, Action: opt.Open, PlainAction: true}).Style(s.Width(0), s.Grow(1), s.Shrink(1))
+		ui.Box().Style(s.Width(settingDividerWidth), s.NoShrink(true), s.Background(t.settingsLine))
+		ui.Row().Style(s.PaddingX(t.Metrics.settingsRowInset), s.Align(s.Center), s.NoShrink(true)).Children(func() {
+			control := switchControl(opt.Switch, "", true).Label(cmp.Or(opt.SwitchLabel, opt.Title)).OnChange(func() { row.SetChanged() })
+			if opt.Disabled != nil {
+				control.Disabled(opt.Disabled)
+			}
+		})
+	})
+}
+
+// settingTwoLinePadding 给标题和一行说明上下留相等空间。
+func (t Theme) settingTwoLinePadding() float32 {
+	return (t.Metrics.settingsDoubleHeight - t.Typography.UILineHeight - t.Typography.CaptionLineHeight - t.Space(1)) / 2
+}
+
+// settingTextRow 按卡片宽度切换单行输入的底色、排布和标签，不重建输入控件。
+func settingTextRow(t Theme, opt FormRowOpt) ui.Element {
+	const narrowWidth = 476
+	m, ty := t.Metrics, t.Typography
+	inset, d := m.settingsRowInset, m.cardControlInset
+	row := ui.Column().Style(s.Width(s.Fill), s.MinWidth(0), s.Justify(s.Center))
+	size := row.Size()
+	narrow := func() bool { return size.Get().Width < narrowWidth }
+	paired, named := opt.SecondText != nil, opt.Title != ""
+	height := t.Metrics.settingsInsetHeight
+	errorText := func() string {
+		if opt.LiveError != nil {
+			return opt.LiveError()
+		}
+		return opt.Error
+	}
+	message := func() string { return cmp.Or(errorText(), opt.Description) }
+	hasMessage := func() bool { return message() != "" }
+	wideHeight := height + 2*d
+	row.Style(s.Padding(d), s.MinHeight(wideHeight), s.When(narrow, s.MinHeight(m.settingsRowHeight), s.Padding(0, d, 0, inset)))
+	if named || paired {
+		row.Style(s.When(narrow, s.MinHeight(m.settingsDoubleHeight)))
+	}
+	row.Style(s.When(func() bool { return narrow() && (named || hasMessage()) }, s.PaddingY(t.settingTwoLinePadding())))
+	if opt.Trailing == nil && !opt.Search && !opt.RevealPassword {
+		row.Style(s.When(narrow, s.PaddingEnd(inset)))
+	}
+	if opt.Disabled != nil {
+		row.Disabled(opt.Disabled)
+	}
+	return row.Children(func() {
+		var first *ui.TextInputElement
+		var focused ui.Signal[bool]
+		row.OnClick(func() {
+			if narrow() && !opt.Input.ReadOnly {
+				first.Focus()
+			}
+		})
+		ui.Row().Style(s.Align(s.Center), s.Gap(t.Space(2)), s.MinWidth(0)).Children(func() {
+			fields := ui.Row().Style(s.MinWidth(0), s.Grow(1), s.Align(s.Center), s.Gap(t.Space(2)), s.When(narrow, s.Direction(s.Vertical), s.Align(s.Stretch), s.Gap(0)))
+			fields.Children(func() {
+				if named {
+					t.TextRole(ui.Text(opt.Title), TextUI).Style(s.MarginStart(inset-d), s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.Ellipsis("…"), s.When(narrow,
+						s.MarginStart(0), s.MarginBottom(t.Space(1)), s.Grow(0), s.FontSize(ty.CaptionSize), s.FixedLineHeight(ty.CaptionLineHeight)), s.TextColor(func() s.Color {
+						if !narrow() {
+							return t.Colors.Text
+						}
+						if errorText() != "" || opt.Input.Invalid || opt.Input.DynamicInvalid != nil && opt.Input.DynamicInvalid() {
+							return t.Colors.Danger
+						}
+						if focused.Get() {
+							return t.Colors.Accent
+						}
+						return t.Colors.TextSecondary
+					}))
+				}
+				pair := ui.Row().Style(s.Align(s.Center), s.MinWidth(0), s.Grow(1), s.Gap(t.Space(2)), s.When(narrow, s.Direction(s.Vertical), s.Align(s.Stretch), s.Grow(0), s.Gap(0)))
+				if named {
+					pair.Style(s.Width(s.Percent(settingInputWidth)), s.Grow(0), s.When(narrow, s.Width(s.Fill)))
+				}
+				pair.Children(func() {
+					fieldHeight := m.settingsRowHeight
+					if paired {
+						fieldHeight = m.settingsDoubleHeight / 2
+					} else if named || opt.Error != "" || opt.LiveError != nil || opt.Description != "" {
+						fieldHeight = ty.UILineHeight
+					}
+					field := func(value *ui.Signal[string], label string, input InputOpt, trailing float32) *ui.TextInputElement {
+						input.Role, input.settingFlat = inputRoleSetting, narrow
+						el := textInputWith(value, input, m.IconRow, trailing)
+						el.Label(cmp.Or(label, input.Placeholder)).Style(s.Height(height), s.Grow(1), s.MinWidth(0), s.When(narrow, s.Grow(0), s.Width(s.Fill), s.CaretColor(t.Colors.Accent)))
+						el.Style(s.Height(func() float32 {
+							if !narrow() {
+								return height
+							}
+							if !named && !paired && !hasMessage() {
+								return m.settingsRowHeight
+							}
+							return fieldHeight
+						}))
+						el.OnChange(func() { row.SetChanged() })
+						return el
+					}
+					input := opt.Input
+					invalid := input.DynamicInvalid
+					input.DynamicInvalid = func() bool { return errorText() != "" || invalid != nil && invalid() }
+					if opt.Search {
+						input.Leading = IconSearch
+					}
+					label := cmp.Or(opt.InputLabel, opt.Title)
+					switch {
+					case opt.Search:
+						first = field(opt.Text, label, input, t.IconButtonStyle(IconButtonRow).Target)
+						SettingIconButton(IconX, text("clearSearch")).KeepFocus().Hidden(func() bool { return opt.Text.Get() == "" }).
+							Style(s.MarginEnd(0), s.Position(s.Absolute), s.InsetEnd(0), s.Top(0), s.Bottom(0), s.Height(s.Auto)).
+							OnClick(func() { opt.Text.Set(""); row.SetChanged() })
+					default:
+						first = field(opt.Text, label, input, 0)
+					}
+					first.Description(opt.Description).Error(errorText).OnFocus(focused.Set)
+
+					if paired {
+						// 两个输入各占半行，文字向中间靠拢。
+						nameInset := fieldHeight - ty.UILineHeight - t.Space(1)
+						valueInset := fieldHeight - ty.CaptionLineHeight - t.Space(1)
+						first.Style(s.When(narrow, s.PaddingTop(nameInset)))
+						field(opt.SecondText, opt.SecondInputLabel, opt.SecondInput, 0).Style(s.When(narrow, s.PaddingBottom(valueInset), s.TextColor(t.Colors.TextSecondary)))
+					}
+				})
+			})
+			if opt.Trailing != nil || opt.RevealPassword {
+				tools := ui.Row().Style(s.NoShrink(true), s.Align(s.Center), s.MarginEnd(inset-d))
+				if named && opt.RevealPassword {
+					slot := min(t.IconButtonStyle(IconButtonRow).Target, m.RowHeight)
+					tools.Style(s.When(narrow, s.MarginY(-max(0, slot-ty.UILineHeight-ty.CaptionLineHeight-t.Space(1))/2)))
+				}
+				tools.Children(func() {
+					if opt.Trailing != nil {
+						opt.Trailing()
+					}
+					if opt.RevealPassword {
+						var revealed ui.Signal[bool]
+						first.Password(func() bool { return !revealed.Get() })
+						buttonLabel := func() string {
+							if revealed.Get() {
+								return text("hidePassword")
+							}
+							return text("showPassword")
+						}
+						settingIconButton(IconEye, buttonLabel(), func() *ui.SVG {
+							if revealed.Get() {
+								return IconEyeOff
+							}
+							return IconEye
+						}).Label(buttonLabel).KeepFocus().OnClick(func() { revealed.Set(!revealed.Peek()) })
+					}
+				})
+			}
+		})
+		ui.DynamicOn(message, func(message string) {
+			if message == "" {
+				return
+			}
+			kind := MessageDescription
+			if ui.Untrack(errorText) != "" {
+				kind = MessageError
+			}
+			FieldMessage(kind, message).Style(s.MarginTop(t.Space(1)), s.MarginStart(func() float32 {
+				if narrow() {
+					return 0
+				}
+				start := inset - d
+				if named {
+					start += (size.Get().Width - 2*d) * (1 - settingInputWidth/100)
+				}
+				return start
+			}), s.MarginEnd(inset-d))
+		})
+	})
+}
+
+// SettingCheckmark 标识设置卡片中已选中的项目。
+func SettingCheckmark() ui.Element {
+	t := GetTheme()
+	return ui.Icon(IconCheck).Style(s.Width(t.Metrics.IconRow), s.Height(t.Metrics.IconRow), s.TextColor(t.Colors.Accent), s.NoShrink(true))
 }

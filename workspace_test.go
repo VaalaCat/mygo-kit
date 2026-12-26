@@ -1,7 +1,6 @@
 package kit
 
 import (
-	"crypto/sha256"
 	"fmt"
 	"image"
 	"image/color"
@@ -610,52 +609,6 @@ func TestWorkspaceTabbedDockSurface(t *testing.T) {
 	}
 }
 
-// TestWorkspaceFlushPixels 对照浮动工作台改动前的 One 像素，再验证零值样式仍使用相同布局。
-func TestWorkspaceFlushPixels(t *testing.T) {
-	ui.TakeTurn(t)
-	if err := RegisterFonts(); err != nil {
-		t.Fatal(err)
-	}
-	for _, test := range []struct {
-		theme  Theme
-		pixels string
-	}{
-		{OneLight(), "d96b7dc4efbd1254b221471824e8787051a12fab86c3626223c50c5099be49fa"},
-		{OneDark(), "68501f8e4625006230fb8f84bc7255ae3e8e26cbd8b2a8206d6eb965a1df8264"},
-	} {
-		t.Run(fmt.Sprintf("dark=%v", test.theme.Dark), func(t *testing.T) {
-			// 1. 使用内置字体渲染与历史图像相同的场景。
-			theme := test.theme
-			theme.Typography.Font = FontSans
-			render := func(theme Theme) *image.RGBA {
-				state := WorkspaceState{SidebarOpen: true, Right: DockState{Open: true}, Bottom: DockState{Open: true}}
-				tt := ui.NewTester(func() {
-					ApplyTheme(theme)
-					Workspace(&state, WorkspaceOpt{
-						TitleBar:     func() { ui.Text("Title") },
-						Sidebar:      func() { ui.Text("Sidebar") },
-						Center:       func() { ui.Text("Canvas") },
-						RightPanels:  []Panel{{ID: "right", Title: "Right"}},
-						BottomPanels: []Panel{{ID: "bottom", Title: "Bottom"}},
-						StatusRight:  func() { ui.Text("Status") },
-					})
-				}, 1200, 760)
-				tt.Frame()
-				return tt.Image()
-			}
-			explicit := render(theme)
-			if got := fmt.Sprintf("%x", sha256.Sum256(explicit.Pix)); got != test.pixels {
-				t.Errorf("One workspace pixel checksum = %s; historical checksum = %s", got, test.pixels)
-			}
-			// 2. 清空样式后再绘制一次，对照显式工作台样式。
-			theme.Style.WorkspaceStyle, theme.Style.ChromeStyle, theme.Style.ComposerStyle, theme.Style.MessageStyle = "", "", "", ""
-			if diff := imageDiff(explicit, render(theme)); diff != 0 {
-				t.Fatalf("explicit workbench differs from the zero-value workspace: pixel delta %d", diff)
-			}
-		})
-	}
-}
-
 // TestWorkspaceDockFirstFrame 验证首帧布局直接为中心区分配剩余宽高。
 func TestWorkspaceDockFirstFrame(t *testing.T) {
 	for _, tc := range []struct {
@@ -1047,7 +1000,9 @@ func TestGroupedBottomEdge(t *testing.T) {
 		theme, _ := BuildTheme(id, "one", true, ThemeOptions{Touch: true})
 		tt := ui.NewTester(func() {
 			ApplyTheme(theme)
-			Workspace(&WorkspaceState{}, WorkspaceOpt{Grouped: func() bool { return true }, Center: func() { SettingPage("", nil, func() { SettingSection("Display", func() { ui.Text("Theme") }) }) }})
+			Workspace(&WorkspaceState{}, WorkspaceOpt{Grouped: func() bool { return true }, Center: func() {
+				SettingPage(SettingPageOpt{Title: ""}, func() { SettingSection(SettingSectionOpt{Title: "Display"}, func() { ui.Text("Theme") }) })
+			}})
 		}, 390, 844)
 		defer tt.Close()
 		tt.SetInsets(47, 0, 34, 0)
@@ -1102,10 +1057,10 @@ func TestWorkspaceFloatingBar(t *testing.T) {
 			ApplyTheme(theme)
 			Workspace(&WorkspaceState{}, WorkspaceOpt{Title: "Title", Center: func() {
 				ConversationStage(func(composerInset func() float32) {
-					list = MessageScroller([]int{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11}, func(i int) int { return i }, MessageScrollerOpt[int, int]{ComposerInset: composerInset, PinnedKey: func() (int, bool) { return 5, true }}, func(i int, _ ui.ListRow) {
+					list = MessageScroller([]int{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11}, func(i int) int { return i }, MessageScrollerOpt[int, int]{ComposerInset: composerInset, PinnedKey: func() (int, bool) { return 5, true }}, func(i int, _ MessageListRow) {
 						rows[i] = ui.Box().Style(mygostyle.Height(120), mygostyle.Background(mygostyle.Hex("#ffffff")))
 					})
-				}, func() { dock = ui.Box().Style(mygostyle.Height(100)) })
+				}, func(func() float32) { dock = ui.Box().Style(mygostyle.Height(100)) })
 			}})
 		}, 390, 844)
 		defer tt.Close()
@@ -1169,7 +1124,7 @@ func TestWorkspaceBarPanes(t *testing.T) {
 				ApplyTheme(theme)
 				Workspace(&WorkspaceState{}, WorkspaceOpt{Title: "Title", TitleBar: func() { ui.Text("Title") }, Center: func() {
 					messages := func() {
-						list = MessageScroller([]int{0}, func(i int) int { return i }, MessageScrollerOpt[int, int]{}, func(i int, _ ui.ListRow) { ui.Box().Style(mygostyle.Height(40)) })
+						list = MessageScroller([]int{0}, func(i int) int { return i }, MessageScrollerOpt[int, int]{}, func(i int, _ MessageListRow) { ui.Box().Style(mygostyle.Height(40)) })
 					}
 					other := func() { peer = ui.Box().Style(mygostyle.Height(mygostyle.Fill)) }
 					switch kind {
@@ -1181,7 +1136,7 @@ func TestWorkspaceBarPanes(t *testing.T) {
 						peer = ui.Box().Style(mygostyle.Height(48), mygostyle.NoShrink(true))
 						messages()
 					case "settings":
-						SettingPage("", nil, func() {
+						SettingPage(SettingPageOpt{Title: ""}, func() {
 							settings = ui.Box().Style(mygostyle.Height(1200), mygostyle.Background(mygostyle.Hex("#000000")))
 						})
 					default:

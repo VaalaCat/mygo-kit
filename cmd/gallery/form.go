@@ -60,25 +60,25 @@ func init() {
 	register(page{name: "Settings form", order: 53, view: func() {
 		theme := kit.GetTheme()
 		options := []kit.SelectOption{{Value: "One Light", Label: "One Light"}, {Value: "One Dark", Label: "One Dark"}}
-		kit.SettingPage(t("Settings"), func() {
+		kit.SettingPage(kit.SettingPageOpt{Title: t("Settings"), Actions: func() {
 			kit.Button(t("Revert"))
 			kit.PrimaryButton(t("Apply"))
-		}, func() {
-			kit.SettingSection(t("General"), func() {
-				kit.FormRow(kit.FormRowOpt{Title: t("Appearance"), Description: t("System follows the operating system."), Kind: kit.FormKindValue, Control: func() {
+		}}, func() {
+			kit.SettingSection(kit.SettingSectionOpt{Title: t("General")}, func() {
+				kit.FormRow(kit.FormRowOpt{Title: t("Appearance"), Description: t("System follows the operating system."), Body: func() {
 					kit.Segmented(settingsAppearance, []string{t("System"), t("Light"), t("Dark")}).Label(t("Appearance"))
 				}})
-				kit.FormRow(kit.FormRowOpt{Title: t("Color theme"), Description: "", Kind: kit.FormKindValue, Control: func() {
+				kit.FormRow(kit.FormRowOpt{Title: t("Color theme"), Description: "", Body: func() {
 					kit.Select(settingsTheme, kit.SelectOpt{Bordered: true, Options: options}).Label(t("Color theme")).Style(s.Width(theme.Space(40)))
 				}})
-				kit.FormRow(kit.FormRowOpt{Title: t("Reduce motion"), Description: t("Turns off transitions and spinners."), Kind: kit.FormKindValue, Control: func() {
+				kit.FormRow(kit.FormRowOpt{Title: t("Reduce motion"), Description: t("Turns off transitions and spinners."), Body: func() {
 					kit.Switch(settingsReduceMotion, "").Label(t("Reduce motion"))
 				}})
-				kit.FormRow(kit.FormRowOpt{Title: t("Notify when a turn finishes"), Description: "", Kind: kit.FormKindValue, Control: func() {
+				kit.FormRow(kit.FormRowOpt{Title: t("Notify when a turn finishes"), Description: "", Body: func() {
 					kit.Switch(settingsNotify, "").Label(t("Notify"))
 				}})
 			})
-			kit.SettingSection(t("Model provider"), func() {
+			kit.SettingSection(kit.SettingSectionOpt{Title: t("Model provider")}, func() {
 				ui.Column().Style(s.Padding(theme.Space(3)), s.Gap(theme.Space(4))).Children(func() {
 					kit.Field(kit.FieldOpt{Label: t("Provider ID")}, func() ui.Element {
 						return kit.TextInputWith(settingsProviderID, kit.InputOpt{ReadOnly: true}).Element

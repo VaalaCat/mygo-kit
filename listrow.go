@@ -10,15 +10,14 @@ type ListRowOpt struct {
 	ReserveIconSlot bool // 同组有图标时，纯文字行保留相同的前导位。
 	Group           bool // 分组头由展开状态确定箭头。
 	Expanded        bool
+	LiveExpanded    func() bool   // 非空时原位更新分组箭头和展开状态。
 	Meta            string        // 与标题同行的元信息。
 	LiveMeta        func() string // 非空时替代 Meta，原位更新文字。
 	Buttons         []IconAction  // 行尾最多两项操作。
 
 	// PopoverHighlight 是浮层中各行共用的高亮项；为空时按普通列表行绘制。
 	PopoverHighlight *ui.Signal[ui.Element]
-	// Setting 使用设置小节的齐边样式。
-	Setting bool
-	Dialog  bool // 弹窗列表在窄屏下沿用底部面板的操作列。
+	Dialog           bool // 弹窗列表在窄屏下沿用底部面板的操作列。
 	// Icon 是行首图标，14，画在 16 宽的图标位中央；为空时不留图标位。
 	Icon *ui.SVG
 	// Leading 绘制固定 16 宽的前置位，替代 Icon；空函数仍保留位置。
@@ -62,15 +61,25 @@ func PanelListRow(opt ListRowOpt) ui.Element {
 }
 
 func listRow(opt ListRowOpt, panel bool) ui.Element {
-	// 1. 行高、缩进和内边距：文字起点在 12 加每级 16；有图标按钮时右侧留 8（按钮自带 7 内留白且避开 3~7 的悬浮滚动条），无按钮留 12。
+	// 1. 文字沿用列表内边距；桌面单行操作以实际高亮底框计算留白。
 	t := GetTheme()
 	height, top := t.Metrics.RowHeight, float32(0)
 	if opt.Description != "" {
 		height, top = t.Metrics.DoubleRowHeight, t.Space(1)
 	}
+	popover := opt.PopoverHighlight != nil
+	inset, radius := t.Metrics.RowHighlightInset, t.Metrics.Radius
+	if panel {
+		inset, radius = 0, t.Metrics.PanelListRadius
+	}
+	actionLayout := t.RowActionLayout(height, inset, radius)
 	right := t.RowInset()
+	alignActions := len(opt.Buttons) > 0 && opt.Description == "" && !popover
 	if len(opt.Buttons) > 0 {
 		right = t.Metrics.RowActionInset
+		if alignActions {
+			right = actionLayout.EndInset
+		}
 		if opt.Dialog && t.Touch && t.isSheetDialog(ui.Current().Size().Peek().Width) {
 			right = 0
 		}
@@ -91,25 +100,15 @@ func listRow(opt ListRowOpt, panel bool) ui.Element {
 		return ui.RichText(func() { ui.Text(opt.LiveTitle); ui.Text(opt.TitleSuffix).Style(s.TextColor(t.Colors.TextSecondary)) })
 	}
 
-	popover := opt.PopoverHighlight != nil
-	setting := !popover && opt.Setting
 	if popover {
 		stylePopupRow(&t, row, opt.Description != "")
 	} else {
 		left := t.RowInset()
-		if setting && !t.Touch {
-			left, right = 0, 0
-		}
 
 		row.Style(s.Height(height), s.Padding(top, right, top, left+float32(opt.Depth)*t.Metrics.RowIndent))
 	}
 	if popover {
 		StylePopoverRow(row, opt.Selected, opt.PopoverHighlight)
-	} else if setting {
-		row.Checked(opt.Selected).FocusRing(false)
-		styleButtonCursor(row)
-		// 分组外框裁剪首尾行；行自身只负责主题指定的高亮圆角。
-		styleSurfaceInteraction(t, row, opt.Selected, -t.Metrics.GroupHighlightOutset, t.Metrics.GroupHighlightRadius, false)
 	} else if panel {
 		StylePanelListRow(row, opt.Selected)
 	} else {
@@ -118,12 +117,20 @@ func listRow(opt ListRowOpt, panel bool) ui.Element {
 	// 2. 操作按钮是否显示在构建子元素之前确定，避免本帧子元素改变悬停判断。
 	row.Children(func() {
 		if opt.Group {
-			icon := IconChevronRight
-			if opt.Expanded {
-				icon = IconChevronDown
+			if opt.LiveExpanded != nil {
+				ListRowIconSlot().Children(func() {
+					size := t.RowIcons().Leading
+					DisclosureChevron(opt.LiveExpanded).Style(s.Width(size), s.Height(size), s.TextColor(t.Colors.TextSecondary))
+				})
+				row.Expanded(opt.LiveExpanded)
+			} else {
+				icon := IconChevronRight
+				if opt.Expanded {
+					icon = IconChevronDown
+				}
+				iconSlot(icon, t.Colors.TextSecondary)
+				row.Expanded(opt.Expanded)
 			}
-			iconSlot(icon, t.Colors.TextSecondary)
-			row.Expanded(opt.Expanded)
 		} else if opt.Leading != nil {
 			ListRowIconSlot().Children(opt.Leading)
 		} else if opt.Icon != nil {
@@ -176,7 +183,10 @@ func listRow(opt ListRowOpt, panel bool) ui.Element {
 		if len(opt.Buttons) > 0 {
 			actions := ui.Row().Style(s.Gap(t.Metrics.ActionGap), s.NoShrink(true), s.Align(s.Center)).Children(func() {
 				for _, a := range opt.Buttons[:min(2, len(opt.Buttons))] {
-					a.render(IconButtonRow)
+					button := a.render(IconButtonRow)
+					if alignActions {
+						actionLayout.StyleButton(button)
+					}
 				}
 			})
 			if !t.Touch && !opt.Selected {
@@ -288,6 +298,38 @@ func styleSurfaceInteraction[V bool | func() bool](t Theme, row ui.Element, sele
 
 func styleListRowLead(lead ui.Element, t Theme) ui.Element {
 	return lead.Style(s.Padding(0), s.Gap(t.Space(2)), s.Align(s.Center))
+}
+
+// RowActionLayout 是一行图标操作的末端内距与按钮圆角。
+type RowActionLayout struct {
+	EndInset     float32
+	nestedRadius *float32
+}
+
+// RowActionLayout 按行高、行高亮的水平内缩与圆角计算操作位置。
+// highlightInset 是画高亮时传给列表样式的基础内缩，浮动主题的外焦点已在内部计入。
+func (t Theme) RowActionLayout(height, highlightInset, highlightRadius float32) RowActionLayout {
+	if t.Touch {
+		return RowActionLayout{EndInset: t.Metrics.RowActionInset}
+	}
+	face := min(t.IconButtonStyle(IconButtonRow).Target, t.Metrics.RowHeight)
+	highlight := surfaceRowRect(ui.Rect{W: height, H: height}, &t, highlightInset)
+	gap := max(0, (highlight.H-face)/2)
+	layout := RowActionLayout{EndInset: highlight.X + gap}
+	if highlightRadius > gap {
+		radius := t.NestedRadius(highlightRadius, gap)
+		layout.nestedRadius = &radius
+	}
+	return layout
+}
+
+// StyleButton 将与行同心的圆角用于已有的行档位图标按钮，不改变按钮尺寸或交互。
+func (g RowActionLayout) StyleButton(button ui.Element) ui.Element {
+	if radius := rowIconButtonRadius[button]; radius != nil && g.nestedRadius != nil {
+		*radius = *g.nestedRadius
+		button.Style(s.Radius(*radius)).Repaint()
+	}
+	return button
 }
 
 // StyleInlineListRow 绘制内容列里的单行项，沿用菜单项内边距，悬停底色占满行宽。
@@ -466,17 +508,18 @@ func ProjectTreeList(rows func()) ui.Element {
 func ProjectTreeRow(opt ProjectTreeRowOpt) ui.Element {
 	// 1. 文件树和改动列表共用行高、缩进和图标列。
 	t := GetTheme()
-	inset, gap, indent := t.Metrics.TreeInset, float32(6), t.Space(5)
+	inset, gap, indent := t.Metrics.TreeInset, t.Space(2), t.Space(5)
 	if t.Style.WorkspaceStyle == WorkspaceStyleIsland {
-		gap, indent = t.Space(1), t.Space(4)
+		indent = t.Space(4)
 	}
+	iconSize := t.RowIcons().Leading
 
 	left, right := inset+indent*float32(opt.Depth), inset
 	trailing := opt.Status != "" && opt.Icon != nil
 
 	width := ui.ShapeText(opt.Title, s.Of(s.Font(t.Typography.Font), s.FontSize(t.Typography.BodySize)), 0).Width
 	if opt.Icon != nil || opt.Status != "" {
-		width += gap + IconSizeLarge
+		width += gap + iconSize
 	}
 	if trailing {
 		if t.Style.WorkspaceStyle != WorkspaceStyleIsland {
@@ -500,9 +543,9 @@ func ProjectTreeRow(opt ProjectTreeRowOpt) ui.Element {
 			color = t.Colors.Accent
 		}
 		if opt.Icon != nil {
-			ui.Icon(opt.Icon).Style(s.Width(IconSizeLarge), s.Height(IconSizeLarge), s.NoShrink(true), s.TextColor(t.Colors.TextSecondary))
+			ui.Icon(opt.Icon).Style(s.Width(iconSize), s.Height(iconSize), s.NoShrink(true), s.TextColor(t.Colors.TextSecondary))
 		} else if opt.Status != "" {
-			t.TextRole(ui.Text(opt.Status).Style(s.Width(IconSizeLarge), s.NoShrink(true), s.TextAlign(s.Center)), TextCaption).Style(s.TextColor(color))
+			t.TextRole(ui.Text(opt.Status).Style(s.Width(iconSize), s.NoShrink(true), s.TextAlign(s.Center)), TextCaption).Style(s.TextColor(color))
 		}
 
 		t.TextRole(ui.Text(opt.Title).Style(s.SingleLine(true), s.NoWrap(true), s.Grow(1), s.NoShrink(true)), TextUI).Style(s.TextColor(t.Colors.TextSecondary))
