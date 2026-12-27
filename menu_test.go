@@ -1598,3 +1598,117 @@ func TestMenuIconActions(t *testing.T) {
 		})
 	}
 }
+
+// TestMenuSlider 验证二级菜单内的滑条键盘导航、指针捕获与提交。
+func TestMenuSlider(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		touch bool
+	}{{"mouse", false}, {"finger", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			value, dragging := ui.NewSignal(100.0), ui.NewSignal(false)
+			theme, _ := BuildTheme("workbench", "one", false, ThemeOptions{Touch: tc.touch})
+			var commits []float64
+			var open *ui.Signal[bool]
+			tt := ui.NewTester(func() {
+				ApplyTheme(theme)
+				open = MenuButton(Button("Options"), []MenuItem{{Title: "Transfer", Children: []MenuItem{
+					{Title: "Automatic", KeepOpen: true},
+					{Title: "Ratio", Slider: &MenuSlider{Value: value, Dragging: dragging, Min: 20, Max: 100, Step: 5, OnCommit: func(v float64) { commits = append(commits, v) }}},
+					{Title: "Next", KeepOpen: true},
+				}}})
+			}, 510, 500)
+			defer tt.Close()
+			for _, name := range []string{"Options", "Transfer"} {
+				if err := tt.Click(name); err != nil {
+					t.Fatal(err)
+				}
+				tt.Advance(time.Second)
+			}
+			slider, ok := tt.AccessByRole(ui.RoleSlider, "Ratio")
+			if !ok || tc.touch && slider.Bounds.H < 44 {
+				t.Fatalf("slider bounds: %+v", slider)
+			}
+			center := slider.Bounds.Center()
+			option, ok := tt.AccessByRole(ui.RoleMenuItem, "Automatic")
+			if !ok {
+				t.Fatal("missing adjacent menu option")
+			}
+			left, right := option.Bounds.X+theme.RowInset(), option.Bounds.X+option.Bounds.W-theme.RowInset()
+			// 轨道中心横线与选项的文字列对齐，100% 时整条轨道为强调色。
+			img := tt.Image()
+			y, l, r := int(center.Y), int(math.Ceil(float64(left))), int(math.Floor(float64(right)))
+			accent := theme.Colors.Accent
+			for _, x := range []int{l + 1, r - 2} {
+				px := img.RGBAAt(x, y)
+				if px.R != accent.R || px.G != accent.G || px.B != accent.B {
+					t.Fatalf("rail misses option inset at x=%d: %v != %v", x, px, accent)
+				}
+			}
+			outside := ui.Point{X: slider.Bounds.X + slider.Bounds.W + 16, Y: center.Y}
+			if tc.touch {
+				tt.FingerDown(center)
+				tt.FingerMove(outside)
+			} else {
+				tt.PressButton(center, 0, 1)
+				tt.MoveTo(outside)
+			}
+			if !dragging.Peek() || len(commits) != 0 {
+				t.Fatalf("during drag: %v %v", dragging.Peek(), commits)
+			}
+			if tc.touch {
+				tt.FingerUp(outside)
+			} else {
+				tt.ReleaseButton(outside, 0)
+			}
+			check := func(want float64, n int) {
+				t.Helper()
+				_, shown := tt.AccessByRole(ui.RoleSlider, "Ratio")
+				if !shown || !open.Peek() || value.Peek() != want || len(commits) != n {
+					t.Fatalf("slide: visible=%t value=%v commits=%v; want %v, %d commits", shown, value.Peek(), commits, want, n)
+				}
+			}
+			if dragging.Peek() {
+				t.Fatal("still dragging after release")
+			}
+			check(100, 1)
+			for _, key := range []struct {
+				k       ui.Key
+				value   float64
+				commits int
+			}{{ui.KeyRight, 100, 1}, {ui.KeyLeft, 95, 2}, {ui.KeyHome, 20, 3}, {ui.KeyLeft, 20, 3}, {ui.KeyEnd, 100, 4}, {ui.KeyRight, 100, 4}} {
+				tt.Key(0, key.k)
+				check(key.value, key.commits)
+			}
+			for i, end := range []struct{ x, value float32 }{{left, 20}, {right, 100}} {
+				p := ui.Point{X: end.x, Y: center.Y}
+				if tc.touch {
+					tt.FingerDown(p)
+					tt.FingerUp(p)
+				} else {
+					tt.PressButton(p, 0, 1)
+					tt.ReleaseButton(p, 0)
+				}
+				check(float64(end.value), 5+i)
+			}
+			tt.Key(0, ui.KeyDown)
+			if !tt.Focused("Next") {
+				t.Fatal("Down did not reach next item")
+			}
+			tt.Key(0, ui.KeyUp)
+			tt.Key(0, ui.KeyUp)
+			if !tt.Focused("Automatic") {
+				t.Fatal("Up did not reach previous item")
+			}
+			tt.Key(0, 'r')
+			if !tt.Focused("Automatic") {
+				t.Fatal("typeahead landed on slider")
+			}
+			tt.Key(0, ui.KeyEscape)
+			tt.Advance(time.Second)
+			if _, shown := tt.AccessByRole(ui.RoleSlider, "Ratio"); shown {
+				t.Fatal("Escape did not close submenu")
+			}
+		})
+	}
+}

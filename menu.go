@@ -10,15 +10,17 @@ import (
 
 // menuMinWidth 是菜单面板的最小宽度。
 const (
-	menuMinWidth = 160
-	menuTouchMin = 200
-	menuTouchMax = 280
-	menuInset    = 6
-	menuRadius   = 16
+	menuMinWidth    = 160
+	menuSliderWidth = 240
+	menuTouchMin    = 200
+	menuTouchMax    = 280
+	menuInset       = 6
+	menuRadius      = 16
 )
 
 // MenuItem 是菜单的一个条目；Separator 为真时只画一条分隔线，其余字段忽略。
 type MenuItem struct {
+	Slider      *MenuSlider          // 非空时绘制滑条，Title 用于无障碍名称。
 	IconActions []IconAction         // 弹出菜单中的一排等宽图标操作，选择后关闭菜单。
 	Rows        func() []MenuItem    // 在当前位置插入随数据变化的菜单行，更新时保留菜单和其他分组。
 	Value       string               // 行尾当前值。
@@ -43,6 +45,14 @@ type MenuItem struct {
 	Separator bool
 	// OnSelect 在选择叶子项时调用；KeepOpen 不关闭菜单。
 	OnSelect func()
+}
+
+// MenuSlider 在拖动时更新预览值，松手或用键盘改值时提交。
+type MenuSlider struct {
+	Value          *ui.Signal[float64]
+	Dragging       *ui.Signal[bool] // 可选；拖动过程中为真。
+	Min, Max, Step float64
+	OnCommit       func(float64)
 }
 
 // MenuItemState 是菜单打开期间可更新的行状态。
@@ -134,6 +144,11 @@ func MenuSheet(open *ui.Signal[bool], title string, items []MenuItem) {
 			}
 			if item.Section != "" {
 				SheetSection(item.Section)
+				return
+			}
+			if item.Slider != nil {
+				t := GetTheme()
+				menuSlider(t, item, t.Metrics.MinTargetSize, ui.Element{})
 				return
 			}
 			ui.DynamicOn(item.state, func(st MenuItemState) {
@@ -339,6 +354,24 @@ func menuRows(t Theme, menu *ui.MenuParts, panel ui.Element, items []MenuItem, n
 			decorate(RowDescription(item.Section).Style(style.Padding(t.Space(1), t.RowInset()), style.NoShrink(true)))
 			return
 		}
+		if item.Slider != nil {
+			row := menu.Item().KeepOpen().Role(ui.RoleGroup)
+			styleMenuRow(row, nil)
+			window := ui.Current().Size()
+			row.Style(style.Padding(0), style.Width(style.Fill), style.NoShrink(true), style.MinWidth(func() float32 {
+				margin := t.Space(5)
+				return min(menuSliderWidth, max(0, window.Get().Width-margin-margin))
+			})).Disabled(func() bool { return item.state().Disabled })
+			decorate(row)
+			row.Children(func() {
+				height := t.Metrics.PopupRowHeight
+				if t.Touch {
+					height = t.Metrics.RowHeight
+				}
+				menuSlider(t, item, height, row)
+			})
+			return
+		}
 		if len(item.IconActions) > 0 {
 			menu.Group(func(row ui.Element) {
 				row.Style(style.Width(style.Fill), style.Gap(t.Space(2)), style.NoShrink(true))
@@ -358,7 +391,7 @@ func menuRows(t Theme, menu *ui.MenuParts, panel ui.Element, items []MenuItem, n
 		}
 		var row ui.Element
 		var sub *ui.MenuParts
-		if !nested && len(item.Children) > 0 {
+		if len(item.Children) > 0 {
 			sub = menu.Submenu(submenuOpt)
 			row = sub.Trigger
 		} else {
@@ -560,5 +593,110 @@ func menuRows(t Theme, menu *ui.MenuParts, panel ui.Element, items []MenuItem, n
 				})
 			}, ui.Placement{Side: ui.SideBottom, Align: align, Offset: -(t.Metrics.RowHeight + menuInset), EdgeMargin: t.Space(3)})
 		})
+	})
+}
+
+// menuSlider 绘制滑条，并把按住时的预览与松手后的提交分开。
+func menuSlider(t Theme, item MenuItem, height float32, row ui.Element) {
+	opt := item.Slider
+	c := ui.Current()
+	dragging := opt.Dragging
+	if dragging == nil {
+		dragging = ui.NewSignal(false)
+	}
+	var start float64
+	commit := func() {
+		if opt.OnCommit != nil {
+			opt.OnCommit(opt.Value.Peek())
+		}
+	}
+	knob, rail := t.Space(3), t.Space(1)
+	railInset := t.RowInset()
+	thumbInset := railInset + knob/2
+	slider := ui.SliderBase(opt.Value, opt.Min, opt.Max, ui.SliderOptions{Step: opt.Step}).Label(item.Title).
+		Style(style.Width(style.Fill), style.Height(height), style.NoShrink(true), style.Padding(0, thumbInset)).
+		Disabled(func() bool { return item.state().Disabled })
+	ui.OnCleanup(func() {
+		if dragging.Peek() {
+			opt.Value.Set(start)
+			dragging.Set(false)
+		}
+	})
+	slider.OnChange(func() {
+		if !dragging.Peek() {
+			commit()
+		}
+	}).OnPointer(func(event ui.PointerEvent) {
+		switch event.Kind {
+		case ui.PointerPress:
+			if event.Button == 0 {
+				if row.Valid() {
+					row.Focus(ui.FocusOptions{PreventScroll: true})
+				}
+				start = opt.Value.Peek()
+				dragging.Set(true)
+			}
+		case ui.PointerRelease:
+			if event.Button == 0 && dragging.Peek() {
+				commit()
+				dragging.Set(false)
+			}
+		case ui.PointerCancel:
+			if dragging.Peek() {
+				opt.Value.Set(start)
+				dragging.Set(false)
+			}
+		}
+	})
+	if row.Valid() {
+		// 菜单焦点留在未命名的导航位；滑条保留自己的无障碍角色。
+		slider.KeepFocus()
+		row.OnKey(func(k ui.KeyEvent) bool {
+			if k.Mods != 0 {
+				return false
+			}
+			v := opt.Value.Peek()
+			switch k.Key {
+			case ui.KeyHome:
+				v = opt.Min
+			case ui.KeyEnd:
+				v = opt.Max
+			case ui.KeyLeft, ui.KeyRight:
+				step := opt.Step
+				if step == 0 {
+					step = (opt.Max - opt.Min) / 100
+				}
+				if (k.Key == ui.KeyLeft) != (c.Direction() == ui.RightToLeft) {
+					step = -step
+				}
+				v = max(opt.Min, min(opt.Max, v+step))
+			default:
+				return false
+			}
+			if !dragging.Peek() && v != opt.Value.Peek() {
+				opt.Value.Set(v)
+				commit()
+			}
+			return true
+		})
+	}
+	ui.Effect(func() { opt.Value.Get(); slider.Repaint() })
+	slider.Draw(func(p *ui.Painter, r ui.Rect) {
+		left, right, y := r.X+railInset, r.X+r.W-railInset, r.Center().Y
+		travel := max(0, right-left-knob)
+		f := float32(max(0, min(1, (opt.Value.Peek()-opt.Min)/(opt.Max-opt.Min))))
+		x := left + knob/2 + travel*f
+		activeLeft, activeRight := left, x+knob/2
+		if c.Direction() == ui.RightToLeft {
+			x = right - knob/2 - travel*f
+			activeLeft, activeRight = x-knob/2, right
+		}
+		ink := t.Colors.Accent
+		if p.Disabled() {
+			ink = t.Colors.TextTertiary
+		}
+		p.Fill(ui.Rect{X: left, Y: y - rail/2, W: max(0, right-left), H: rail}, t.Colors.Border, rail/2)
+		p.Fill(ui.Rect{X: activeLeft, Y: y - rail/2, W: max(0, activeRight-activeLeft), H: rail}, ink, rail/2)
+		p.Fill(ui.Rect{X: x - knob/2, Y: y - knob/2, W: knob, H: knob}, ink, knob/2)
 	})
 }
