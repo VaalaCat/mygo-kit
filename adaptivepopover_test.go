@@ -94,3 +94,35 @@ func TestAdaptivePopover(t *testing.T) {
 		})
 	}
 }
+
+// TestAdaptivePopoverContentStart 验证文字对齐时边框向左让出 8pt，靠窗时改对齐边框。
+func TestAdaptivePopoverContentStart(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		anchorX, panelX float32
+	}{
+		{"text start", 24, 16}, {"near window edge", 10, 10},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			open := ui.NewSignal(true)
+			var panel, text ui.Element
+			tt := ui.NewTester(func() {
+				theme, _ := BuildTheme("workbench", "one", false, ThemeOptions{})
+				ApplyTheme(theme)
+				AdaptivePopover(open, AdaptivePopoverOpt{
+					AnchorRect:        func() ui.Rect { return ui.Rect{X: tc.anchorX, Y: 140, W: 4, H: 24} },
+					AlignContentStart: true,
+					Placement:         ui.Placement{Side: ui.SideTop, Align: s.Start},
+				}, func(_ bool, p ui.Element, _ *ui.Signal[ui.Element]) {
+					panel = p
+					panel.Children(func() { text = ui.Text("comment") })
+				})
+			}, 900, 420)
+			defer tt.Close()
+			tt.Advance(time.Second)
+			if bounds := panel.Bounds(); bounds.X != tc.panelX || text.Bounds().X-bounds.X != 8 {
+				t.Fatalf("panel=%v, text=%v", bounds, text.Bounds())
+			}
+		})
+	}
+}

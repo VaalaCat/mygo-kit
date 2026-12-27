@@ -9,10 +9,13 @@ import (
 )
 
 // Spinner 绘制九点加载指示器，外圈亮点顺时针流动。
-func Spinner(size float32) ui.Element {
+func Spinner(size float32) ui.Element { return spinnerWithColor(size, GetTheme().Colors.Text) }
+
+// spinnerWithColor 绘制指定颜色的九点指示器。
+func spinnerWithColor(size float32, ink s.Color) ui.Element {
 	// 1. 以九宫格中心定位圆点，外圈从左上角顺时针排列。
 	t := GetTheme()
-	cell, radius := size/3, size/11
+	cell, radius := size/3, size*1.3/11
 	ring := [...]ui.Point{{}, {X: 1}, {X: 2}, {X: 2, Y: 1}, {X: 2, Y: 2}, {X: 1, Y: 2}, {Y: 2}, {Y: 1}}
 	phase := loadingPhase(t.Motion, t.Motion.spinnerPeriod)
 	spinner := ui.Box().Style(s.Width(size), s.Height(size), s.NoShrink(true))
@@ -30,7 +33,7 @@ func Spinner(size float32) ui.Element {
 		// 1. 绘制常亮中心点及亮度随相位变化的外圈。
 		x, y := box.X+cell/2-radius, box.Y+cell/2-radius
 		diameter := 2 * radius
-		p.Fill(ui.Rect{X: x + cell, Y: y + cell, W: diameter, H: diameter}, t.Colors.Text.Alpha(.25), radius)
+		p.Fill(ui.Rect{X: x + cell, Y: y + cell, W: diameter, H: diameter}, ink.Alpha(.25), radius)
 		loop := phase.Peek()
 		var progress float64
 		if loop != nil {
@@ -43,7 +46,7 @@ func Spinner(size float32) ui.Element {
 				pulse := (1 + math.Cos(angle)) / 2
 				alpha = .22 + .78*float32(pulse*pulse)
 			}
-			p.Fill(ui.Rect{X: x + dot.X*cell, Y: y + dot.Y*cell, W: diameter, H: diameter}, t.Colors.Text.Alpha(alpha), radius)
+			p.Fill(ui.Rect{X: x + dot.X*cell, Y: y + dot.Y*cell, W: diameter, H: diameter}, ink.Alpha(alpha), radius)
 		}
 	})
 }

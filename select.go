@@ -135,23 +135,47 @@ func selectControl(value *ui.Signal[string], opt SelectOpt, setting bool) ui.Ele
 		open = parts.Open
 	}
 	disabled := func() bool { return opt.Disabled != nil && opt.Disabled() }
-	trigger.Disabled(disabled).Style(s.Height(t.Metrics.ControlHeight), s.Padding(0, t.ControlInset()), s.Gap(t.Space(1)), s.Radius(t.Metrics.Radius), s.Align(s.Center), s.Justify(s.SpaceBetween))
-	if opt.Label != "" {
-		trigger.Label(opt.Label)
+	m := t.Metrics
+	chevron := t.RowIcons().Chevron
+	icon := IconChevronDown
+	if t.Touch && opt.ShowLabel {
+		icon = IconChevronRight
+	}
+	start, end, gap := t.ControlInset(), t.ControlInset(), t.Space(1)
+	height, radius, faceInset := m.ControlHeight, m.Radius, float32(0)
+	if setting {
+		start = m.settingsRowInset - m.cardControlInset
+		end = start - settingIconEndGap(icon, chevron)
+		gap = settingChevronGap(t, icon)
+		faceHeight := t.settingControlHeight(m.cardControlInset)
+		height = max(faceHeight, m.MinTargetSize)
+		faceInset = (height - faceHeight) / 2
+		radius = t.NestedRadius(m.RadiusLarge, m.cardControlInset)
+		trigger.Style(s.MarginEnd(-start))
+	}
+	minWidth := start + chevron + end + gap
+	if opt.TriggerIcon != nil {
+		minWidth += t.RowIcons().Leading + gap
+	}
+	if opt.ShowLabel {
+		minWidth += gap + t.Space(1)
 	}
 	if t.Touch {
-		trigger.Style(s.Shrink(1), s.MinWidth(t.Metrics.MinTargetSize))
+		minWidth = max(minWidth, m.MinTargetSize)
 		if !opt.Bordered {
 			trigger.Style(s.AlignSelf(s.Center))
 		}
 	}
-	if opt.Bordered || !t.Touch {
+	trigger.Disabled(disabled).Style(s.Height(height), s.Padding(0, end, 0, start), s.Gap(gap), s.Radius(radius), s.Align(s.Center), s.Justify(s.SpaceBetween), s.MinWidth(minWidth), s.Shrink(1))
+	if opt.Label != "" {
+		trigger.Label(opt.Label)
+	}
+	if setting {
+		styleSelectTriggerFace(trigger, open, t, radius, faceInset)
+	} else if opt.Bordered || !t.Touch {
 		StyleSelectTrigger(trigger, open, opt.Bordered)
 	} else {
 		trigger.Style(s.TextColor(t.Colors.TextSecondary))
-	}
-	if setting {
-		trigger.Style(s.Height(t.settingControlHeight(t.Space(1))), s.Padding(0, 0, 0, t.ControlInset()), s.Gap(settingChevronGap(t, IconChevronDown)))
 	}
 	selected := ui.NewMemo(func() *SelectOption {
 		v := value.Get()
@@ -179,16 +203,13 @@ func selectControl(value *ui.Signal[string], opt SelectOpt, setting bool) ui.Ele
 	}
 	trigger.Children(func() {
 		if opt.ShowLabel {
-			t.TextRole(ui.Text(opt.Label).Style(s.SingleLine(true), s.Grow(1), s.Shrink(1), s.MinWidth(0)), TextUI).Style(s.TextColor(t.Colors.Text), s.MarginEnd(t.Space(1)))
+			t.TextRole(ui.Text(opt.Label).Style(s.SingleLine(true), s.Grow(1), s.Shrink(1), s.MinWidth(0), s.Ellipsis("…")), TextUI).Style(s.TextColor(t.Colors.Text), s.MarginEnd(t.Space(1)))
 		}
 		if opt.TriggerIcon != nil {
 			size := t.RowIcons().Leading
 			ui.Icon(opt.TriggerIcon).Style(s.Width(size), s.Height(size), s.NoShrink(true), s.TextColor(t.RowIcons().Foreground))
 		}
-		text := t.TextRole(ui.Text(label).Style(s.SingleLine(true), s.Shrink(1)), TextUI)
-		if t.Touch || setting {
-			text.Style(s.MinWidth(0), s.Ellipsis("…"))
-		}
+		text := t.TextRole(ui.Text(label).Style(s.SingleLine(true), s.Shrink(1), s.MinWidth(0), s.Ellipsis("…")), TextUI)
 		if opt.Bordered {
 			text.Style(s.TextColor(func() s.Color {
 				if selected.Get() == nil && value.Get() == "" {
@@ -197,16 +218,7 @@ func selectControl(value *ui.Signal[string], opt SelectOpt, setting bool) ui.Ele
 				return t.Colors.Text
 			}))
 		}
-		chevron := t.RowIcons().Chevron
-		icon := IconChevronDown
-		if t.Touch && opt.ShowLabel {
-			icon = IconChevronRight
-		}
-		if setting {
-			settingTrailingIcon(icon, chevron, t.Colors.TextSecondary)
-		} else {
-			ui.Icon(icon).Style(s.Width(chevron), s.Height(chevron), s.NoShrink(true), s.TextColor(t.Colors.TextSecondary))
-		}
+		ui.Icon(icon).Style(s.Width(chevron), s.Height(chevron), s.NoShrink(true), s.TextColor(t.Colors.TextSecondary))
 	})
 	// 2. 触控单选用底部面板；不另挂桌面弹层。
 	if t.Touch {
@@ -376,7 +388,7 @@ func selectVisibleOptions(options []SelectOption, query string, searchable bool)
 func selectOptionText(option SelectOption, groupLabel string) {
 	// 1. 标签与图标在左侧并排，说明占剩余宽度。
 	if option.Icon == nil && option.Status == "" {
-		RowTitle(option.Label).Style(s.SingleLine(true), s.NoShrink(true))
+		RowTitle(option.Label).Style(s.SingleLine(true), s.Shrink(1), s.MinWidth(0), s.Ellipsis("…"))
 	} else {
 		t := GetTheme()
 		ui.Row().Style(s.Align(s.Center), s.Gap(t.Space(2)), s.Shrink(1), s.MinWidth(0)).Children(func() {
@@ -415,15 +427,23 @@ func StyleSelectTrigger(trigger ui.Element, open func() bool, bordered bool) {
 		trigger.Style(s.Height(t.inputHeight()), s.Padding(0, t.ControlInset()), s.TextColor(t.Colors.Text))
 		return
 	}
+	styleSelectTriggerFace(trigger, open, t, t.Metrics.Radius, 0)
+}
+
+// styleSelectTriggerFace 绘制选择按钮的交互底框和键盘焦点。
+func styleSelectTriggerFace(trigger ui.Element, open func() bool, t Theme, radius, insetY float32) {
+	// 1. 按可见底框绘制交互状态。
 	trigger.FocusRing(false).Style(s.TextColor(t.Colors.TextSecondary))
-	if t.Style.FocusOutside {
-		StyleControlFocus(trigger)
-	}
 	ui.Effect(func() { open(); trigger.Repaint() })
 	trigger.Draw(func(p *ui.Painter, r ui.Rect) {
-		p.Fill(r, controlBackground(&t, controlState{Disabled: p.Disabled(), Selected: open() || p.Pressed(), Hovered: p.Hovered() || trigger.FocusVisible()}), t.Metrics.Radius)
+		r.Y += insetY
+		r.H -= 2 * insetY
+		p.Fill(r, controlBackground(&t, controlState{Disabled: p.Disabled(), Selected: open(), Pressed: p.Pressed(), Hovered: p.Hovered() || trigger.FocusVisible()}), radius)
+	}).DrawOver(func(p *ui.Painter, r ui.Rect) {
+		if (t.Style.FocusOutside || !t.isOne && t.Style.ButtonChrome != "") && trigger.FocusVisible() && !p.Disabled() {
+			r.Y += insetY
+			r.H -= 2 * insetY
+			paintFocusRing(p, r, &t, radius)
+		}
 	})
-	if !t.isOne && t.Style.ButtonChrome != "" && !t.Style.FocusOutside {
-		StyleControlFocus(trigger)
-	}
 }

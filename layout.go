@@ -324,14 +324,15 @@ func WithListSeparators(e ui.Element) ui.Element {
 // MenuPadding 返回直角菜单从边框外沿到内容的默认距离。
 func (t Theme) MenuPadding() float32 { return t.Space(1) }
 
+const popupBorderWidth = 1
+
 // StyleMenuPanel 设置菜单面板的同心内缩、圆角、底色与边框，不添加阴影。
 func StyleMenuPanel(panel ui.Element) ui.Element {
 	// 1. 圆角菜单按内外半径差内缩，直角菜单使用默认内缩。
 	t := GetTheme()
-	const borderWidth float32 = 1
 	inset := t.Metrics.cardControlInset
 
-	return panel.Style(s.Direction(s.Vertical), s.Gap(0), s.Padding(max(0, inset-borderWidth)), s.Radius(t.Metrics.RadiusLarge), s.Background(t.Colors.Raised), s.BorderWidth(borderWidth), s.BorderColor(t.Colors.Border))
+	return panel.Style(s.Direction(s.Vertical), s.Gap(0), s.Padding(max(0, inset-popupBorderWidth)), s.Radius(t.Metrics.RadiusLarge), s.Background(t.Colors.Raised), s.BorderWidth(popupBorderWidth), s.BorderColor(t.Colors.Border))
 }
 
 // StylePopupPanel 设置菜单浮层的面板样式与主题阴影。

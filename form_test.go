@@ -795,3 +795,55 @@ func TestSettingCustomFooterLayout(t *testing.T) {
 		})
 	}
 }
+
+// TestSettingSelectInsets 验证短、长选项的灰底留白和行尾箭头对齐。
+func TestSettingSelectInsets(t *testing.T) {
+	for _, tc := range []struct {
+		name, label string
+		touch       bool
+	}{
+		{"desktop/short", "Native", false},
+		{"desktop/long", strings.Repeat("Long model name ", 12), false},
+		{"touch/short", "Native", true},
+		{"touch/long", strings.Repeat("Long model name ", 12), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// 1. 在单行卡片实际绘制悬停底框。
+			theme, _ := BuildTheme("workbench", "one", false, ThemeOptions{Touch: tc.touch})
+			var row ui.Element
+			tt := ui.NewTester(func() {
+				ApplyTheme(theme)
+				SettingSection(SettingSectionOpt{}, func() {
+					row = FormRow(FormRowOpt{Title: "Mode", Select: ui.NewSignal(tc.label)})
+				})
+			}, 260, 150)
+			defer tt.Close()
+			choice, ok := tt.AccessByRole(ui.RolePopUpButton, "Mode")
+			if !ok {
+				t.Fatal("找不到选择按钮")
+			}
+			b, r := choice.Bounds, row.Bounds()
+			tt.MoveTo(b.Center())
+			im := tt.Image()
+			// 2. 检查上下及右侧外距，并读取文字和箭头的墨迹范围。
+			inset := int(theme.Metrics.cardControlInset)
+			x, y := int(b.X+b.W)-int(theme.Metrics.Radius)-2, int(b.Center().Y)
+			fill := im.RGBAAt(x, int(r.Y)+inset)
+			if b.X+b.W != r.X+r.W-float32(inset) || im.RGBAAt(x, int(r.Y)+inset) != fill || im.RGBAAt(x, int(r.Y+r.H)-inset-1) != fill || im.RGBAAt(x, int(r.Y)+inset-1) == fill || im.RGBAAt(x, int(r.Y+r.H)-inset) == fill {
+				t.Fatalf("卡片 %v、按钮 %v，灰底应内缩 %dpt", r, b, inset)
+			}
+			l, end := int(b.X+b.W), int(b.X)-1
+			for yy := y - 9; yy <= y+9; yy++ {
+				for xx := int(b.X); xx < int(b.X+b.W); xx++ {
+					if im.RGBAAt(xx, yy).R < fill.R-35 {
+						l, end = min(l, xx), max(end, xx)
+					}
+				}
+			}
+			pad := int(theme.Metrics.settingsRowInset) - inset
+			if left, right := l-int(b.X), int(b.X+b.W)-1-end; abs(left-pad) > 2 || abs(right-pad) > 2 {
+				t.Fatalf("按钮墨迹左右留白 %d/%dpt，主题留白 %dpt", left, right, pad)
+			}
+		})
+	}
+}

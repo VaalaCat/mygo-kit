@@ -337,52 +337,8 @@ func styleIconButton(button ui.Element, icon *ui.SVG, opt IconButtonOpt, number 
 	// 2. 根据指针和键盘状态绘制底色、图标和圆形焦点环。
 	button.Draw(func(p *ui.Painter, r ui.Rect) {
 		disabled := p.Disabled()
-
 		hovered, selected := !disabled && p.Hovered(), !disabled && (active || IsMenuButtonOpen(button) || p.Pressed())
-		bg, fg := s.Transparent, spec.Foreground
-
-		switch {
-		case !disabled && button.FocusVisible() && !p.Pressed():
-			bg = spec.Hover
-		case selected:
-			bg = spec.Active
-		case hovered && opt.Tone != iconButtonDrawerClose:
-			bg = spec.Hover
-		}
-		if opt.Tone == iconButtonMediaOverlay {
-			bg, fg = s.RGB(34, 34, 34).Alpha(.85), s.RGB(255, 255, 255)
-			if selected || hovered || button.FocusVisible() {
-				bg = bg.Mix(fg, .12)
-			}
-		} else if opt.Tone == IconButtonSolid {
-			bg, fg = t.Colors.Text, t.Colors.Panel
-			if disabled {
-				bg, fg = t.Colors.Active, t.Colors.TextSecondary
-			} else if selected {
-				bg = bg.Mix(fg, .22)
-			} else if hovered || button.FocusVisible() {
-				bg = bg.Mix(fg, .12)
-			}
-		} else if !disabled {
-			switch opt.Tone {
-			case IconButtonPrimary, iconButtonCirclePrimary:
-				bg, fg = t.Colors.Accent, t.Colors.AccentText
-				if selected {
-					bg = bg.Mix(fg, .20)
-				} else if hovered || button.FocusVisible() {
-					bg = bg.Mix(fg, .10)
-				}
-			case IconButtonDanger:
-				fg = t.Colors.Danger
-				alpha := float32(.14)
-				if selected {
-					alpha = .28
-				} else if hovered || button.FocusVisible() {
-					alpha = .22
-				}
-				bg = fg.Alpha(alpha)
-			}
-		}
+		bg, fg := iconButtonColors(t, spec, opt.Tone, disabled, hovered, selected, button.FocusVisible(), p.Pressed())
 		target := r
 		radius := spec.Radius
 		labeled := activeLabel != nil && activeLabel.Peek()
@@ -445,6 +401,56 @@ func styleIconButton(button ui.Element, icon *ui.SVG, opt IconButtonOpt, number 
 	if opt.Tooltip != "" {
 		Tooltip(button, opt.Tooltip)
 	}
+}
+
+// iconButtonColors 按交互状态计算图标按钮的底色和前景色。
+func iconButtonColors(t Theme, spec IconButtonStyle, tone IconButtonTone, disabled, hovered, selected, focus, pressed bool) (s.Color, s.Color) {
+	// 1. 用同一套状态色绘制普通按钮和带过渡的按钮。
+	bg, fg := s.Transparent, spec.Foreground
+
+	switch {
+	case !disabled && focus && !pressed:
+		bg = spec.Hover
+	case selected:
+		bg = spec.Active
+	case hovered && tone != iconButtonDrawerClose:
+		bg = spec.Hover
+	}
+	if tone == iconButtonMediaOverlay {
+		bg, fg = s.RGB(34, 34, 34).Alpha(.85), s.RGB(255, 255, 255)
+		if selected || hovered || focus {
+			bg = bg.Mix(fg, .12)
+		}
+	} else if tone == IconButtonSolid {
+		bg, fg = t.Colors.Text, t.Colors.Panel
+		if disabled {
+			bg, fg = t.Colors.Active, t.Colors.TextSecondary
+		} else if selected {
+			bg = bg.Mix(fg, .22)
+		} else if hovered || focus {
+			bg = bg.Mix(fg, .12)
+		}
+	} else if !disabled {
+		switch tone {
+		case IconButtonPrimary, iconButtonCirclePrimary:
+			bg, fg = t.Colors.Accent, t.Colors.AccentText
+			if selected {
+				bg = bg.Mix(fg, .20)
+			} else if hovered || focus {
+				bg = bg.Mix(fg, .10)
+			}
+		case IconButtonDanger:
+			fg = t.Colors.Danger
+			alpha := float32(.14)
+			if selected {
+				alpha = .28
+			} else if hovered || focus {
+				alpha = .22
+			}
+			bg = fg.Alpha(alpha)
+		}
+	}
+	return bg, fg
 }
 
 // paintIconNumber 将数字墨迹对齐图标框或角标的中心。

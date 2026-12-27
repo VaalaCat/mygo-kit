@@ -7,12 +7,13 @@ import (
 
 // AdaptivePopoverOpt 指定锚点、浮层位置和切换到底部面板的条件。
 type AdaptivePopoverOpt struct {
-	Anchor       ui.Element
-	AnchorRect   func() ui.Rect // 与 Anchor 二选一；矩形使用窗口坐标。
-	Placement    ui.Placement
-	Title        string
-	SheetBelow   float32 // 零值使用工作台的窄屏断点。
-	SheetOnTouch bool
+	Anchor            ui.Element
+	AnchorRect        func() ui.Rect // 与 Anchor 二选一；矩形使用窗口坐标。
+	Placement         ui.Placement
+	Title             string
+	SheetBelow        float32 // 零值使用工作台的窄屏断点。
+	SheetOnTouch      bool
+	AlignContentStart bool // 矩形锚点对齐浮层文字，面板起点留一档正文内距。
 }
 
 // AdaptivePopover 按窗口宽度和触控选项切换底部面板与锚点浮层。
@@ -29,11 +30,28 @@ func AdaptivePopover(open *ui.Signal[bool], opt AdaptivePopoverOpt, content func
 			BottomSheet(open, opt.Title, func() { content(true, ui.Element{}, nil) })
 			return
 		}
-		anchor := opt.Anchor
+		anchor, placement := opt.Anchor, opt.Placement
+		t := GetTheme()
+		alignContent := opt.AlignContentStart && opt.AnchorRect != nil
+		contentInset := t.Space(2)
 		if opt.AnchorRect != nil {
-			anchor = windowRectAnchor(opt.AnchorRect)
+			anchorRect := opt.AnchorRect
+			if alignContent {
+				placement.EdgeMargin = t.Space(1)
+				anchorRect = func() ui.Rect {
+					r := opt.AnchorRect()
+					if r.X-contentInset >= placement.EdgeMargin {
+						r.X -= contentInset
+					}
+					return r
+				}
+			}
+			anchor = windowRectAnchor(anchorRect)
 		}
-		PopoverWith(anchor, open, opt.Placement, func(panel ui.Element, highlight *ui.Signal[ui.Element]) {
+		PopoverWith(anchor, open, placement, func(panel ui.Element, highlight *ui.Signal[ui.Element]) {
+			if alignContent {
+				panel.Style(s.PaddingStart(contentInset - popupBorderWidth))
+			}
 			content(false, panel, highlight)
 		})
 	})

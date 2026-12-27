@@ -404,7 +404,7 @@ func FormRow(opt FormRowOpt) ui.Element {
 				case opt.Select != nil:
 					choices := opt.Choices
 					choices.Label, choices.ShowLabel, choices.Bordered = opt.Title, false, false
-					control = selectControl(opt.Select, choices, true).Style(s.MaxWidth(s.Percent(60)), s.MinWidth(0), s.Shrink(1))
+					control = selectControl(opt.Select, choices, true).Style(s.MaxWidth(s.Percent(60)))
 				case opt.Switch != nil:
 					control = switchControl(opt.Switch, "", true)
 				case opt.Check != nil:

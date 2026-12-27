@@ -1,16 +1,19 @@
 package kit
 
 import (
+	"time"
+
 	s "github.com/VaalaCat/mygo/style"
 	"github.com/VaalaCat/mygo/ui"
 )
 
 // ComposerOpt 由调用方持有草稿、附件、补全和发送状态。
 type ComposerOpt struct {
-	Recessed   func() bool // 临时输入卡打开时弱化正式输入区。
-	Pending    func(inset, radius float32, background s.Color)
-	OnFileDrop func([]string)
-	Content    func(card, content ui.Element)
+	Recessed         func() bool // 临时输入卡打开时弱化正式输入区。
+	Pending          func(inset, radius float32, background s.Color)
+	OnFileDrop       func([]string)
+	FileDropDisabled func() bool
+	Content          func(card, content ui.Element)
 }
 
 // Composer 绘制输入区外壳，返回包含待发送队列和输入卡的区域。
@@ -69,7 +72,17 @@ func Composer(opt ComposerOpt) ui.Element {
 			// 单一正文行从卡底向上布局，变高时先露出光标和工具栏。
 			zone.Style(ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: t.Motion.DisclosureOpen, Ease: func(x float32) float32 { return x * (2 - x) }}, Height: true}), s.Reverse(true), s.Overflow(s.ClipY))
 			if opt.OnFileDrop != nil {
-				zone.OnFileDrop(opt.OnFileDrop)
+				if opt.FileDropDisabled == nil {
+					zone.OnFileDrop(opt.OnFileDrop)
+				} else {
+					ui.Watch(opt.FileDropDisabled, func(disabled, _ bool) {
+						if disabled {
+							zone.OnFileDrop(nil)
+						} else {
+							zone.OnFileDrop(opt.OnFileDrop)
+						}
+					})
+				}
 			}
 			zone.Children(func() {
 				ui.Row().Style(s.NoShrink(true), s.Justify(s.Center)).Children(func() {
@@ -260,8 +273,10 @@ type ComposerActionsOpt struct {
 
 // ComposerPrimaryAction 指定当前主操作的文字与状态。
 type ComposerPrimaryAction struct {
-	Label, Hint string
-	Stopping    bool
+	Label, Hint                   string
+	Stopping                      bool
+	Sending                       bool
+	SendStarted, SendAcknowledged time.Time
 }
 
 // ComposerActions 在独立的点击槽中绘制用量环、排队和主操作。
@@ -309,43 +324,168 @@ func ComposerActions(opt ComposerActionsOpt) {
 		})
 		opt.ContextMenu(context)
 	})
-	// 3. 可选的排队按钮和主操作共用标准图标绘制和点击区。
+	// 3. 排队与主按钮独立响应当前操作，主按钮保留原位和焦点。
+	action := ui.NewMemo(opt.Primary)
 	ui.Show(opt.ShowQueue, func() {
-		IconButtonWith(IconListEnd, opt.QueueLabel, IconButtonOpt{Size: IconButtonNav, Tooltip: opt.QueueHint}).Disabled(func() bool { return !opt.CanSubmit() }).OnClick(opt.OnQueue)
+		IconButtonWith(IconListEnd, opt.QueueLabel, IconButtonOpt{Size: IconButtonNav, Tooltip: opt.QueueHint}).Disabled(func() bool { return action.Get().Sending || !opt.CanSubmit() }).OnClick(opt.OnQueue)
 	})
-	ui.DynamicOn(opt.Primary, func(action ComposerPrimaryAction) {
-		icon, tone, enabled := IconArrowUp, IconButtonPrimary, opt.CanSubmit
-		if action.Stopping {
-			icon, tone, enabled = IconStop, IconButtonDanger, opt.CanStop
+	disabled := func() bool {
+		switch act := action.Get(); {
+		case act.Sending:
+			return true
+		case act.Stopping:
+			return !opt.CanStop()
+		default:
+			return !opt.CanSubmit()
 		}
-		var button ui.Element
-		if t.Touch {
-			button = IconButtonWith(icon, action.Label, IconButtonOpt{Tone: IconButtonSolid, circleFaceEndPad: 2 * actionFaceGapReduction})
-		} else {
-			button = SendButton(icon, action.Label, action.Hint, tone)
+	}
+	button := ui.ButtonBase().DimDisabled(false).Label(func() string { return action.Get().Label }).Disabled(disabled)
+	button.OnClick(func() {
+		if action.Peek().Stopping {
+			opt.OnStop()
+		} else if opt.OnSend() {
+			button.Focus()
 		}
-		button.Disabled(func() bool { return !enabled() }).OnClick(func() {
-			if action.Stopping {
-				opt.OnStop()
-			} else if opt.OnSend() {
-				button.Focus()
+	})
+	composerPrimaryFace(t, button, action, disabled, 2*actionFaceGapReduction)
+}
+
+// composerPrimaryFace 在固定操作槽内切换箭头、停止与等待指示器。
+func composerPrimaryFace(t Theme, button ui.Element, action *ui.Memo[ComposerPrimaryAction], disabled func() bool, endPad float32) {
+	buttonOpt := sendButtonOpt(t, IconButtonPrimary)
+	spec := t.IconButtonStyle(buttonOpt.Size)
+	w, radius := spec.Target, spec.Radius
+	if t.Touch || buttonOpt.Tone == iconButtonCirclePrimary {
+		w, radius = min(spec.Target, spec.Surface), min(spec.Target, spec.Surface)/2
+	}
+	if t.Touch {
+		spec.Glyph = t.Metrics.SolidIconSize
+		w, radius = min(w, t.Metrics.SolidButtonSize), min(w, t.Metrics.SolidButtonSize)/2
+	} else {
+		endPad = 0
+		TooltipWith(button, TooltipOpt{DynamicText: func() string { return action.Get().Hint }})
+	}
+	styleButtonCursor(button)
+	button.Group().FocusRing(false).Style(s.Width(spec.Target), s.Height(spec.Target), s.Padding(0), s.PaddingEnd(endPad), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true))
+	showDots := composerWaitingDots(t, action)
+	waitingBG, waitingFG := s.Transparent, t.Colors.TextSecondary
+	if t.Touch {
+		waitingBG, waitingFG = t.Colors.Active, t.Colors.Text
+	}
+	colors := func(hovered, pressed bool) (s.Color, s.Color) {
+		act := action.Get()
+		if showDots.Get() || act.Sending {
+			return waitingBG, waitingFG
+		}
+		tone := buttonOpt.Tone
+		if tone == IconButtonPrimary && act.Stopping {
+			tone = IconButtonDanger
+		}
+		off := disabled()
+		bg, fg := iconButtonColors(t, spec, tone, off, !off && hovered, !off && pressed, !off && button.FocusVisible(), pressed)
+		if off {
+			return bg.Alpha(.5), fg.Alpha(.5)
+		}
+		return bg, fg
+	}
+	ink := func() s.Color { _, fg := colors(false, false); return fg }
+	button.Children(func() {
+		face := ui.Box().PassThrough(true).AccessHidden(true).Style(s.Width(w), s.Height(w), s.Radius(radius), s.Align(s.Center), s.Justify(s.Center),
+			s.Dynamic(func() s.Attr {
+				idle, _ := colors(false, false)
+				hover, _ := colors(true, false)
+				press, _ := colors(true, true)
+				return s.Of(s.Background(idle), s.GroupHover(s.Background(hover)), s.GroupPressed(s.Background(press)))
+			}), ui.Animate(&ui.Transition{Animation: t.Motion.micro(), Colors: true}))
+		face.Children(func() {
+			mounted := false
+			transition := func(el ui.Element) {
+				if !t.Motion.Reduced {
+					el.Style(iconSwapTransition(t, mounted))
+				}
+				mounted = true
+			}
+			ui.Show(showDots.Get, func() {
+				transition(spinnerWithColor(min(IconSizeLarge, spec.Glyph), waitingFG).PassThrough(true))
+			}, func() {
+				glyph := ui.Icon(func() *ui.SVG {
+					if action.Get().Stopping {
+						return IconStop
+					}
+					return IconArrowUp
+				}).PassThrough(true).Style(s.Width(spec.Glyph), s.Height(spec.Glyph), s.TextColor(ink))
+				if !t.Motion.Reduced {
+					glyph.ContentTransition(ContentFade(t))
+				}
+				transition(glyph)
+			})
+		})
+		button.DrawOver(func(p *ui.Painter, _ ui.Rect) {
+			if p.Disabled() || !button.FocusVisible() {
+				return
+			}
+			if w != spec.Target {
+				paintCircleButtonFocus(p, face.LayoutBounds(), t.Colors.BorderFocused)
+			} else if t.Style.FocusOutside || !t.isOne && t.Style.ButtonChrome != "" {
+				if !t.Style.FocusOutside {
+					p.Border(face.LayoutBounds(), t.Colors.AccentText, 1, radius)
+				} else {
+					paintFocusRing(p, face.LayoutBounds(), &t, radius)
+				}
 			}
 		})
 	})
 }
 
-// SendButton 按输入卡形态绘制发送或停止操作。
+// composerWaitingDots 只调度九点的显示时间，回执立即更新主操作。
+func composerWaitingDots(t Theme, action *ui.Memo[ComposerPrimaryAction]) *ui.Signal[bool] {
+	const delay, hold = 120 * time.Millisecond, 400 * time.Millisecond
+	c := ui.Current()
+	show := ui.NewSignal(false)
+	ui.Watch(func() ComposerPrimaryAction { return action.Get() }, func(act, _ ComposerPrimaryAction) {
+		appear := act.SendStarted.Add(delay)
+		now := c.Now()
+		switch {
+		case act.SendStarted.IsZero(), !act.Sending && act.SendAcknowledged.Before(appear):
+			show.Set(false)
+		case now.Before(appear):
+			show.Set(false)
+			ui.OnCleanup(c.After(appear.Sub(now), func() { show.Set(true) }))
+		case act.Sending:
+			show.Set(true)
+		default:
+			leave := appear.Add(t.Motion.micro().Duration + hold)
+			show.Set(now.Before(leave))
+			if now.Before(leave) {
+				ui.OnCleanup(c.After(leave.Sub(now), func() { show.Set(false) }))
+			}
+		}
+	})
+	return show
+}
+
+// SendButton 按输入卡形态绘制操作按钮。
 func SendButton(icon *ui.SVG, label, hint string, tone IconButtonTone) ui.Element {
+	// 1. 读取主操作槽规格，并为桌面挂载提示。
 	t := GetTheme()
-	if t.Touch {
-		return IconButtonWith(icon, label, IconButtonOpt{Tone: IconButtonSolid})
+	opt := sendButtonOpt(t, tone)
+	if !t.Touch {
+		opt.Tooltip = hint
 	}
-	if t.Style.ComposerStyle == ComposerStyleFloating {
-		button := CirclePrimaryIconButton(icon, label)
-		Tooltip(button, hint)
-		return button
+	return IconButtonWith(icon, label, opt)
+}
+
+// sendButtonOpt 返回当前输入卡主操作的尺寸和底框。
+func sendButtonOpt(t Theme, tone IconButtonTone) IconButtonOpt {
+	// 1. 触控与悬浮输入卡沿用各自的主按钮样式。
+	switch {
+	case t.Touch:
+		return IconButtonOpt{Tone: IconButtonSolid}
+	case t.Style.ComposerStyle == ComposerStyleFloating:
+		return IconButtonOpt{Size: IconButtonNav, Tone: iconButtonCirclePrimary}
+	default:
+		return IconButtonOpt{Size: IconButtonNav, Tone: tone}
 	}
-	return IconButtonWith(icon, label, IconButtonOpt{Size: IconButtonNav, Tone: tone, Tooltip: hint})
 }
 
 // ConversationStage 排布消息正文与输入区，并把悬浮输入区的高度读取函数交给正文。

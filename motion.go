@@ -768,11 +768,24 @@ func ComposerTransition(t Theme) style.Attr {
 
 // microTransition 由 MyGo 持有离场快照，关闭时立即交还焦点和输入，不延长模态层生命周期。
 func microTransition(t Theme, scale bool) style.Attr {
-	from := style.Opacity(0)
+	startScale := float32(1)
 	if scale {
-		from = style.Of(from, style.Scale(.97))
+		startScale = .97
 	}
-	return style.Of(ui.Animate(&ui.Transition{Animation: t.Motion.micro(), Opacity: true, Pose: scale}), style.Enter(from), style.Exit(from))
+	return microPresence(t, startScale, true)
+}
+
+// iconSwapTransition 让非 SVG 的图标元素沿用 ContentFade 的缩放和淡化。
+func iconSwapTransition(t Theme, enter bool) style.Attr { return microPresence(t, .5, enter) }
+
+// microPresence 由框架按同一微动效预设切换透明度和缩放。
+func microPresence(t Theme, startScale float32, enter bool) style.Attr {
+	from := style.Of(style.Opacity(0), style.Scale(startScale))
+	motion := ui.Animate(&ui.Transition{Animation: t.Motion.micro(), Opacity: true, Pose: startScale != 1})
+	if enter {
+		return style.Of(motion, style.Enter(from), style.Exit(from))
+	}
+	return style.Of(motion, style.Exit(from))
 }
 
 // motionProgress 让可反向的面板和按钮共用进度，弹簧完全停止后才卸载。

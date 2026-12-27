@@ -892,3 +892,79 @@ func TestComposerQueueRowActionSpacing(t *testing.T) {
 		}
 	}
 }
+
+// TestComposerSending 验证确认前禁用提交、快速确认不切换图标及慢确认恢复。
+func TestComposerSending(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		touch bool
+	}{{"desktop", false}, {"touch", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			// 1. 在同一输入区响应发送、等待和停止。
+			theme, _ := BuildTheme("workbench", "one", false, ThemeOptions{Touch: tc.touch})
+			action := ui.NewSignal(ComposerPrimaryAction{Label: "Send"})
+			send, stop, queue := 0, 0, 0
+			tt := ui.NewTester(func() {
+				ApplyTheme(theme)
+				ui.Row().Children(func() {
+					ComposerActions(ComposerActionsOpt{
+						ShowContext: func() bool { return false }, ShowQueue: func() bool { return true }, QueueLabel: "Queue",
+						CanSubmit: func() bool { return true }, CanStop: func() bool { return true }, Primary: action.Get,
+						OnSend: func() bool {
+							send++
+							action.Set(ComposerPrimaryAction{Label: "Sending", Sending: true, SendStarted: ui.Current().Now()})
+							return false
+						},
+						OnStop: func() { stop++ }, OnQueue: func() { queue++ },
+					})
+				})
+			}, 360, 100)
+			defer tt.Close()
+			before, ok := tt.AccessByRole(ui.RoleButton, "Send")
+			if !ok {
+				t.Fatal("找不到发送按钮")
+			}
+			// 2. 短等待仅禁用按钮，长等待使图标区域持续重绘。
+			for _, delay := range []time.Duration{64 * time.Millisecond, 160 * time.Millisecond} {
+				tt.ClickAt(before.Bounds.Center())
+				tt.MoveTo(ui.Point{X: 200, Y: 90})
+				pending, ok := tt.AccessByRole(ui.RoleButton, "Sending")
+				queued, queueOK := tt.AccessByRole(ui.RoleButton, "Queue")
+				if !ok || !queueOK || !pending.Disabled || !queued.Disabled || pending.Bounds != before.Bounds {
+					t.Fatalf("等待和排队按钮: %v / %v", pending, queued)
+				}
+				started := action.Peek().SendStarted
+				if delay > 120*time.Millisecond {
+					tt.ClickAt(pending.Bounds.Center())
+					tt.ClickAt(queued.Bounds.Center())
+					tt.MoveTo(ui.Point{X: 200, Y: 90})
+				}
+				tt.Advance(delay - tt.Now().Sub(started) - 16*time.Millisecond)
+				action.Set(ComposerPrimaryAction{Label: "Stop", Stopping: true, SendStarted: started, SendAcknowledged: tt.Now()})
+				tt.Advance(300 * time.Millisecond)
+				first := tt.Image()
+				tt.Advance(48 * time.Millisecond)
+				if moving := !bytes.Equal(first.Pix, tt.Image().Pix); moving != (delay > 120*time.Millisecond) {
+					t.Fatalf("确认耗时 %v，停留阶段仍旋转=%v", delay, moving)
+				}
+				if button, ok := tt.AccessByRole(ui.RoleButton, "Stop"); !ok || button.Disabled || button.Bounds != before.Bounds {
+					t.Fatalf("确认后停止应即时生效：%v", button)
+				}
+				if delay > 120*time.Millisecond {
+					tt.ClickAt(before.Bounds.Center())
+				}
+				tt.Advance(400 * time.Millisecond)
+				action.Set(ComposerPrimaryAction{Label: "Send"})
+				tt.Frame()
+			}
+			// 3. 停止与发送占同一点击槽、执行各自操作。
+			action.Set(ComposerPrimaryAction{Label: "Stop", Stopping: true})
+			tt.Frame()
+			stopping, ok := tt.AccessByRole(ui.RoleButton, "Stop")
+			tt.ClickAt(before.Bounds.Center())
+			if !ok || stopping.Bounds != before.Bounds || send != 2 || stop != 2 || queue != 0 {
+				t.Fatalf("停止按钮 %v，发送/停止/排队次数 %d/%d/%d", stopping, send, stop, queue)
+			}
+		})
+	}
+}
