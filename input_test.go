@@ -210,6 +210,70 @@ func TestSearchField(t *testing.T) {
 	}
 }
 
+// TestSearchFieldClearGeometry 检查清除按钮的可见底色、边线和未缩小的热区。
+func TestSearchFieldClearGeometry(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		touch bool
+	}{{"desktop", false}, {"touch", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			theme, _ := BuildTheme("floating", "one", false, ThemeOptions{Touch: tc.touch})
+			theme.Colors.Hover, theme.Colors.Active, theme.Colors.BorderFocused = s.Hex("#00914a"), s.Hex("#ae4000"), s.Hex("#244bff")
+			var field *ui.TextInputElement
+			tt := ui.NewTester(func() {
+				ApplyTheme(theme)
+				ui.Column().Style(s.Padding(12)).Children(func() {
+					field = SearchField(ui.NewSignal("workspace"), SearchFieldOpt{Placeholder: "Filter", FocusOnOpen: true})
+				})
+			}, 320, 80)
+			defer tt.Close()
+			outer := field.LayoutBounds()
+			hit, ok := tt.Find("Clear search")
+			spec := theme.IconButtonStyle(IconButtonRow)
+			if !ok || hit.W != spec.Target || hit.H != spec.Target || !tt.Focused("Filter") {
+				t.Fatal("未保留清除按钮热区或输入焦点", hit, spec)
+			}
+			tt.MoveTo(hit.Center())
+			for _, color := range []s.Color{theme.Colors.Hover, theme.Colors.Active} {
+				img := tt.Image()
+				startX, startY, endX, endY := img.Bounds().Max.X, img.Bounds().Max.Y, 0, 0
+				for y := int(outer.Y); y < int(outer.Y+outer.H); y++ {
+					for x := int(outer.X); x < int(outer.X+outer.W); x++ {
+						c := img.RGBAAt(x, y)
+						if c.R == color.R && c.G == color.G && c.B == color.B {
+							startX, startY, endX, endY = min(startX, x), min(startY, y), max(endX, x+1), max(endY, y+1)
+						}
+					}
+				}
+				top, end, bottom := float32(startY)-outer.Y, outer.X+outer.W-float32(endX), outer.Y+outer.H-float32(endY)
+				if top <= 1 || top != end || top != bottom || endX-startX != endY-startY {
+					t.Fatalf("清除底色间距：上/右/下 = %g/%g/%g", top, end, bottom)
+				}
+				radius := theme.NestedRadius(theme.Metrics.Radius, top)
+				if radius+top != theme.Metrics.Radius {
+					t.Fatalf("内圆角 %g 与外圆角 %g 不同心", radius, theme.Metrics.Radius)
+				}
+				// 从最上边一行的纯色切线核对实际绘制的圆角；允许一个抗锯齿像素。
+				cut := endX - 1
+				for cut >= startX {
+					c := img.RGBAAt(cut, startY)
+					if c.R == color.R && c.G == color.G && c.B == color.B {
+						break
+					}
+					cut--
+				}
+				if gap := endX - 1 - cut; abs(gap-int(radius)) > 1 {
+					t.Fatalf("圆角切线缩进 = %d，预期圆角 = %g", gap, radius)
+				}
+				if !pixelNear(tt, outer.X+outer.W-1, hit.Center().Y, theme.Colors.BorderFocused, 5) {
+					t.Fatal("右侧聚焦边线被覆盖")
+				}
+				tt.Press(hit.Center(), 0)
+			}
+		})
+	}
+}
+
 // TestToolbarInput 验证地址栏高度及无描边底色。
 func TestToolbarInput(t *testing.T) {
 	for _, touch := range []bool{true, false} {

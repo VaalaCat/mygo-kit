@@ -3,6 +3,8 @@ package kit
 import (
 	s "github.com/VaalaCat/mygo/style"
 	"github.com/VaalaCat/mygo/ui"
+	"regexp"
+	"strings"
 )
 
 // ListRowOpt 描述 ListRow 的内容和状态。
@@ -33,6 +35,19 @@ type ListRowOpt struct {
 	Depth int
 	// Trailing 画行尾的状态或徽标；单行时与标题按基线对齐，两行时在整行垂直居中。
 	Trailing func()
+	Detail   *ListRowDetailOpt // 非空时使用两行对齐的面板详情布局。
+}
+
+// ListRowDetailOpt 描述两行面板列表的并列信息。
+type ListRowDetailOpt struct {
+	Muted           bool
+	Query           func() string
+	LiveDescription func() string
+	SecondaryText   func() string
+	TitleEnd        func() string
+	Status          func()
+	ReserveAction   func() bool
+	Tooltip         func(title, description, secondary ui.Element) string
 }
 
 // RowTitle 绘制列表和表单的主标题或选中值。
@@ -57,7 +72,126 @@ func ListRow(opt ListRowOpt) ui.Element {
 
 // PanelListRow 绘制面板列表项，保留普通行的布局，使用直角选中底色和焦点边线。
 func PanelListRow(opt ListRowOpt) ui.Element {
+	if opt.Detail != nil {
+		return panelDetailRow(opt)
+	}
 	return listRow(opt, true)
+}
+
+// panelDetailRow 绘制标题和说明对齐的双行面板条目。
+func panelDetailRow(opt ListRowOpt) ui.Element {
+	// 1. 设置行高、缩进和行尾操作列。
+	t := GetTheme()
+	detail := opt.Detail
+	height := max(t.Metrics.DoubleRowHeight, t.Metrics.ControlHeight+t.Space(5))
+	lineHeight := t.Metrics.ControlHeight
+	actionHeight := lineHeight
+	if t.Touch {
+		actionHeight = height
+	}
+	actionLayout := t.RowActionLayout(actionHeight, 0, t.Metrics.PanelListRadius)
+	actionSize := t.IconButtonStyle(IconButtonRow).Target
+	inset := t.RowInset()
+	hasAction := len(opt.Buttons) != 0
+	title := opt.LiveTitle
+	if title == nil {
+		title = func() string { return opt.Title }
+	}
+	row := ui.ButtonBase().Style(s.Width(s.Fill), s.Height(height), s.Padding(0, inset, 0, inset+float32(opt.Depth)*t.Space(4)), s.Justify(s.Start), s.Align(s.Stretch), s.Gap(t.Space(2))).Label(title)
+	StylePanelListRow(row, opt.Selected)
+	if hasAction {
+		row.Style(s.PaddingEnd(actionLayout.EndInset))
+	}
+	reservedAction := func() bool { return !hasAction && detail.ReserveAction != nil && detail.ReserveAction() }
+	row.Style(s.When(reservedAction, s.PaddingEnd(actionLayout.EndInset)))
+	var titleLabel, descriptionLabel, secondaryLabel ui.Element
+	// 2. 标题、相对时间和图标共用首行；模型、标签和用量共用次行。
+	row.Children(func() {
+		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(0)).Children(func() {
+			ui.Row().Style(s.Height(lineHeight), s.Align(s.Center), s.Gap(t.Space(2))).Children(func() {
+				ui.Icon(opt.Icon).Style(s.Width(IconSizeLarge), s.Height(IconSizeLarge), s.NoShrink(true), s.TextColor(t.Colors.TextSecondary))
+				ink := t.Colors.Text
+				if detail.Muted && !opt.Selected {
+					ink = t.Colors.TextSecondary
+				}
+				titleLabel = t.TextRole(panelMatchedText(title, detail.Query, t.Colors.Selection), TextUI).Style(s.TextColor(ink), s.Grow(1), s.MinWidth(0))
+				if detail.TitleEnd != nil {
+					ui.Show(func() bool { return detail.TitleEnd() != "" }, func() {
+						t.TextRole(ui.Text(detail.TitleEnd).Style(s.SingleLine(true), s.NoShrink(true)), TextCaption).Style(s.TextColor(t.Colors.TextTertiary))
+					})
+				}
+				if detail.Status != nil {
+					ui.Row().Style(s.Width(IconSizeLarge), s.Height(IconSizeLarge), s.NoShrink(true), s.Align(s.Center)).Children(detail.Status)
+				}
+			})
+			ui.Row().Style(s.PaddingStart(IconSizeLarge+t.Space(2)), s.Gap(t.Space(2)), s.Align(s.Center)).Children(func() {
+				ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Gap(t.Space(1)), s.Align(s.Center)).Children(func() {
+					if detail.LiveDescription != nil {
+						descriptionLabel = t.TextRole(panelMatchedText(detail.LiveDescription, detail.Query, t.Colors.Selection), TextCaption).Style(s.TextColor(t.Colors.TextSecondary))
+					}
+					if detail.SecondaryText != nil {
+						secondaryLabel = t.TextRole(panelMatchedText(detail.SecondaryText, detail.Query, t.Colors.Selection), TextCaption).Style(s.TextColor(t.Colors.TextTertiary))
+					}
+				})
+				if opt.LiveMeta != nil {
+					t.TextRole(ui.Text(opt.LiveMeta).Style(s.SingleLine(true), s.NoShrink(true)), TextCodeLabel).Style(s.TextColor(t.Colors.TextSecondary))
+				}
+			})
+		})
+		if hasAction {
+			actions := ui.Row().Style(s.Height(actionHeight), s.NoShrink(true), s.Gap(t.Metrics.ActionGap), s.Align(s.Center)).Children(func() {
+				for _, action := range opt.Buttons[:min(2, len(opt.Buttons))] {
+					actionLayout.StyleButton(action.render(IconButtonRow))
+				}
+			})
+			if !t.Touch && !opt.Selected {
+				RevealListRowActions(row, actions)
+			}
+		} else {
+			ui.Show(reservedAction, func() { ui.Box().Style(s.Width(actionSize), s.NoShrink(true)) })
+		}
+	})
+	// 3. 在左侧展示被截断的文字和状态说明。
+	if detail.Tooltip != nil && !t.Touch {
+		TooltipWith(row, TooltipOpt{Placement: ui.Placement{Side: ui.SideLeft, Align: s.Start}, DynamicText: func() string {
+			return detail.Tooltip(titleLabel, descriptionLabel, secondaryLabel)
+		}})
+	}
+	return row
+}
+
+// panelMatchedText 在单行文字中标出所有匹配片段。
+func panelMatchedText(text, query func() string, background s.Color) ui.Element {
+	// 1. 空查询保留普通单行，有查询时给匹配的文字片段上色。
+	var result ui.Element
+	if query == nil {
+		result = ui.Text(text)
+	} else {
+		matcher := ui.NewMemo(func() *regexp.Regexp {
+			key := strings.TrimSpace(query())
+			if key == "" {
+				return nil
+			}
+			return regexp.MustCompile("(?i)" + regexp.QuoteMeta(key))
+		})
+		result = ui.RichText(func() {
+			ui.Spans(func() []ui.Span {
+				value := text()
+				pattern := matcher.Get()
+				if pattern == nil {
+					return []ui.Span{{Text: value}}
+				}
+				var spans []ui.Span
+				end := 0
+				for _, match := range pattern.FindAllStringIndex(value, -1) {
+					spans = append(spans, ui.Span{Text: value[end:match[0]]}, ui.Span{Text: value[match[0]:match[1]], Style: s.Background(background)})
+					end = match[1]
+				}
+				return append(spans, ui.Span{Text: value[end:]})
+			})
+		})
+	}
+	return result.Style(s.SingleLine(true), s.Ellipsis("…"), s.MinWidth(0), s.Shrink(1))
 }
 
 func listRow(opt ListRowOpt, panel bool) ui.Element {
@@ -184,7 +318,12 @@ func listRow(opt ListRowOpt, panel bool) ui.Element {
 			actions := ui.Row().Style(s.Gap(t.Metrics.ActionGap), s.NoShrink(true), s.Align(s.Center)).Children(func() {
 				for _, a := range opt.Buttons[:min(2, len(opt.Buttons))] {
 					button := a.render(IconButtonRow)
-					if alignActions {
+					if t.Touch {
+						spec := t.IconButtonStyle(IconButtonRow)
+						d := (spec.Target - spec.Surface) / 2
+						r := t.NestedRadius(t.Metrics.Radius, d)
+						RowActionLayout{nestedRadius: &r}.StyleButton(button)
+					} else if alignActions {
 						actionLayout.StyleButton(button)
 					}
 				}

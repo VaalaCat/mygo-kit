@@ -13,8 +13,8 @@ func TestFacts(t *testing.T) {
 		name  string
 		facts []Fact
 	}{
-		{"short and long labels", []Fact{{"cwd", "/work/alpha"}, {"command_id", "cmd-1"}}},
-		{"single", []Fact{{"mode", "steer"}}},
+		{"short and long labels", []Fact{{Label: "cwd", Value: "/work/alpha"}, {Label: "command_id", Value: "cmd-1"}}},
+		{"single", []Fact{{Label: "mode", Value: "steer"}}},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {

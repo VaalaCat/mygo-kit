@@ -17,8 +17,15 @@ type ImageResource struct {
 	Retry   func()
 }
 
-// Image 显示直角图片或明确的加载／错误内容。
+// 图片缩略图共用正文和消息图片栏的高度上限。
+const imageThumbnailMaxHeight = 160
+
+// Image 按原图比例显示图片或明确的加载／错误内容。
 func Image(image ImageResource) ui.Element {
+	return renderImageResource(image, false)
+}
+
+func renderImageResource(image ImageResource, thumbnail bool) ui.Element {
 	// 1. 不可用资源保留可访问说明与重试入口。
 	t := GetTheme()
 	if image.Source == nil {
@@ -47,7 +54,13 @@ func Image(image ImageResource) ui.Element {
 	w, h := ui.ImageSize(image.Source)
 
 	if w > 0 && h > 0 {
-		return ui.Box().Style(s.Width(s.Fill), s.MaxWidth(w), s.AspectRatio(w/h), s.AlignSelf(s.Start), s.Radius(t.Metrics.Radius), s.Overflow(s.Clip)).Role(ui.RoleImage).Label(image.Alt).Children(func() {
+		box := ui.Box().Style(s.Width(s.Fill), s.MaxWidth(w), s.AspectRatio(w/h), s.AlignSelf(s.Start), s.Radius(t.Metrics.Radius), s.Overflow(s.Clip)).Role(ui.RoleImage).Label(image.Alt)
+		if thumbnail {
+			box.Style(s.Width(min(w, imageThumbnailMaxHeight*w/h)), s.MaxWidth(s.Percent(100))).DrawOver(func(p *ui.Painter, r ui.Rect) {
+				p.Border(r, t.Colors.Border, 1, t.Metrics.Radius)
+			})
+		}
+		return box.Children(func() {
 			ui.Image(func() ui.ImageSource { return image.Source }).Style(s.Position(s.Absolute), s.Width(s.Fill), s.Height(s.Fill))
 		})
 	}
@@ -348,11 +361,10 @@ func MessageImage(resource ImageResource, strip ui.Element) ui.Element {
 		return preview
 	}
 	// 2. 保持原图比例，横向滚动时每张图最多占满一屏。
-	const maxHeight = 160
 	if w, h := ui.ImageSize(resource.Source); w > 0 && h > 0 {
 		viewport := strip.Size()
 		preview.Style(s.NoShrink(true), s.Dynamic(func() s.Attr {
-			width := min(w, maxHeight*w/h)
+			width := min(w, imageThumbnailMaxHeight*w/h)
 			if available := viewport.Get().Width; available > 0 {
 				width = min(width, available)
 			}

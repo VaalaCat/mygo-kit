@@ -123,6 +123,7 @@ type Metrics struct {
 	CompletionRadius, CodeCopyRadius                                                                  float32
 	RadiusMin, SheetInset, HighlightInset, RowHighlightInset, ComposerToolbarOutset, CompletionInset  float32
 	ActionGap, NavEndInset, DrawerEndInset, SidebarFooterHeight, SidebarFooterStart                   float32
+	navStartInset                                                                                     float32
 	ComposerStroke                                                                                    float32
 	ComposerGap, ComposerContentWidth, ComposerEdge, ComposerFoot, ComposerWideEdge, ComposerWideFoot float32
 	ComposerToolGap                                                                                   float32 // 输入栏相邻无底色操作的图形间距。
@@ -268,7 +269,7 @@ type Theme struct {
 	processTitleMarkerOffset             float32 // 工具标题的状态标记与文字墨迹对齐的偏移。
 
 	settingsPage, settingsCard, settingsLine s.Color
-	iconButtons                              [iconButtonTabClose + 1]IconButtonStyle
+	iconButtons                              [iconButtonStepper + 1]IconButtonStyle
 
 	Dark       bool
 	Touch      bool // 使用触控热区与窄屏抽屉布局。
@@ -283,6 +284,9 @@ type Theme struct {
 
 // 窗口根元素拥有工作台主题，卸载时释放。
 var windowThemes = make(map[ui.Element]*Theme)
+
+// 局部主题跟随 MyGo 的主题容器及其浮层。
+var localThemes = make(map[*ui.Theme]*Theme)
 
 // Themed 在主题切换时重新挂载工作台，应用状态由外部信号保留。
 func Themed(theme func() Theme, content func()) {
@@ -487,6 +491,11 @@ func GetTheme() Theme {
 	// 1. 从根节点读取窗口独立的主题。
 	c := ui.Current()
 
+	if len(localThemes) != 0 {
+		if theme := localThemes[ui.Untrack(c.Theme)]; theme != nil {
+			return *theme
+		}
+	}
 	if theme := windowThemes[c.Root()]; theme != nil {
 		return *theme
 	}

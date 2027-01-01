@@ -887,7 +887,7 @@ func TestComposerQueueRowActionSpacing(t *testing.T) {
 				}, 360, 100)
 				defer tt.Close()
 				tt.Advance(time.Second)
-				checkRowActionSpacing(t, tt, theme, row, tc.vertical, tc.end)
+				checkRowActionSpacing(t, tt, theme, row, tc.vertical, tc.end, false)
 			})
 		}
 	}

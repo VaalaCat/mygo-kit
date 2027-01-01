@@ -536,7 +536,7 @@ func TestFrameHeaderCopy(t *testing.T) {
 	}{
 		{"copy-button-is-icon-only-18-square", func(t *testing.T, tt *ui.Tester) {
 			button, ok := tt.Find("Copy JSON")
-			if !ok || button.W != 18 || button.H != 18 {
+			if !ok || button.W != 18 || button.H != 18 || button.Y != 10 || 400-button.X-button.W != 10 {
 				t.Fatalf("button %v ok=%v texts=%v", button, ok, tt.Texts())
 			}
 			// 悬停停留后提示出现，文字就是复制标签；按钮本身不再显示文字。

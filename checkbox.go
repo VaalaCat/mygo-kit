@@ -17,6 +17,12 @@ func Checkbox(checked *ui.Signal[bool], label string, popoverHighlight ...*ui.Si
 	return checkboxControl(checked, label, false, highlight, nil)
 }
 
+// SheetCheckbox 将复选框与抽屉选项的前导图标和文字对齐。
+func SheetCheckbox(checked *ui.Signal[bool], label string) ui.Element {
+	t := GetTheme()
+	return Checkbox(checked, label).Style(s.Height(t.Metrics.RowHeight), s.PaddingX(t.RowInset()), s.NoShrink(true))
+}
+
 func checkboxControl(checked *ui.Signal[bool], label string, setting bool, highlight *ui.Signal[ui.Element], partlyChecked func() bool) ui.Element {
 	// 1. 创建复选项并设置普通或菜单行的尺寸。
 	t := GetTheme()

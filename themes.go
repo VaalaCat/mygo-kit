@@ -285,6 +285,14 @@ func BuildTheme(styleID, paletteID string, dark bool, options ...ThemeOptions) (
 	set(IconButtonNav, m.IconNav, m.ControlHeight, max(m.ControlHeight, m.MinTargetSize))
 	set(iconButtonRegular, m.IconRow, m.ControlHeight, max(m.ControlHeight, m.MinTargetSize))
 	set(IconButtonRow, m.IconRow, m.RowActionSize, m.MinTargetSize)
+	if theme.Touch {
+		theme.iconButtons[iconButtonStepper] = theme.iconButtons[IconButtonRow]
+	} else {
+		stepperSize := theme.Space(6)
+		set(iconButtonStepper, m.IconRow, stepperSize, stepperSize)
+		m.navStartInset = (m.HeaderHeight - m.ControlHeight) / 2
+		m.NavEndInset = m.navStartInset
+	}
 	terminalGlyph := IconSizeSmall
 	if theme.Touch {
 		terminalGlyph = IconSizeDefault

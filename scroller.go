@@ -232,77 +232,104 @@ func MessageScroller[T any, K comparable, V ui.ListValue[T]](items V, key func(T
 			})
 		}
 		if opt.OnReachTop != nil {
-			load := func() {
-				if opt.HasEarlier == nil || opt.HasEarlier() {
-					opt.OnReachTop()
-				}
-			}
-			nearTop := t.Space(8)
-			if t.Touch {
-				nearTop = 0
-				refreshing := ui.NewSignal(false)
-				if opt.LoadingEarlier != nil {
-					ui.Watch(func() bool { return opt.LoadingEarlier() && scroll.Y() <= 0 }, func(show, _ bool) {
-						refreshing.Set(show)
-					})
-				}
-				list.PullToRefresh(refreshing, func() {
-					load()
-					if opt.LoadingEarlier == nil || !opt.LoadingEarlier() {
-						refreshing.Set(false)
-					}
-				}, opt.HasEarlier).PullToRefreshIndicator(pullRefreshSpinner(t)).Busy(refreshing)
-			}
-			ui.Watch(scroll.Y, func(y, previous float32) {
-				if y < previous && y <= nearTop && (previous > nearTop || previous == scroll.MaxY()) {
-					load()
-				}
-			})
-			// 短页没有位移，外层只观察向上的滚轮，不消费列表滚动。
-			var lastWheel time.Time
-			root.OnScroll(func(ev ui.ScrollEvent) bool {
-				if ev.Mods == 0 && ev.DY < 0 && scroll.MaxY() == 0 {
-					now := c.Now()
-					if !ev.Momentum && (lastWheel.IsZero() || now.Sub(lastWheel) > t.Motion.DisclosureClose) {
-						load()
-					}
-					lastWheel = now
-				}
-				return false
-			})
-			list.OnKey(func(ev ui.KeyEvent) bool {
-				if ev.Mods != 0 || scroll.Y() > nearTop {
-					return false
-				}
-				switch ev.Key {
-				case ui.KeyUp, ui.KeyPageUp, ui.KeyHome:
-					list.ScrollTo(0, s.Start)
-					load()
-					return true
-				}
-				return false
-			})
+			attachEarlierHistory(root, list, scroll, opt.HasEarlier, opt.LoadingEarlier, opt.OnReachTop, false)
 		}
 		// 3. 只有离开末尾才提供跳转按钮。
 		hidden := func() bool { return scroll.MaxY() <= 0 || list.AtEnd() }
-		progress, _ := motionProgress(func() bool { return !hidden() }, t.Motion.micro())
-		holder := ui.Box().Style(s.Position(s.Absolute), s.Bottom(func() float32 { return t.Metrics.JumpInset + composerInset() }), ui.LiveOpacity(progress), ui.LivePose(func() s.Transform { return s.Transform{Y: t.Space(1) * (1 - progress.Get())} })).PassThrough(hidden).IgnoreInput(hidden).AccessHidden(hidden)
-		if t.Touch {
-			holder.KeepFocus()
-		}
-		const diameter = 40
-		hit := max(float32(diameter), t.Metrics.MinTargetSize)
-		holder.Style(s.Width(hit), s.Height(hit), s.Left(s.Percent(50)), s.TranslatePercent(-50, 0)).Children(func() {
-			ui.ButtonBase().Label(text("jumpToLatest")).Style(s.Width(hit), s.Height(hit), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
-				ui.Box().Style(s.Width(diameter), s.Height(diameter), s.Radius(diameter/2), s.Background(t.Colors.Hover.Alpha(.9)), s.BorderWidth(1), s.BorderColor(t.Colors.Border), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
-					ui.Icon(IconArrowDown).Style(s.Width(IconSizeLarge), s.Height(IconSizeLarge), s.TextColor(t.Colors.Text))
-				})
-			}).OnClick(func() {
-				list.ScrollToEnd(*t.Motion.Scroll)
-			})
-		})
+		JumpToLatest(hidden, composerInset, func() { list.ScrollToEnd(*t.Motion.Scroll) })
 	})
 	return list
+}
+
+// TrajectoryListEarlier 将轨迹列表接入历史补页手势，返回下拉指示器是否正在显示。
+func TrajectoryListEarlier[T any, K comparable](root ui.Element, list *ui.ListElement[T, K], scroll *ui.ScrollState, hasEarlier, loading func() bool, load func()) func() bool {
+	return attachEarlierHistory(root, list, scroll, hasEarlier, loading, load, true)
+}
+
+func attachEarlierHistory[T any, K comparable](root ui.Element, list *ui.ListElement[T, K], scroll *ui.ScrollState, hasEarlier, loading func() bool, loadEarlier func(), touchPullOnly bool) func() bool {
+	c, t := ui.Current(), GetTheme()
+	allowed := func() bool { return hasEarlier == nil || hasEarlier() }
+	load := func() {
+		if allowed() && (loading == nil || !loading()) {
+			loadEarlier()
+		}
+	}
+	nearTop := t.Space(8)
+	refreshing := ui.NewSignal(false)
+	if t.Touch {
+		nearTop = 0
+		if loading != nil {
+			ui.Watch(func() bool { return loading() && scroll.Y() <= 0 }, func(show, _ bool) {
+				if !touchPullOnly || !show {
+					refreshing.Set(show)
+				}
+			})
+		}
+		list.PullToRefresh(refreshing, func() {
+			load()
+			if loading == nil || !loading() {
+				refreshing.Set(false)
+			}
+		}, allowed).PullToRefreshIndicator(pullRefreshSpinner(t)).Busy(refreshing)
+	}
+	if !t.Touch || !touchPullOnly {
+		ui.Watch(scroll.Y, func(y, previous float32) {
+			if y < previous && y <= nearTop && (previous > nearTop || previous == scroll.MaxY()) {
+				load()
+			}
+		})
+		// 短页没有位移，外层只观察向上的滚轮，不消费列表滚动。
+		var lastWheel time.Time
+		root.OnScroll(func(ev ui.ScrollEvent) bool {
+			if ev.Mods == 0 && ev.DY < 0 && scroll.MaxY() == 0 {
+				now := c.Now()
+				if !ev.Momentum && (lastWheel.IsZero() || now.Sub(lastWheel) > t.Motion.DisclosureClose) {
+					load()
+				}
+				lastWheel = now
+			}
+			return false
+		})
+		list.OnKey(func(ev ui.KeyEvent) bool {
+			if ev.Mods != 0 || scroll.Y() > nearTop || !allowed() {
+				return false
+			}
+			switch ev.Key {
+			case ui.KeyUp, ui.KeyPageUp, ui.KeyHome:
+				if !ev.Repeat {
+					list.ScrollTo(0, s.Start)
+					load()
+				}
+				return true
+			}
+			return false
+		})
+	}
+	return refreshing.Get
+}
+
+// JumpToLatest 在脱离末尾时显示共享的回底按钮。
+func JumpToLatest(hidden func() bool, composerInset func() float32, onClick func()) {
+	t := GetTheme()
+	if composerInset == nil {
+		composerInset = func() float32 { return 0 }
+	}
+	progress, _ := motionProgress(func() bool { return !hidden() }, t.Motion.micro())
+	holder := ui.Box().Style(s.Position(s.Absolute), s.Bottom(func() float32 { return t.Metrics.JumpInset + composerInset() }), ui.LiveOpacity(progress), ui.LivePose(func() s.Transform { return s.Transform{Y: t.Space(1) * (1 - progress.Get())} })).PassThrough(hidden).IgnoreInput(hidden).AccessHidden(hidden)
+	if t.Touch {
+		holder.KeepFocus()
+	}
+	const diameter = 40
+	hit := max(float32(diameter), t.Metrics.MinTargetSize)
+	holder.Style(s.Width(hit), s.Height(hit), s.Left(s.Percent(50)), s.TranslatePercent(-50, 0)).Children(func() {
+		ui.ButtonBase().Label(text("jumpToLatest")).Style(s.Width(hit), s.Height(hit), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+			ui.Box().Style(s.Width(diameter), s.Height(diameter), s.Radius(diameter/2), s.Background(t.Colors.Hover.Alpha(.9)), s.BorderWidth(1), s.BorderColor(t.Colors.Border), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+				ui.Icon(IconArrowDown).Style(s.Width(IconSizeLarge), s.Height(IconSizeLarge), s.TextColor(t.Colors.Text))
+			})
+		}).OnClick(func() {
+			onClick()
+		})
+	})
 }
 
 // ClampedTextOpt 设置消息预览行数、渐隐底色、展开状态和超长消息的替代正文。

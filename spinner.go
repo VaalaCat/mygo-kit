@@ -15,7 +15,6 @@ func Spinner(size float32) ui.Element { return spinnerWithColor(size, GetTheme()
 func spinnerWithColor(size float32, ink s.Color) ui.Element {
 	// 1. 以九宫格中心定位圆点，外圈从左上角顺时针排列。
 	t := GetTheme()
-	cell, radius := size/3, size*1.3/11
 	ring := [...]ui.Point{{}, {X: 1}, {X: 2}, {X: 2, Y: 1}, {X: 2, Y: 2}, {X: 1, Y: 2}, {Y: 2}, {Y: 1}}
 	phase := loadingPhase(t.Motion, t.Motion.spinnerPeriod)
 	spinner := ui.Box().Style(s.Width(size), s.Height(size), s.NoShrink(true))
@@ -30,9 +29,18 @@ func spinnerWithColor(size float32, ink s.Color) ui.Element {
 		}, func(_, _ float32) { spinner.Repaint() })
 	}
 	return spinner.Draw(func(p *ui.Painter, box ui.Rect) {
-		// 1. 绘制常亮中心点及亮度随相位变化的外圈。
-		x, y := box.X+cell/2-radius, box.Y+cell/2-radius
-		diameter := 2 * radius
+		// 1. 在设备像素中确定点径、间距和整组起点。
+		scale := p.Scale()
+		round := func(px float32) float32 { return float32(math.Round(float64(px))) }
+		diameterPx := round(size * scale * 2.6 / 11)
+		gapPx := round(size * scale * (1.0/3 - 2.6/11))
+		span := 3*diameterPx + 2*gapPx
+		center := box.Center()
+		x := round(center.X*scale-span/2) / scale
+		y := round(center.Y*scale-span/2) / scale
+		cell, diameter := (diameterPx+gapPx)/scale, diameterPx/scale
+		radius := diameter / 2
+		// 2. 绘制常亮中心点及亮度随相位变化的外圈。
 		p.Fill(ui.Rect{X: x + cell, Y: y + cell, W: diameter, H: diameter}, ink.Alpha(.25), radius)
 		loop := phase.Peek()
 		var progress float64

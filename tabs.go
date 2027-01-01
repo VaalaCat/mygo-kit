@@ -232,11 +232,7 @@ func TabStrip(tabs func() ([]ui.Element, int), opt TabStripOpt) (tail ui.Element
 		if island && opt.NewTab != nil {
 			ui.Row().Style(s.NoShrink(true), s.PaddingStart(t.Space(2))).Children(opt.NewTab)
 		}
-		tail = ui.Box().Style(s.Grow(1), s.MinWidth(t.Space(3)), s.Height(t.Metrics.TabBarHeight))
-		if island && opt.Actions == nil {
-			tail.Style(s.MinWidth(0))
-		}
-		if opt.Actions != nil || !island && opt.NewTab != nil {
+		buildActions := func() {
 			actionGroup = ui.Row().Style(s.Height(t.Metrics.TabBarHeight), s.NoShrink(true), s.Gap(t.Space(1)), s.Align(s.Center))
 			if !island {
 				actionGroup.Style(s.Padding(0, t.Metrics.TabActionInset))
@@ -249,6 +245,18 @@ func TabStrip(tabs func() ([]ui.Element, int), opt TabStripOpt) (tail ui.Element
 					opt.Actions()
 				}
 			})
+		}
+		if !island && (opt.NewTab != nil || opt.Actions != nil) {
+			// 操作区也是末尾拖放区；拥挤时无需单独保留空白落点。
+			tail = ui.Row().Style(s.Grow(1), s.NoShrink(true), s.Height(t.Metrics.TabBarHeight), s.Justify(s.End)).Children(buildActions)
+		} else {
+			tail = ui.Box().Style(s.Grow(1), s.MinWidth(t.Space(3)), s.Height(t.Metrics.TabBarHeight))
+			if island && opt.Actions == nil {
+				tail.Style(s.MinWidth(0))
+			}
+			if opt.Actions != nil {
+				buildActions()
+			}
 		}
 	})
 	// 4. 浮卡由标签组画轮廓，普通工作台由标签栏画分隔线。

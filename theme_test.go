@@ -351,6 +351,7 @@ func oneThemeBaseline(dark bool) Theme {
 	m.ThumbnailSize, m.ThumbnailGridSize = 40, 40
 	m.CompletionRadius, m.CodeCopyRadius = 3, 3
 	m.ActionGap, m.DrawerEndInset, m.SidebarFooterHeight, m.SidebarFooterStart = 4, 4, 36, 8
+	m.navStartInset, m.NavEndInset = 4, 4
 	m.IconNav, m.IconRow, m.IconInline, m.IconSlot, m.SegmentIcon = 20, 16, 14, 16, 14
 	m.RowHeight, m.DoubleRowHeight, m.PopupRowHeight, m.PopupDoubleHeight, m.RowIndent = 28, 44, 24, 40, 16
 	m.MinTargetSize, m.RowActionSize, m.PillHeight, m.PillInset = 20, 20, 28, 8
@@ -369,6 +370,7 @@ func oneThemeBaseline(dark bool) Theme {
 		baseline.iconButtons[i] = IconButtonStyle{Glyph: pair[0], Target: pair[1], Surface: pair[1], Radius: 4}
 	}
 	baseline.iconButtons[iconButtonTerminal].Surface = 24
+	baseline.iconButtons[iconButtonStepper] = IconButtonStyle{Glyph: 16, Target: 24, Surface: 24, Radius: 4}
 	baseline.disabledPrimaryBG, baseline.disabledPrimaryFG, baseline.disabledPrimaryOpacity = baseline.Colors.Accent, baseline.Colors.AccentText, .5
 	baseline.countFrame = countIconFrame
 	return baseline

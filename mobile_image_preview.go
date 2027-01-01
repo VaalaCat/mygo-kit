@@ -102,8 +102,9 @@ type mobileImagePreview struct {
 	gestureAxis                          s.Axis
 	locked, multi, twoFingerTap          bool
 	panOnly, turningPage, closeAfterPage bool
-	gestureAt, tapAt, moveAt             time.Time
-	lastTap, tapPivot, velocity          ui.Point
+	gestureAt, tapAt                     time.Time
+	lastTap, tapPivot                    ui.Point
+	dragSamples                          dragSamples
 }
 
 // layout 挂载图层、图片画布与安全区工具栏。
@@ -590,7 +591,8 @@ func (v *mobileImagePreview) touch(event ui.Touch) {
 	case ui.TouchBegan:
 		// 1. 接住正在回弹的姿态；第二根手指取消本轮拖动意图。
 		if len(v.fingers) == 0 {
-			v.gestureAt, v.moveAt, v.velocity = now, now, ui.Point{}
+			v.gestureAt = now
+			v.dragSamples.reset(now, 0, at)
 			v.locked, v.multi, v.panOnly = false, false, false
 		}
 		v.fingers[event.ID] = imagePreviewFinger{at, at}
@@ -658,10 +660,7 @@ func (v *mobileImagePreview) touch(event ui.Touch) {
 					v.gestureAxis = s.Horizontal
 				}
 			}
-			if dt := now.Sub(v.moveAt).Seconds(); dt > 0 {
-				v.velocity = ui.Point{X: dx / float32(dt), Y: dy / float32(dt)}
-			}
-			v.moveAt = now
+			v.dragSamples.add(now, 0, at)
 			v.drag(dx, dy)
 		}
 		finger.point = at
@@ -695,7 +694,7 @@ func (v *mobileImagePreview) touch(event ui.Touch) {
 			return
 		}
 		v.tapAt = time.Time{}
-		v.release(canceled, now.Sub(v.moveAt) < 95*time.Millisecond)
+		v.release(canceled, v.dragSamples.releaseVelocity(now, 0, at))
 	}
 }
 
@@ -736,15 +735,15 @@ func (v *mobileImagePreview) drag(dx, dy float32) {
 }
 
 // release 提交足够远或足够快的手势，否则从当前位置复位。
-func (v *mobileImagePreview) release(canceled, fresh bool) {
+func (v *mobileImagePreview) release(canceled bool, velocity ui.Point) {
 	// 1. 速度与拖动方向一致时才可缩短距离门槛。
 	pose, size := v.pose.Peek(), v.context.Size().Peek()
 	if !canceled {
-		if previewAbs(pose.dismissY) >= .25*size.Height || fresh && previewAbs(pose.dismissY) > 24 && v.velocity.Y*pose.dismissY > 0 && previewAbs(v.velocity.Y) > 850 {
+		if previewAbs(pose.dismissY) >= .25*size.Height || previewAbs(pose.dismissY) > 24 && velocity.Y*pose.dismissY > 0 && previewAbs(velocity.Y) > 850 {
 			v.close()
 			return
 		}
-		if previewAbs(pose.pageX) > .22*size.Width || fresh && previewAbs(pose.pageX) > 20 && v.velocity.X*pose.pageX > 0 && previewAbs(v.velocity.X) > 650 {
+		if previewAbs(pose.pageX) > .22*size.Width || previewAbs(pose.pageX) > 20 && velocity.X*pose.pageX > 0 && previewAbs(velocity.X) > 650 {
 			delta := 1
 			if pose.pageX > 0 {
 				delta = -1

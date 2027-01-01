@@ -26,7 +26,7 @@ const (
 // JSONOpt 设置源码阅读方式；默认长行横向滚动，展开根节点和下一层容器。
 type JSONOpt struct {
 	Title, CopyLabel   string
-	Embedded           bool // 嵌入已有正文时不再绘制外框或内边距。
+	Embedded           bool // 省略外框；满高时沿用面板正文内距。
 	HeightMode         JSONHeightMode
 	MaxHeight          float32
 	DefaultExpandDepth int
@@ -36,16 +36,10 @@ type JSONOpt struct {
 	OnWrapChange       func(wrap bool)
 }
 
-type jsonWrappedRow struct {
-	prefix, value []ui.Span
-	prefixGap     float32
-	height        int
-}
-
 type jsonViewer struct {
 	inset                                                       float32
 	continuations                                               map[uint64]bool
-	wrappedRows                                                 map[jsonLine]jsonWrappedRow
+	wrappedRows                                                 map[jsonLine][][]ui.Span
 	source                                                      string
 	sourceSet, streaming                                        bool
 	parseError                                                  error
@@ -83,13 +77,33 @@ func JSONView[V ui.StringValue](source V, opt JSONOpt) ui.Element {
 	t := GetTheme()
 	frame := ui.Column().Style(style.Gap(0), style.MinWidth(0))
 	inset, pad := t.Space(2), t.Space(1)
-	if opt.Embedded {
+	headerStart, headerEnd := inset, inset
+	var bodyStart, bodyEnd, headerMarginEnd float32
+	switch {
+	case opt.Embedded && opt.HeightMode == JSONFill:
 		inset, pad = 0, 0
-	} else {
+		bodyEnd, headerEnd = readerFrameInsets(t)
+		bodyStart = bodyEnd - t.Space(1)
+		headerStart = bodyStart
+	case opt.Embedded:
+		inset, pad, headerStart, headerEnd = 0, 0, 0, 0
+		body, actions := readerFrameInsets(t)
+		headerMarginEnd = actions - body
+	case opt.HeightMode == JSONFill:
+		headerStart = t.Metrics.NavInset
+		dockEnd, dockButton := t.Space(1), IconButtonToolbar
+		if t.Touch {
+			dockEnd, dockButton = t.Metrics.DrawerEndInset, iconButtonRegular
+		} else if t.Style.WorkspaceStyle == WorkspaceStyleIsland {
+			dockEnd = t.Metrics.TabActionInset
+		}
+		headerEnd = dockEnd + (t.IconButtonStyle(dockButton).Target-t.IconButtonStyle(IconButtonInline).Target)/2
+	default:
 		contentFrame(frame)
 	}
-	size := frame.Size()
-	s := &jsonViewer{inset: inset, revision: ui.NewSignal(0), continuations: map[uint64]bool{}, wrappedRows: map[jsonLine]jsonWrappedRow{}, folded: map[string]bool{}, nestedExpanded: map[string]bool{}, stringsExpanded: map[string]bool{}, expandDepth: opt.DefaultExpandDepth, previewLimit: opt.StringPreviewLimit}
+	frameSize := frame.Size()
+	width := ui.NewMemo(func() float32 { return max(0, frameSize.Get().Width-bodyStart-bodyEnd) })
+	s := &jsonViewer{inset: inset, revision: ui.NewSignal(0), continuations: map[uint64]bool{}, wrappedRows: map[jsonLine][][]ui.Span{}, folded: map[string]bool{}, nestedExpanded: map[string]bool{}, stringsExpanded: map[string]bool{}, expandDepth: opt.DefaultExpandDepth, previewLimit: opt.StringPreviewLimit}
 	if s.expandDepth == 0 {
 		s.expandDepth = 2
 	}
@@ -108,7 +122,7 @@ func JSONView[V ui.StringValue](source V, opt JSONOpt) ui.Element {
 		s.revision.Get()
 		s.setSource(documentText(source), opt.Streaming)
 		s.buildRows()
-		s.layoutWidth = size.Get().Width
+		s.layoutWidth = width.Get()
 		s.wrap = wrap.Get()
 		clear(s.wrappedRows)
 		s.wrapBudget = 0
@@ -125,7 +139,9 @@ func JSONView[V ui.StringValue](source V, opt JSONOpt) ui.Element {
 				s.wrapBudget = 1e9
 			}
 		}
-		s.measureRows(t)
+		if s.layoutWidth > 0 {
+			s.measureRows(t)
+		}
 		return s.rows
 	}, nil)
 	natural := ui.NewMemo(func() float32 {
@@ -152,7 +168,7 @@ func JSONView[V ui.StringValue](source V, opt JSONOpt) ui.Element {
 		opt.CopyLabel = text("copyJSON")
 	}
 	frame.Children(func() {
-		ui.Row().Style(style.Height(header), style.NoShrink(true), style.Padding(0, inset), style.Gap(t.Space(1)), style.Align(style.Center)).Unselectable().Children(func() {
+		ui.Row().Style(style.Height(header), style.NoShrink(true), style.Padding(0, headerEnd, 0, headerStart), style.MarginEnd(headerMarginEnd), style.Gap(t.Space(1)), style.Align(style.Center)).Unselectable().Children(func() {
 			if opt.Title != "" {
 				t.TextRole(ui.Text(opt.Title).Style(style.SingleLine(true), style.Grow(1), style.Basis(0), style.MinWidth(0)), TextCodeLabel).Style(style.TextColor(t.Colors.TextSecondary))
 			} else {
@@ -217,13 +233,13 @@ func JSONView[V ui.StringValue](source V, opt JSONOpt) ui.Element {
 			}
 		})
 		// 3. 横向滚动区包住纵向虚拟列表，源码追加时保留两个滚动容器。
-		viewport := ui.ScrollView().Style(style.Overflow(style.ScrollX), style.Grow(1), style.MinHeight(0), style.MinWidth(0), style.Gap(0))
+		viewport := ui.ScrollView().Style(style.Overflow(style.ScrollX), style.Grow(1), style.MinHeight(0), style.MinWidth(0), style.Gap(0), style.Margin(0, bodyEnd, 0, bodyStart))
 		viewportSize := viewport.Size()
 		viewport.Children(func() {
 			ui.List(rows, func(line jsonLine) string { return line.path }, func(line jsonLine, _ ui.ListRow) {
 				ui.Dynamic(func() {
 					if wrap.Get() {
-						size.Get()
+						width.Get()
 					}
 					rows.Peek()
 					s.renderRow(t, line)
@@ -244,7 +260,7 @@ func (s *jsonViewer) updateRows() {
 	s.revision.Set(s.revision.Peek() + 1)
 }
 
-// copySelection 连接同一 JSON 行的键和值，只在原来的行间换行。
+// copySelection 连接同一 JSON 行的视觉续行，只在原来的行间换行。
 func (s *jsonViewer) copySelection(parts []ui.SelectedText) transfer.Data {
 	var out strings.Builder
 	for index, part := range parts {
@@ -470,16 +486,17 @@ func (s *jsonViewer) buildRows() {
 	walk(s.document, "/", 0, "")
 }
 
-// spans 为一行分别设置键、值和标点的主题颜色。
-func (line jsonLine) spans(t Theme) (prefix, value []ui.Span) {
+// spans 按原顺序返回键、值和标点，并分别设置颜色。
+func (line jsonLine) spans(t Theme) []ui.Span {
 	span := func(v string, color style.Color) ui.Span {
 		return ui.Span{Text: v, Style: style.Of(style.TextColor(color), style.Font(t.Typography.MonoFont), style.FontSize(t.Typography.CodeSize))}
 	}
 	punctuation := t.Colors.Text
 	color := punctuation
+	var spans []ui.Span
 	if line.node != nil {
 		if line.node.key != "" {
-			prefix = []ui.Span{span(line.node.key, t.Syntax.Property), span(": ", punctuation)}
+			spans = append(spans, span(line.node.key, t.Syntax.Property), span(": ", punctuation))
 		}
 		if !line.nested {
 			switch line.node.kind {
@@ -492,11 +509,11 @@ func (line jsonLine) spans(t Theme) (prefix, value []ui.Span) {
 			}
 		}
 	}
-	value = append(value, span(line.value, color))
+	spans = append(spans, span(line.value, color))
 	if line.punctuation != "" {
-		value = append(value, span(line.punctuation, punctuation))
+		spans = append(spans, span(line.punctuation, punctuation))
 	}
-	return prefix, value
+	return spans
 }
 
 // actionWidth 统计节点操作和子项计数的宽度。
@@ -506,14 +523,21 @@ func (line jsonLine) actionWidth(t Theme) float32 {
 	if line.node != nil && !t.Touch {
 		width = t.IconButtonStyle(IconButtonRow).Target + t.Space(1)
 	}
+	width += line.inlineActionWidth(t)
+	if line.count > 0 {
+		width += ui.ShapeText(fmt.Sprintf(text("jsonItemCount"), line.count), style.Of(style.Font(t.Typography.Font), style.FontSize(t.Typography.CaptionSize)), 0).Width + 2*t.Space(1)
+	}
+	return width
+}
+
+// inlineActionWidth 统计只出现在首行文字前的操作。
+func (line jsonLine) inlineActionWidth(t Theme) float32 {
+	var width float32
 	if line.canExpandNested {
 		width += t.IconButtonStyle(IconButtonInline).Target
 	}
 	if line.canExpandString {
 		width += t.IconButtonStyle(IconButtonInline).Target
-	}
-	if line.count > 0 {
-		width += ui.ShapeText(fmt.Sprintf(text("jsonItemCount"), line.count), style.Of(style.Font(t.Typography.Font), style.FontSize(t.Typography.CaptionSize)), 0).Width + 2*t.Space(1)
 	}
 	return width
 }
@@ -537,58 +561,38 @@ func (s *jsonViewer) measureRows(t Theme) {
 		}
 		actions := line.actionWidth(t)
 		if !s.wrap {
-			prefix, value := line.spans(t)
-			w := ui.ShapeRichText(append(prefix, value...), style.Attr{}, 0).Width
+			w := ui.ShapeRichText(line.spans(t), style.Attr{}, 0).Width
 			s.rowWidth = max(s.rowWidth, w+s.rowChrome()+float32(line.depth)*t.Space(4)+actions)
 		} else {
 			depth := s.getVisibleDepth(t, line.depth, actions)
-			available := s.layoutWidth - actions - float32(depth)*t.Space(4) - s.rowChrome()
-			layout := s.wrapRow(t, line, available)
-			s.wrapExtra += max(0, float32(layout.height)*t.Space(5)-line.height(t))
+			width := s.layoutWidth - actions - s.rowChrome()
+			indent := float32(depth) * t.Space(4)
+			layout := s.wrapRow(t, line, width-indent, width+line.inlineActionWidth(t))
+			s.wrapExtra += float32(len(layout)-1) * t.Space(5)
 		}
 	}
 }
 
-// wrapRow 按实测字素宽度换行，值的续行起点对齐到首行值；视觉换行不进入剪贴板。
-func (s *jsonViewer) wrapRow(t Theme, line jsonLine, available float32) jsonWrappedRow {
+// wrapRow 统一测量键和值，续行从根节点文字起点开始。
+func (s *jsonViewer) wrapRow(t Theme, line jsonLine, firstWidth, nextWidth float32) [][]ui.Span {
 	if layout, ok := s.wrappedRows[line]; ok {
 		return layout
 	}
-	prefix, value := line.spans(t)
-	full := append(prefix, value...)
-	result := jsonWrappedRow{value: full, height: 1}
-	width := ui.ShapeRichText(full, style.Attr{}, 0).Width
-	if s.wrap && s.layoutWidth > 0 && width > available {
-		available = max(t.Space(2), available)
-		if len(prefix) > 0 {
-			font := ui.Span{Text: "x x", Style: style.Of(style.Font(t.Typography.MonoFont), style.FontSize(t.Typography.CodeSize))}
-			spaced := ui.ShapeText(font.Text, font.Style, 0).Width
-			font.Text = "xx"
-			packed := ui.ShapeText(font.Text, font.Style, 0).Width
-			result.prefixGap = max(0, spaced-packed)
-			limit := max(t.Space(2), available/2-result.prefixGap)
-			prefixWidth := ui.ShapeRichText(prefix, style.Attr{}, 0).Width
-			result.prefix, _ = breakJSONSpans(prefix, limit)
-			available = max(t.Space(2), available-min(prefixWidth, limit)-result.prefixGap)
+	spans := line.spans(t)
+	result := [][]ui.Span{spans}
+	if s.wrap && s.layoutWidth > 0 && ui.ShapeRichText(spans, style.Attr{}, 0).Width > firstWidth {
+		var keyEnd int
+		if line.node != nil {
+			keyEnd = len(line.node.key)
 		}
-		result.value, result.height = breakJSONSpans(value, available)
-		if len(result.prefix) > 0 {
-			n := 1
-			for _, span := range result.prefix {
-				n += strings.Count(span.Text, "\n")
-			}
-			result.height = max(n, result.height)
-		}
+		result = breakJSONSpans(spans, max(t.Space(2), firstWidth), max(t.Space(2), nextWidth), keyEnd)
 	}
 	s.wrappedRows[line] = result
 	return result
 }
 
-// breakJSONSpans 显式切行，不调用文本引擎的段落断行，不插入任何可见字符。
-func breakJSONSpans(spans []ui.Span, width float32) ([]ui.Span, int) {
-	if w := ui.ShapeRichText(spans, style.Attr{}, 0).Width; w <= width {
-		return spans, 1
-	}
+// breakJSONSpans 按字素宽度切行，不在键的闭引号和冒号之间断开，也不改动原文。
+func breakJSONSpans(spans []ui.Span, firstWidth, nextWidth float32, keyEnd int) [][]ui.Span {
 	var source strings.Builder
 	ends := make([]int, len(spans))
 	for i, span := range spans {
@@ -606,11 +610,17 @@ func breakJSONSpans(spans []ui.Span, width float32) ([]ui.Span, int) {
 	}
 	if ascii {
 		for i := 1; i <= len(full); i++ {
-			offsets = append(offsets, i)
+			if i != keyEnd {
+				offsets = append(offsets, i)
+			}
 		}
 	} else {
+		end := 0
 		for _, cluster := range textGraphemes(full) {
-			offsets = append(offsets, offsets[len(offsets)-1]+len(cluster))
+			end += len(cluster)
+			if end != keyEnd {
+				offsets = append(offsets, end)
+			}
 		}
 	}
 	slice := func(start, end int, buf []ui.Span) []ui.Span {
@@ -626,8 +636,8 @@ func breakJSONSpans(spans []ui.Span, width float32) ([]ui.Span, int) {
 		}
 		return buf
 	}
-	var wrapped []ui.Span
-	count, guess := 0, 16
+	var wrapped [][]ui.Span
+	width, guess := firstWidth, 16
 	var measureBuf [4]ui.Span
 	for from, last := 0, len(offsets)-1; from < last; {
 		fits := func(n int) bool {
@@ -640,17 +650,16 @@ func breakJSONSpans(spans []ui.Span, width float32) ([]ui.Span, int) {
 			upper = min(remaining, upper*2)
 		}
 		n := max(1, sort.Search(upper, func(i int) bool { return !fits(i + 1) }))
-		if count > 0 {
-			sty := spans[0]
-			sty.Text = "\n"
-			wrapped = append(wrapped, sty)
+		// 断点后的空格留在上一行，保留原文但不增加下行缩进。
+		for from+n < last && full[offsets[from+n]:offsets[from+n+1]] == " " {
+			n++
 		}
-		wrapped = slice(offsets[from], offsets[from+n], wrapped)
-		count++
+		wrapped = append(wrapped, slice(offsets[from], offsets[from+n], nil))
+		width = nextWidth
 		from += n
 		guess = min(remaining, n+1)
 	}
-	return wrapped, count
+	return wrapped
 }
 
 // rowChrome 返回两侧内边距和固定折叠位的总宽度。
@@ -676,13 +685,19 @@ func (s *jsonViewer) renderRow(t Theme, line jsonLine) {
 		depth = s.getVisibleDepth(t, depth, actions)
 	}
 	// 1. 计算行布局和折叠槽。
-	available := s.layoutWidth - actions - float32(depth)*t.Space(4) - s.rowChrome()
-	layout := s.wrapRow(t, line, available)
-	align := style.Start
-	if layout.height == 1 {
-		align = style.Center
+	width := s.layoutWidth - actions - s.rowChrome()
+	firstWidth := width - float32(depth)*t.Space(4)
+	nextWidth := width + line.inlineActionWidth(t)
+	layout := s.wrapRow(t, line, firstWidth, nextWidth)
+	align := style.Center
+	firstHeight := line.height(t)
+	foldHeight, actionOffset := rowHeight, float32(0)
+	if len(layout) > 1 {
+		align = style.Start
+		foldHeight = firstHeight
+		actionOffset = (firstHeight - t.IconButtonStyle(IconButtonInline).Target) / 2
 	}
-	row := ui.Row().Style(style.Width(style.Fill), style.MinHeight(line.height(t)), style.MinWidth(0), style.Gap(0), style.Padding(0, s.inset, 0, s.inset+float32(depth)*t.Space(4)), style.Align(align))
+	row := ui.Row().Style(style.Width(style.Fill), style.MinHeight(firstHeight), style.MinWidth(0), style.Gap(0), style.Padding(0, s.inset, 0, s.inset+float32(depth)*t.Space(4)), style.Align(align))
 	row.Children(func() {
 		gutter := IconSizeLarge
 		if line.canFold {
@@ -690,7 +705,7 @@ func (s *jsonViewer) renderRow(t Theme, line jsonLine) {
 			if line.open {
 				label, icon = text("jsonCollapseNode"), IconChevronDown
 			}
-			fold := ui.ButtonBase().Key("fold").Label(label).Style(style.Width(gutter), style.Height(rowHeight), style.NoShrink(true), style.Align(style.Center), style.Justify(style.Center)).Unselectable()
+			fold := ui.ButtonBase().Key("fold").Label(label).Style(style.Width(gutter), style.Height(foldHeight), style.NoShrink(true), style.Align(style.Center), style.Justify(style.Center)).Unselectable()
 			StyleControlFocus(fold)
 			fold.Children(func() {
 				ui.Icon(icon).Style(style.Width(IconSizeDefault), style.Height(IconSizeDefault), style.TextColor(t.Colors.TextSecondary))
@@ -700,7 +715,7 @@ func (s *jsonViewer) renderRow(t Theme, line jsonLine) {
 				s.updateRows()
 			})
 		} else {
-			ui.Box().Style(style.Width(gutter), style.Height(rowHeight), style.NoShrink(true))
+			ui.Box().Style(style.Width(gutter), style.Height(foldHeight), style.NoShrink(true))
 		}
 		// 2. 在源码前保留可直接点击的字符串显示图标。
 		if line.canExpandNested {
@@ -708,7 +723,7 @@ func (s *jsonViewer) renderRow(t Theme, line jsonLine) {
 			if line.nested {
 				label, icon = text("jsonShowString"), IconQuote
 			}
-			IconButtonWith(icon, label, IconButtonOpt{Size: IconButtonInline, Tooltip: label}).Key("nested").Unselectable().OnClick(func() {
+			IconButtonWith(icon, label, IconButtonOpt{Size: IconButtonInline, Tooltip: label}).Key("nested").Unselectable().Style(style.MarginTop(actionOffset)).OnClick(func() {
 				s.nestedExpanded[line.path] = !line.nested
 				s.updateRows()
 			})
@@ -718,23 +733,44 @@ func (s *jsonViewer) renderRow(t Theme, line jsonLine) {
 			if line.stringExpanded {
 				label = text("jsonCollapseString")
 			}
-			IconButtonWith(IconEllipsis, label, IconButtonOpt{Size: IconButtonInline, Active: line.stringExpanded, Tooltip: label}).Key("string").Unselectable().OnClick(func() {
+			IconButtonWith(IconEllipsis, label, IconButtonOpt{Size: IconButtonInline, Active: line.stringExpanded, Tooltip: label}).Key("string").Unselectable().Style(style.MarginTop(actionOffset)).OnClick(func() {
 				s.stringsExpanded[line.path] = !line.stringExpanded
 				s.updateRows()
 			})
 		}
 		// 3. 显示可选择的源码和计数，再设置行尾复制或触控菜单。
-		if len(layout.prefix) > 0 {
-			t.TextRole(ui.Spans(layout.prefix).Key("prefix"), TextCode).Style(style.NoWrap(true), style.MinHeight(rowHeight), style.NoShrink(true), style.Margin(0, layout.prefixGap, 0, 0))
+		showText := func(spans []ui.Span) ui.Element {
+			return t.TextRole(ui.Spans(spans), TextCode).Style(style.NoWrap(true), style.MinHeight(rowHeight), style.NoShrink(true))
 		}
-		valueText := t.TextRole(ui.Spans(layout.value).Key("value"), TextCode).Style(style.NoWrap(true), style.MinHeight(rowHeight), style.NoShrink(true))
-		if len(layout.prefix) > 0 {
-			id := valueText.ID()
-			s.continuations[id] = true
-			ui.OnCleanup(func() { delete(s.continuations, id) })
+		showCount := func() ui.Element {
+			return t.TextRole(ui.Textf(text("jsonItemCount"), line.count).Style(style.SingleLine(true)), TextCaption).Style(style.TextColor(t.Colors.TextSecondary), style.NoShrink(true)).Unselectable()
 		}
-		if line.count > 0 {
-			t.TextRole(ui.Textf(text("jsonItemCount"), line.count).Style(style.SingleLine(true)), TextCaption).Style(style.TextColor(t.Colors.TextSecondary), style.Margin(0, t.Space(1)), style.NoShrink(true)).Unselectable()
+		if len(layout) == 1 {
+			showText(layout[0])
+			if line.count > 0 {
+				showCount().Style(style.Margin(0, t.Space(1)))
+			}
+		} else {
+			indent, minWidth := nextWidth-firstWidth, t.Space(2)
+			ui.Column().Style(style.MarginStart(-indent), style.NoShrink(true), style.Align(style.Start), style.Gap(0)).Children(func() {
+				firstPadding := (firstHeight - rowHeight) / 2
+				showText(layout[0]).Style(style.MarginStart(indent), style.MaxWidth(max(minWidth, firstWidth)), style.MarginTop(firstPadding), style.MarginBottom(firstPadding))
+				for i, spans := range layout[1:] {
+					continuation := func() {
+						id := showText(spans).Style(style.MaxWidth(max(minWidth, nextWidth))).ID()
+						s.continuations[id] = true
+						ui.OnCleanup(func() { delete(s.continuations, id) })
+					}
+					if line.count > 0 && i == len(layout)-2 {
+						ui.Row().Style(style.Gap(0), style.Align(style.Center)).Children(func() {
+							continuation()
+							showCount().Style(style.Margin(0, t.Space(1)))
+						})
+					} else {
+						continuation()
+					}
+				}
+			})
 		}
 		if line.node == nil {
 			return

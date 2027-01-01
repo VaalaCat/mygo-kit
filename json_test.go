@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/VaalaCat/mygo/style"
 	"github.com/VaalaCat/mygo/ui"
 )
 
@@ -46,6 +47,9 @@ func TestJSONViewPreservesSource(t *testing.T) {
 
 // TestJSONViewActions 用真实点击和选区检查折叠、复制和原文转结构。
 func TestJSONViewActions(t *testing.T) {
+	if err := RegisterFonts(); err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct {
 		name, source string
 		test         func(*testing.T, *ui.Tester)
@@ -111,24 +115,35 @@ func TestJSONViewActions(t *testing.T) {
 				t.Fatalf("selection=%q, bounds %v %v", got, a, b)
 			}
 		}},
-		{"wrapped-selection", `{"prefix":"` + strings.Repeat("a", 95) + `"}`, func(t *testing.T, tt *ui.Tester) {
-			a, _ := tt.Find(`"prefix": `)
-			var b ui.Rect
+		{"wrapped-selection", `{"a_very_long_property_name":"` + strings.Repeat("a", 28) + strings.Repeat(" ", 8) + strings.Repeat("b", 64) + `"}`, func(t *testing.T, tt *ui.Tester) {
+			const key = `"a_very_long_property_name": "`
+			firstText := key + strings.Repeat("a", 28) + strings.Repeat(" ", 8)
+			first, ok := tt.Find(firstText)
+			if !ok {
+				t.Fatal("断点后的空格应留在首行", tt.Texts())
+			}
+			root, _ := tt.Find("{")
+			theme := OneLight()
+			var last ui.Rect
 			for _, text := range tt.Texts() {
-				if strings.HasPrefix(text, `"aaaa`) {
-					b, _ = tt.Find(text)
-					break
+				if !strings.HasPrefix(text, "b") {
+					continue
+				}
+				bounds, _ := tt.Find(text)
+				if bounds.X != root.X || bounds.Y < first.Y+theme.Space(5) {
+					t.Fatalf("续行应与根节点对齐：根 %v，首行 %v，续行 %v", root, first, bounds)
+				}
+				if strings.HasSuffix(text, `"`) {
+					last = bounds
 				}
 			}
-			if b.W == 0 {
+			if last.W == 0 {
 				t.Fatal(tt.Texts())
 			}
-			tt.Press(ui.Point{X: a.X, Y: a.Y + 9}, 0)
-			tt.MoveTo(ui.Point{X: b.X + 29, Y: b.Y + 9})
-			tt.Release(ui.Point{X: b.X + 29, Y: b.Y + 9})
+			tt.Drag(ui.Point{X: first.X, Y: first.Center().Y}, ui.Point{X: last.X + last.W - 1, Y: last.Y + last.H - theme.Space(5)/2})
 			tt.Key(ui.Cmd, ui.KeyC)
-			if got := tt.Clipboard(); got != `"prefix": "aaa` {
-				t.Fatalf("selection=%q; rects %v %v", got, a, b)
+			if want := firstText + strings.Repeat("b", 64) + `"`; tt.Clipboard() != want {
+				t.Fatalf("选区复制=%q，期望 %q", tt.Clipboard(), want)
 			}
 		}},
 	} {
@@ -195,12 +210,12 @@ func TestJSONViewHeightAndScroll(t *testing.T) {
 // TestJSONViewGutter 检查两种高度模式的行首内边距、折叠位和逐级缩进。
 func TestJSONViewGutter(t *testing.T) {
 	for _, tc := range []struct {
-		name    string
-		mode    JSONHeightMode
-		gutterX float32
+		name            string
+		mode            JSONHeightMode
+		titleX, gutterX float32
 	}{
-		{"Fit", JSONFit, 9},
-		{"Fill", JSONFill, 9},
+		{"Fit", JSONFit, 9, 9},
+		{"Fill", JSONFill, 12, 8},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tt := ui.NewTester(func() {
@@ -212,7 +227,7 @@ func TestJSONViewGutter(t *testing.T) {
 				label    string
 				x, width float32
 			}{
-				{"Payload", tc.gutterX, 0},
+				{"Payload", tc.titleX, 0},
 				{"Collapse node", tc.gutterX, 16},
 				{"{", tc.gutterX + 16, 0},
 				{`"leaf": 1,`, tc.gutterX + 32, 0},
@@ -418,6 +433,76 @@ func TestJSONTouchStringActions(t *testing.T) {
 				if tt.HasExactText(tc.expandedText) != (label == tc.open) {
 					t.Fatalf("%q did not toggle the string: %v", label, tt.Texts())
 				}
+			}
+		})
+	}
+	for _, touch := range []bool{true, false} {
+		name := "desktop"
+		if touch {
+			name = "phone"
+		}
+		t.Run("wrapped/"+name, func(t *testing.T) {
+			tt := ui.NewTester(func() {
+				theme, _ := BuildTheme("workbench", "one", true, ThemeOptions{Touch: touch})
+				ApplyTheme(theme)
+				JSONView(`{"text":"`+strings.Repeat("abcdefghij", 60)+`"}`, JSONOpt{HeightMode: JSONFill, Wrap: true})
+			}, 390, 500)
+			defer tt.Close()
+			tt.Frame()
+			if err := tt.Click("Expand string"); err != nil {
+				t.Fatal(err)
+			}
+			button, ok := tt.Find("Collapse string")
+			var first, next ui.Rect
+			for _, node := range tt.AccessAll() {
+				if strings.HasPrefix(node.Name, `"text":`) {
+					first = node.Bounds
+				}
+			}
+			for _, node := range tt.AccessAll() {
+				r := node.Bounds
+				if node.Role == ui.RoleText && r.W > 100 && r.Y > first.Y && (next.W == 0 || r.Y < next.Y) {
+					next = r
+				}
+			}
+			if delta := first.Center().Y - button.Center().Y; !ok || first.W == 0 || delta < -1 || delta > 1 {
+				t.Fatalf("first wrapped line %v should center with string action %v", first, button)
+			}
+			if next.W == 0 || next.Y != button.Y+max(button.H, first.H) && next.Y != first.Y+first.H {
+				t.Fatalf("continuation %v should follow the first line %v and its action %v", next, first, button)
+			}
+		})
+	}
+
+}
+
+// TestJSONViewPanelSurface 检查满高阅读器沿用面板底色与标题对齐，正文卡片保留自己的底色。
+func TestJSONViewPanelSurface(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		mode JSONHeightMode
+	}{
+		{"panel", JSONFill},
+		{"card", JSONFit},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			theme := OneLight()
+			tt := ui.NewTester(func() {
+				ApplyTheme(theme)
+				ui.Column().Style(style.Height(style.Fill), style.Gap(0), style.Background(theme.Colors.Panel)).Children(func() {
+					PanelTopBar(func() ui.Element { return HeaderWith("Debug", HeaderOpt{}, nil) })
+					JSONView(`{"value":1}`, JSONOpt{HeightMode: tc.mode, Title: "Item"})
+				})
+			}, 350, 320)
+			defer tt.Close()
+			header, _ := tt.Find("Debug")
+			title, _ := tt.Find("Item")
+			if tc.mode == JSONFill && title.X != header.X {
+				t.Fatalf("调试标题 x=%g、JSON 标题 x=%g", header.X, title.X)
+			}
+			img := tt.Image()
+			if same := img.At(5, int(title.Center().Y)) == img.At(5, 315); same != (tc.mode == JSONFill) {
+				t.Fatalf("JSON 标题区域是否与面板底色相同：%t", same)
 			}
 		})
 	}

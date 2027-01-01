@@ -41,11 +41,12 @@ func TestNavBarCenter(t *testing.T) {
 func TestNavBarTrailing(t *testing.T) {
 	// 1. 在手机和窄分栏宽度下挂载标签数、详情和连接状态操作。
 	for _, tc := range []struct {
-		name  string
-		width float32
-	}{{"phone", 390}, {"narrow pane", 224}} {
+		name                      string
+		width, target, start, end float32
+		touch                     bool
+	}{{"phone", 390, 44, 0, 12, true}, {"narrow pane", 224, 44, 0, 12, true}, {"desktop", 390, 28, 4, 4, false}, {"narrow desktop", 180, 28, 4, 4, false}} {
 		t.Run(tc.name, func(t *testing.T) {
-			theme, _ := BuildTheme("workbench", "one", false, ThemeOptions{Touch: true})
+			theme, _ := BuildTheme("workbench", "one", false, ThemeOptions{Touch: tc.touch})
 			actions := []IconAction{{Label: "Tabs", Count: func() int { return 2 }}, {Icon: IconEllipsis, Label: "Details"}, {Icon: IconSettings, Label: "Disconnected"}}
 			tt := ui.NewTester(func() {
 				ApplyTheme(theme)
@@ -55,15 +56,21 @@ func TestNavBarTrailing(t *testing.T) {
 
 			// 2. 检查三项按顺序出现，并且热区没有重叠或超出导航栏。
 			previous, _ := tt.Find("Menu")
+			if previous.X != tc.start {
+				t.Errorf("leading inset: %v", previous)
+			}
 			for _, action := range actions {
 				bounds, ok := tt.Find(action.Label)
-				if !ok || bounds.W != 44 || bounds.X < previous.X+previous.W || bounds.X+bounds.W > tc.width || bounds.Center().Y != previous.Center().Y {
+				if !ok || bounds.W != tc.target || bounds.X < previous.X+previous.W || bounds.X+bounds.W > tc.width || bounds.Center().Y != previous.Center().Y {
 					t.Fatalf("%s: found=%t bounds=%v previous=%v", action.Label, ok, bounds, previous)
 				}
 				if action.Label != "Tabs" && bounds.X-(previous.X+previous.W) != theme.Metrics.ActionGap {
 					t.Fatalf("%s: unexpected gap from previous action: %v → %v", action.Label, previous, bounds)
 				}
 				previous = bounds
+			}
+			if tc.width-previous.X-previous.W != tc.end {
+				t.Errorf("trailing inset: %v", previous)
 			}
 		})
 	}

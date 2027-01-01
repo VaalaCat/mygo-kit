@@ -6,7 +6,12 @@ import (
 )
 
 // Fact 是一行事实：标签与值。
-type Fact struct{ Label, Value string }
+type Fact struct {
+	Label, Value string
+	Activate     func()
+	Running      func() bool
+	LiveValue    func() string
+}
 
 // factLabelWidth 是 Facts 标签列的宽度。
 const factLabelWidth float32 = 112
@@ -16,10 +21,26 @@ func Facts(facts ...Fact) ui.Element {
 	// 1. 行与行之间不留间距，列宽固定让所有值共用左对齐线。
 	t := GetTheme()
 	return ui.Column().Style(s.Gap(0)).Children(func() {
-		for index, fact := range facts {
-			ui.Row().Key(index).Style(s.Gap(t.Space(3)), s.Align(s.Baseline)).Children(func() {
+		for i, fact := range facts {
+			ui.Row().Key(i).Style(s.Gap(t.Space(3)), s.Align(s.Baseline)).Children(func() {
 				t.TextRole(ui.Text(fact.Label).Style(s.SingleLine(true), s.Width(factLabelWidth), s.NoShrink(true)), TextCaption).Style(s.TextColor(t.Colors.TextSecondary))
-				t.TextRole(ui.Text(fact.Value).Selectable().Style(s.Grow(1), s.Shrink(1), s.MinWidth(0)), TextCode)
+				if fact.Activate != nil {
+					ui.ButtonBase().Style(s.Align(s.Center), s.Gap(t.Space(1))).Label(fact.Value).OnClick(fact.Activate).Children(func() {
+						t.TextRole(ui.Text(fact.Value), TextCode).Style(s.TextColor(t.Colors.Accent))
+						ui.Icon(IconChevronRight).Style(s.Width(IconSizeSmall), s.Height(IconSizeSmall))
+					})
+					return
+				}
+				if fact.Running != nil {
+					ui.Show(fact.Running, func() {
+						spinnerWithColor(IconSizeLarge, t.Colors.TextSecondary).Style(s.AlignSelf(s.Center)).AccessHidden(true)
+					})
+				}
+				value := fact.LiveValue
+				if value == nil {
+					value = func() string { return fact.Value }
+				}
+				t.TextRole(ui.Text(value).Selectable().Style(s.Grow(1), s.Shrink(1), s.MinWidth(0)), TextCode)
 			})
 		}
 	})

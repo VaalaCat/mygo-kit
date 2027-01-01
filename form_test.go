@@ -290,28 +290,66 @@ func TestSettingCardLayout(t *testing.T) {
 }
 
 func TestStepper(t *testing.T) {
-	for _, touch := range []bool{true, false} {
-		value := ui.NewSignal(10)
-		changes := 0
-		tt := ui.NewTester(func() {
-			theme, _ := BuildTheme("workbench", "one", false, ThemeOptions{Touch: touch})
-			ApplyTheme(theme)
-			FormRow(FormRowOpt{Title: "Size", Body: func() { Stepper(value, 10, 11, "pt").OnChange(func() { changes++ }) }})
-		}, 390, 160)
-		defer tt.Close()
-		for _, step := range []struct {
-			button      string
-			want, calls int
-		}{{"−", 10, 0}, {"+", 11, 1}, {"+", 11, 1}, {"−", 10, 2}} {
-			r, ok := tt.Find(step.button)
-			if !ok || touch && (r.W != 44 || r.H != 44) {
-				t.Fatal(step, r)
+	for _, tc := range []struct {
+		name            string
+		touch, options  bool
+		width, hit, end float32
+	}{
+		{"desktop", false, false, 390, 24, 8},
+		{"touch", true, false, 390, 44, 6},
+		{"narrow touch", true, false, 180, 44, 6},
+		{"narrow touch options", true, true, 180, 44, 6},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			value := ui.NewSignal(10)
+			if tc.options {
+				value.Set(0)
 			}
-			tt.Click(step.button)
-			if value.Peek() != step.want || changes != step.calls || !tt.HasText(fmt.Sprintf("%dpt", step.want)) {
-				t.Fatal(step, value.Peek(), changes, tt.Texts())
+			changes := 0
+			var row ui.Element
+			tt := ui.NewTester(func() {
+				theme, _ := BuildTheme("workbench", "one", false, ThemeOptions{Touch: tc.touch})
+				ApplyTheme(theme)
+				ui.Column().Style(style.Padding(16)).Children(func() {
+					SettingSection(SettingSectionOpt{}, func() {
+						row = FormRow(FormRowOpt{Title: "Narrow screen must give priority to this control", Trailing: func() {
+							if tc.options {
+								StepperOptions(value, []string{"Tight", "Standard"}).OnChange(func() { changes++ })
+							} else {
+								Stepper(value, 10, 11, "pt").OnChange(func() { changes++ })
+							}
+						}})
+					})
+				})
+			}, tc.width, 160)
+			defer tt.Close()
+			left, leftOK := tt.Find("−")
+			right, rightOK := tt.Find("+")
+			bounds := row.Bounds()
+			if !leftOK || !rightOK || left.W != tc.hit || left.H != tc.hit || right.W != tc.hit || right.H != tc.hit ||
+				left.X < bounds.X+tc.end || bounds.X+bounds.W-right.X-right.W != tc.end || left.Center().Y != right.Center().Y {
+				t.Errorf("stepper hit boxes: row=%v minus=%v plus=%v", bounds, left, right)
 			}
-		}
+			for _, step := range []struct {
+				button      string
+				want, calls int
+			}{{"−", 0, 0}, {"+", 1, 1}, {"+", 1, 1}, {"−", 0, 2}} {
+				tt.Click(step.button)
+				want, label := step.want+10, fmt.Sprintf("%dpt", step.want+10)
+				if tc.options {
+					want, label = step.want, []string{"Tight", "Standard"}[step.want]
+				}
+				left, _ = tt.Find("−")
+				right, _ = tt.Find("+")
+				text, found := tt.Find(label)
+				if !found || left.X < bounds.X+tc.end || bounds.X+bounds.W-right.X-right.W != tc.end || text.X < left.X+left.W || text.X+text.W > right.X {
+					t.Errorf("value %q at %v: minus=%v plus=%v row=%v", label, text, left, right, bounds)
+				}
+				if value.Peek() != want || changes != step.calls || !tt.HasText(label) {
+					t.Fatal(step, value.Peek(), changes, tt.Texts())
+				}
+			}
+		})
 	}
 }
 
@@ -449,13 +487,15 @@ func TestSettingTrailingInk(t *testing.T) {
 				rows = append(rows, FormRow(FormRowOpt{Title: "Shell", Select: ui.NewSignal("zsh")}))
 				rows = append(rows, FormRow(FormRowOpt{Title: "Startup", Check: ui.NewSignal(false)}))
 				rows = append(rows, FormRow(FormRowOpt{Title: "Enabled", Switch: ui.NewSignal(false)}))
-				rows = append(rows, FormRow(FormRowOpt{Body: func() { CommandBlock("envd connect", "Copy", func() {}) }}))
+				rows = append(rows, FormRow(FormRowOpt{Title: "Endpoint", Trailing: func() { SettingIconButton(IconCopy, "Copy").OnClick(func() {}) }}))
+				rows = append(rows, FormRow(FormRowOpt{Title: "Header", Description: "Two lines", Trailing: func() { SettingIconButton(IconX, "Remove").OnClick(func() {}) }}))
+				rows = append(rows, FormRow(FormRowOpt{Title: "Password", Text: ui.NewSignal("secret"), RevealPassword: true}))
 			})
-		}, 480, 380)
+		}, 550, 500)
 		tt.Frame()
 		im := tt.Image()
 		bg := theme.settingsCard
-		for i, row := range rows {
+		for i, row := range rows[:5] {
 			b := row.Bounds()
 			if b.W == 0 {
 				continue
@@ -470,14 +510,30 @@ func TestSettingTrailingInk(t *testing.T) {
 					}
 				}
 			}
-			position := last
-			if i == 5 {
-				position = (first+last+1)/2 + 4
-			}
-			if abs(position-right) > 1 {
+			if abs(last-right) > 1 {
 				t.Errorf("touch=%v row=%d: ink [%d,%d] does not align at %d", touch, i, first, last, right)
 			}
 		}
+		faceSize, inset := float32(20), float32(10)
+		if touch {
+			faceSize, inset = 32, 12
+		}
+		for i, label := range []string{"Copy", "Remove", "Show password"} {
+			r := rows[5+i].Bounds()
+			hit, ok := tt.Find(label)
+			if !ok {
+				t.Fatalf("missing %s", label)
+			}
+			tt.MoveTo(hit.Center())
+			tt.Frame()
+			x, y := hit.Center().X, hit.Center().Y
+			right := r.X + r.W - inset
+			if x+faceSize/2 != right || y != r.Center().Y || (i != 1 && (y-faceSize/2-r.Y != inset || r.Y+r.H-y-faceSize/2 != inset)) ||
+				!pixelNear(tt, right-1, y, theme.Colors.Hover, 1) || pixelNear(tt, right, y, theme.Colors.Hover, 1) {
+				t.Errorf("touch=%v %s: row=%v hit=%v face=%v inset=%v", touch, label, r, hit, faceSize, inset)
+			}
+		}
+
 		tt.Close()
 	}
 }
@@ -704,6 +760,38 @@ func TestSettingTextRowCaret(t *testing.T) {
 			value.Set(strings.Repeat("test ", 40) + "end")
 			check(ui.KeyEnd, false)
 			check(ui.KeyHome, true)
+		})
+	}
+}
+
+// TestSettingSearchClearGeometry 检查宽设置卡的搜索框边线不被悬停底色盖住。
+func TestSettingSearchClearGeometry(t *testing.T) {
+	for _, touch := range []bool{false, true} {
+		t.Run(fmt.Sprintf("touch=%v", touch), func(t *testing.T) {
+			theme, _ := BuildTheme("floating", "one", false, ThemeOptions{Touch: touch})
+			theme.Colors.Hover = style.Hex("#00914a")
+			tt := ui.NewTester(func() {
+				ApplyTheme(theme)
+				ui.Column().Style(style.Width(style.Fill), style.Padding(16)).Children(func() {
+					SettingSection(SettingSectionOpt{}, func() {
+						FormRow(FormRowOpt{Text: ui.NewSignal("model"), Search: true, InputLabel: "Filter"})
+					}).Label("Card")
+				})
+			}, 640, 150)
+			defer tt.Close()
+			card, _ := tt.Find("Card")
+			if err := tt.Focus("Filter"); err != nil {
+				t.Fatal(err)
+			}
+			hit, _ := tt.Find("Clear search")
+			tt.MoveTo(hit.Center())
+			spec := theme.IconButtonStyle(IconButtonRow)
+			d := (theme.Metrics.settingsInsetHeight - spec.Surface) / 2
+			edge := card.X + card.W - theme.Metrics.cardControlInset
+			if hit.W != spec.Target || hit.H != theme.Metrics.settingsInsetHeight || !tt.Focused("Filter") ||
+				!pixelNear(tt, edge-d-1, hit.Center().Y, theme.Colors.Hover, 5) || pixelNear(tt, edge-d, hit.Center().Y, theme.Colors.Hover, 5) {
+				t.Fatal("清除底色没有在右边框内等距留白", card, hit, d)
+			}
 		})
 	}
 }

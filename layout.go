@@ -183,6 +183,13 @@ func LoadingState(message string, opt LoadingStateOpt) ui.Element {
 // CopiedFeedbackDuration 是复制成功后按钮显示「已复制」的时长。
 const CopiedFeedbackDuration = 2 * time.Second
 
+// readerFrameInsets 返回满高阅读器的正文内距和工具栏末端内距。
+func readerFrameInsets(t Theme) (body, headerEnd float32) {
+	body = t.Metrics.SheetInset
+	button := t.IconButtonStyle(IconButtonInline)
+	return body, max(0, body-(button.Target-button.Glyph)/2)
+}
+
 // frameHeader 绘制输出或补丁的标题与复制按钮。
 func frameHeader(frame ui.Element, embedded bool, title, copyLabel string, copyDisabled bool, copy func()) {
 	t := GetTheme()
@@ -195,12 +202,17 @@ func frameHeader(frame ui.Element, embedded bool, title, copyLabel string, copyD
 		return
 	}
 	height := t.Metrics.FrameHeaderHeight
-	row := ui.Row().Unselectable().Style(s.Height(height), s.NoShrink(true), s.Padding(0, t.Space(1), 0, t.Space(2)), s.Gap(t.Space(1)), s.Align(s.Center))
+	row := ui.Row().Unselectable().Style(s.Height(height), s.NoShrink(true), s.PaddingStart(t.Space(2)), s.PaddingEnd(frameHeaderCopyInset(t)), s.Gap(t.Space(1)), s.Align(s.Center))
 	row.Children(func() {
 		t.TextRole(ui.Text(title).Style(s.SingleLine(true), s.Shrink(1)), TextCodeLabel).Style(s.TextColor(t.Colors.TextSecondary))
 		ui.Spacer()
 		frameCopyButton(copyLabel, copyDisabled, copy)
 	})
+}
+
+// frameHeaderCopyInset 按可见底框计算上下和末端的等距留白。
+func frameHeaderCopyInset(t Theme) float32 {
+	return (t.Metrics.FrameHeaderHeight - t.IconButtonStyle(IconButtonInline).Target) / 2
 }
 
 // CopyButton 在原位显示复制反馈，提示浮层跟随按钮。
@@ -453,6 +465,17 @@ func Split(size *ui.Signal[float32], first, second func()) ui.Element {
 	return view
 }
 
+// SplitRight reserves a bounded trailing pane without remounting the leading content.
+func SplitRight(size *ui.Signal[float32], minWidth, maxWidth float32, shown func() bool, first, second func(), onResizeDone func(float32)) ui.Element {
+	return splitPanels(size, SplitRow, splitTrailing, minWidth, 0, first, second, splitTrailingOpt{maxWidth: maxWidth, shown: shown, onResizeDone: onResizeDone})
+}
+
+type splitTrailingOpt struct {
+	maxWidth     float32
+	shown        func() bool
+	onResizeDone func(float32)
+}
+
 // SplitDirection 指定两个面板的排列方向。
 type SplitDirection string
 
@@ -489,7 +512,7 @@ const (
 )
 
 // splitPanels 布局两个面板和可拖动分隔柄；gap 为零时柄覆盖接缝。
-func splitPanels(size *ui.Signal[float32], direction SplitDirection, sizing splitSizing, minPane, gap float32, first, second func()) ui.Element {
+func splitPanels(size *ui.Signal[float32], direction SplitDirection, sizing splitSizing, minPane, gap float32, first, second func(), trailingOpt ...splitTrailingOpt) ui.Element {
 	// 1. 指定面板的尺寸受可用宽度或高度约束；窗口变窄不覆盖保存的偏好。
 	c := ui.Current()
 	t := GetTheme()
@@ -513,16 +536,35 @@ func splitPanels(size *ui.Signal[float32], direction SplitDirection, sizing spli
 		}
 		return max(0, bounds.Width-gap)
 	})
+	var opt splitTrailingOpt
+	if len(trailingOpt) > 0 {
+		opt = trailingOpt[0]
+	}
+	shown := func() bool { return opt.shown == nil || opt.shown() }
+	limitRange := func(length float32) (low, high float32) {
+		low = min(minPane, length/2)
+		high = length - low
+		if opt.maxWidth > 0 {
+			high = min(high, opt.maxWidth)
+		}
+		return low, high
+	}
 	fit := func(value, limit float32) float32 {
 		if limit <= 0 {
 			return max(value, 0)
 		}
-		least := min(minPane, limit/2)
-		return min(max(value, least), limit-least)
+		low, high := limitRange(limit)
+		return min(max(value, low), high)
 	}
 	shownSize := ui.NewMemo(func() float32 {
+		if !shown() {
+			return 0
+		}
 		length := limit.Get()
 		value := size.Get()
+		if opt.shown != nil && value <= 0 {
+			value = length * .38
+		}
 		if sizing == splitPercent {
 			value = value * length / 100
 		}
@@ -551,7 +593,7 @@ func splitPanels(size *ui.Signal[float32], direction SplitDirection, sizing spli
 		if gap > 0 {
 			grip = gap
 		}
-		handle := ui.Box().Style(s.Position(s.Absolute)).Focusable().Role(ui.RoleSplitter).Label(text("splitter")).FocusRing(false)
+		handle := ui.Box().Style(s.Position(s.Absolute)).Focusable().Role(ui.RoleSplitter).Label(text("splitter")).FocusRing(false).Hidden(func() bool { return !shown() })
 		position := func() s.Length { return s.Offset(shownSize.Get() + (gap-grip)/2) }
 		back, forth := ui.KeyLeft, ui.KeyRight
 		if vertical {
@@ -574,7 +616,8 @@ func splitPanels(size *ui.Signal[float32], direction SplitDirection, sizing spli
 		step := t.Space(2)
 		ui.Effect(func() {
 			length := limit.Get()
-			handle.Range(float64(min(minPane, length/2)), float64(max(length-minPane, length/2)), float64(shownSize.Get())).Step(float64(step))
+			low, high := limitRange(length)
+			handle.Range(float64(low), float64(high), float64(shownSize.Get())).Step(float64(step))
 		})
 		resize := func(value float32) {
 			length := limit.Peek()
@@ -589,11 +632,14 @@ func splitPanels(size *ui.Signal[float32], direction SplitDirection, sizing spli
 				delta = -delta
 			}
 			resize(shownSize.Peek() + delta)
+			if opt.onResizeDone != nil {
+				opt.onResizeDone(size.Peek())
+			}
 		}
 		handle.OnShortcut(0, back, func() { move(-step) }).OnShortcut(0, forth, func() { move(step) })
 		hover, held := ui.NewSignal(false), ui.NewSignal(false)
 		handle.OnHover(hover.Set)
-		var origin float32
+		var origin, pressSize float32
 		handle.OnPointer(func(ev ui.PointerEvent) {
 			at := ev.Window.X
 			if vertical {
@@ -607,18 +653,25 @@ func splitPanels(size *ui.Signal[float32], direction SplitDirection, sizing spli
 			switch ev.Kind {
 			case ui.PointerPress:
 				held.Set(true)
+				pressSize = size.Peek()
 				origin = at - shownSize.Peek()
 			case ui.PointerMove:
 				if held.Peek() {
 					resize(at - origin)
 				}
 			case ui.PointerCancel, ui.PointerRelease:
+				if held.Peek() && size.Peek() != pressSize && opt.onResizeDone != nil {
+					opt.onResizeDone(size.Peek())
+				}
 				held.Set(false)
 			}
 		})
 		engagedState := ui.NewMemo(func() bool { return held.Get() || hover.Get() || handle.FocusVisible() })
 		ui.Effect(func() { rtl.Get(); shownSize.Get(); engagedState.Get(); view.Repaint() })
 		view.DrawOver(func(p *ui.Painter, r ui.Rect) {
+			if !shown() {
+				return
+			}
 			shown, engaged := shownSize.Peek(), engagedState.Peek()
 			if trailing {
 				extent := r.W

@@ -11,6 +11,8 @@ var iconFiles embed.FS
 
 // Lucide 线性图标，统一 1.5 描边，颜色跟随文字。
 var (
+	IconClock       = mustIcon("clock")
+	IconPanelMinus  = mustIcon("panel-minus")
 	IconCrosshair   = mustIcon("crosshair")
 	IconCamera      = mustIcon("camera")
 	IconMail        = mustIcon("mail")
@@ -41,6 +43,10 @@ var (
 	IconX             = mustIcon("x")
 	IconEllipsis      = mustIcon("ellipsis")
 	IconPin           = mustIcon("pin")
+	IconArrowLeft     = mustIcon("arrow-left")
+	IconUser          = mustIcon("user")
+	IconWorkflow      = mustIcon("workflow")
+	IconGitCompare    = mustIcon("git-compare")
 	IconArrowUp       = mustIcon("arrow-up")
 	IconArrowUpRight  = mustIcon("arrow-up-right")
 	IconArrowDown     = mustIcon("arrow-down")

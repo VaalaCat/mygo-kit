@@ -57,6 +57,8 @@ type ActivityTool struct {
 // ActivityCardOpt 指定条目标题行的图标、标题、摘要和状态。
 type ActivityCardOpt struct {
 	// Tool 将命令、输出合并到单一阅读块，同时传入 detail 时，触控使用 Tool，桌面使用 detail。
+	OpenDetails   func() // 触控标题点按后打开会话级详情。
+	DetailsOnly   bool   // 只绘制详情面板标题与正文。
 	Tool          *ActivityTool
 	Icon          *ui.SVG // 类型图标，可展开的条目在悬停、聚焦和展开时换成箭头
 	Title         string
@@ -72,11 +74,13 @@ type ActivityCardOpt struct {
 	Status ActivityStatus
 	// DynamicStatus 取代静态状态，并按运行状态开启或停止标题微光。
 	DynamicStatus func() ActivityStatus
-	StatusLabel   string              // 非空时给状态图标设置说明与悬停提示
-	InlineBody    *ActivityInlineBody // 正文直接接在活动标题下，而非使用详情的上下留白。
-	Group         bool                // 过程组用紧凑的成员缩进，摘要后绘制异常图标
-	Tone          ActivityTone
-	Shimmer       bool // 标题闪烁，用于思考、压缩、运行中
+	// DeterminateProgress 替代单条过程行的运行转圈，不影响过程组状态。
+	DeterminateProgress func() bool
+	StatusLabel         string              // 非空时给状态图标设置说明与悬停提示
+	InlineBody          *ActivityInlineBody // 正文直接接在活动标题下，而非使用详情的上下留白。
+	Group               bool                // 过程组用紧凑的成员缩进，摘要后绘制异常图标
+	Tone                ActivityTone
+	Shimmer             bool // 标题闪烁，用于思考、压缩、运行中
 	// Extra 是紧跟标题的自定义交互内容，例如 Session 链接；它在展开按钮之外，设置后不再显示 Summary。
 	Extra func()
 	Retry *ActivityRetry // 始终可见；有其他操作时位于其左侧。
@@ -120,6 +124,27 @@ func ActivityCard(open *ui.Signal[bool], opt ActivityCardOpt, actions func(), de
 			return activityAction{title: title, parts: parts}
 		}, nil).Get
 	}
+	if opt.DetailsOnly {
+		root := ui.Column().Style(s.MinWidth(0), s.Gap(t.Space(2)))
+		root.Children(func() {
+			activityDetailsHeading(t, func() string { return readAction().title }, opt.DynamicStatus, opt.Status, opt.StatusLabel)
+			if tool := opt.Tool; tool != nil {
+				if tool.Command != nil {
+					tool.Command()
+				}
+				if tool.Output != nil {
+					tool.Output()
+				}
+				if tool.Arguments != nil {
+					Disclosure(tool.ArgumentsLabel, ui.NewSignal(false), tool.Arguments)
+				}
+			} else if detail != nil {
+				detail()
+			}
+		})
+		return root
+	}
+	openDetails := t.Touch && opt.OpenDetails != nil && (detail != nil || opt.Tool != nil)
 	root := ui.Column().Style(s.Gap(0), s.NoShrink(true))
 	root.Children(func() {
 		height := t.processRowHeight
@@ -133,7 +158,9 @@ func ActivityCard(open *ui.Signal[bool], opt ActivityCardOpt, actions func(), de
 			// 3. 左半是展开按钮；没有详情时是不可交互的普通行，没有箭头。
 			expandable := detail != nil || opt.Tool != nil
 
-			if expandable {
+			if openDetails {
+				lead = ui.ButtonBase().Style(s.Justify(s.Start)).OnClick(opt.OpenDetails)
+			} else if expandable {
 				lead = ui.CollapsibleBase(open).Trigger
 			} else {
 				lead = ui.Row()
@@ -163,7 +190,12 @@ func ActivityCard(open *ui.Signal[bool], opt ActivityCardOpt, actions func(), de
 
 			lead.Children(func() {
 				activityLead(t, opt, readAction, func(fg s.Color) {
-					activityLeadIcon(lead, expandable, open, func() *ui.SVG { return opt.Icon }, fg)
+					activityLeadIcon(lead, expandable && !openDetails, open, func() *ui.SVG {
+						if openDetails {
+							return IconArrowUpRight
+						}
+						return opt.Icon
+					}, fg)
 				})
 			})
 			if opt.Extra != nil {
@@ -184,6 +216,17 @@ func ActivityCard(open *ui.Signal[bool], opt ActivityCardOpt, actions func(), de
 			}
 		})
 		// 5. 详情使用工具正文或带引导线的折叠布局。
+		if openDetails {
+			if body := opt.InlineBody; body != nil && body.Preview != nil {
+				ui.Column().Style(s.MinWidth(0), s.PaddingStart(t.ActivityInlineBodyInset()), s.PaddingBottom(func() float32 {
+					if body.FollowedByProcess != nil && body.FollowedByProcess() {
+						return t.Space(1)
+					}
+					return 0
+				})).Children(body.Preview)
+			}
+			return
+		}
 		if tool := opt.Tool; tool != nil {
 			DisclosureBody(open, func() {
 				ui.Box().Style(s.Background(t.Colors.Inset), s.Radius(t.Metrics.Radius), s.Padding(t.Space(2), t.Space(activityToolInset)), s.Gap(t.Space(2)), s.Overflow(s.Clip)).Children(func() {
@@ -231,6 +274,18 @@ func ActivityCard(open *ui.Signal[bool], opt ActivityCardOpt, actions func(), de
 		}
 	})
 	return root
+}
+
+// activityDetailsHeading 绘制过程详情的标题及实时状态。
+func activityDetailsHeading(t Theme, title func() string, readStatus func() ActivityStatus, status ActivityStatus, label string) {
+	// 1. 标题按面板文字角色排版，状态贴右显示。
+	ui.Row().Style(s.Align(s.Center), s.Gap(t.Space(2)), s.MinHeight(t.processRowHeight)).Children(func() {
+		t.TextRole(ui.Text(title), TextNavTitle).Style(s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.Ellipsis(rollEllipsis))
+		if readStatus == nil {
+			readStatus = func() ActivityStatus { return status }
+		}
+		activityStatusSlot(t, readStatus, func() string { return label }, false, 0)
+	})
 }
 
 // activityGuidedDetails 让详情引导线对齐标题图标槽中线。
@@ -353,7 +408,13 @@ func activityLead(t Theme, opt ActivityCardOpt, readAction func() activityAction
 				spinnerOffset = t.processTitleMarkerOffset
 			}
 			if opt.DynamicStatus != nil {
-				activityStatusSlot(t, opt.DynamicStatus, func() string { return opt.StatusLabel }, false, spinnerOffset)
+				activityStatusSlot(t, func() ActivityStatus {
+					status := opt.DynamicStatus()
+					if status == ActivityRunning && opt.DeterminateProgress != nil && opt.DeterminateProgress() {
+						return ""
+					}
+					return status
+				}, func() string { return opt.StatusLabel }, false, spinnerOffset)
 			} else {
 				activityStatusIcon(opt.Status, spinnerOffset)
 			}
@@ -544,10 +605,12 @@ func activityPreviewPrefix(text string, limit int) string {
 
 // ActivityLineOpt 提供活动行的标题、展开状态以及可选的两种正文。
 type ActivityLineOpt struct {
-	Summary   func() ActivityCardOpt
-	Open      *ui.Signal[bool]
-	Details   func()
-	Collapsed func()
+	Summary     func() ActivityCardOpt
+	Open        *ui.Signal[bool]
+	Details     func()
+	OpenDetails func()
+	DetailsOnly bool
+	Collapsed   func()
 	// InitialWidth 是实测的可用整行宽度，仅在标题未完成布局时使用。
 	InitialWidth float32
 }
@@ -560,6 +623,17 @@ func ActivityLine(options ActivityLineOpt) ui.Element {
 	t := GetTheme()
 	open, details := options.Open, options.Details
 	opt := ui.NewMemoFunc(options.Summary, nil)
+	if options.DetailsOnly {
+		root := ui.Column().Style(s.MinWidth(0), s.Gap(t.Space(2)))
+		root.Children(func() {
+			activityDetailsHeading(t, func() string { return opt.Get().Title }, func() ActivityStatus { return opt.Get().Status }, "", "")
+			if details != nil {
+				details()
+			}
+		})
+		return root
+	}
+	openDetails := t.Touch && options.OpenDetails != nil && details != nil
 	label := func() string {
 		line := opt.Get()
 		var label strings.Builder
@@ -587,14 +661,21 @@ func ActivityLine(options ActivityLineOpt) ui.Element {
 		// 1. 首图标和异常标记各占一槽，标题、动作和参数在剩余空间排版。
 		row.Children(func() {
 			var trigger ui.Element
-			if details == nil {
+			if openDetails {
+				trigger = ui.ButtonBase().OnClick(options.OpenDetails)
+			} else if details == nil {
 				trigger = ui.Row()
 			} else {
 				trigger = ui.ButtonBase().Expanded(open).OnClick(func() { open.Set(!open.Peek()) })
 			}
 			trigger.Label(label).Style(s.Height(height), s.Grow(1), s.MinWidth(0), s.Align(s.Center), s.Justify(s.Start), s.Gap(t.Space(2)), s.TextColor(t.Colors.TextSecondary))
 			trigger.Children(func() {
-				activityLeadIcon(trigger, details != nil, open, func() *ui.SVG { return opt.Get().Icon }, t.Colors.TextSecondary)
+				activityLeadIcon(trigger, details != nil && !openDetails, open, func() *ui.SVG {
+					if openDetails {
+						return IconArrowUpRight
+					}
+					return opt.Get().Icon
+				}, t.Colors.TextSecondary)
 				ui.Row().Style(s.Align(s.Baseline), s.Gap(t.Space(2)), s.Shrink(1), s.MinWidth(0), s.Overflow(s.ClipX)).Children(func() {
 					singleLine := s.Of(s.SingleLine(true), s.MinWidth(0), s.Ellipsis(rollEllipsis), s.Overflow(s.ClipX))
 					activityLineHeading(t, singleLine, opt.Get, compact.Get)
@@ -613,7 +694,7 @@ func ActivityLine(options ActivityLineOpt) ui.Element {
 			}, func() string { return opt.Get().StatusLabel }, true, 0)
 		})
 		// 2. 展开后在标题下挂载详情。
-		if details != nil {
+		if details != nil && !openDetails {
 			ui.DynamicOn(func() bool { return opt.Get().Group }, func(group bool) {
 				if group {
 					activityDetailsWithPreview(t, open, true, details, options.Collapsed)
@@ -935,6 +1016,40 @@ func activityLinePreview(t Theme, singleLine s.Attr, read func() activityPreview
 	return preview.Children(func() {
 		motion.trackText(0, t.TextRole(ui.Text(summary), TextUI).Style(singleLine, s.Shrink(1)).Hidden(func() bool { return summary() == "" }))
 		motion.trackText(1, t.TextRole(ui.Spans(spans.Get), TextUI).Style(singleLine, s.Basis(0), s.Grow(1), s.MinWidth(partWidth.Get)).Hidden(func() bool { return len(shown().parts) == 0 }))
+	})
+}
+
+// ActivityProgress 提供实时进度、可见文字和数字列的最大宽度样本。
+type ActivityProgress struct {
+	Label, Text, Widest string
+	Fraction            float32
+}
+
+// ActivityPathPreview 显示路径和紧随其后的状态，空间不足时先省略路径。
+func ActivityPathPreview(path, status func() string, progress func() ActivityProgress) {
+	t := GetTheme()
+	ty := t.Typography
+	height := ty.UILineHeight
+	baseline := func(font string, size float32) float32 {
+		layout := ui.ShapeText("H", s.Of(s.Font(font), s.FontSize(size), s.FontWeight(s.Weight(400)), s.FixedLineHeight(height)), 0)
+		return layout.Lines[0].Baseline
+	}
+	shift := baseline(ty.Font, ty.BodySize) - baseline(ty.MonoFont, ty.CodeSize)
+	ui.Row().Style(s.MinWidth(0), s.Shrink(1), s.Gap(t.Space(2)), s.Align(s.Center)).Children(func() {
+		t.TextRole(ui.Text(path), TextCode).Style(s.FixedLineHeight(height), s.Translate(0, shift), s.Shrink(1), s.MinWidth(0), s.SingleLine(true), s.Ellipsis("…"), s.TextColor(t.Colors.TextSecondary))
+		ui.Show(func() bool { return progress().Widest != "" }, func() {
+			tnum := s.FontFeatures("tnum")
+			width := func() float32 {
+				return ui.ShapeText(progress().Widest, s.Of(s.Font(ty.Font), s.FontSize(ty.BodySize), tnum), 0).Width
+			}
+			box := ui.Column().Style(s.Width(width), s.Height(height), s.NoShrink(true))
+			box.Children(func() {
+				t.TextRole(ui.Text(func() string { return progress().Text }), TextUI).Style(s.Width(s.Fill), s.TextAlign(s.End), s.SingleLine(true), s.TextColor(t.Colors.TextSecondary), tnum)
+				InlineProgressBar(ui.Untrack(progress).Label, func() float32 { return progress().Fraction }).Style(s.Position(s.Absolute), s.Top(height), s.Left(0), s.Right(0))
+			})
+		}, func() {
+			t.TextRole(ui.Text(status), TextUI).Style(s.NoShrink(true), s.SingleLine(true), s.TextColor(t.Colors.TextSecondary)).Hidden(func() bool { return status() == "" })
+		})
 	})
 }
 

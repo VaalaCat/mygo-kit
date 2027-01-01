@@ -159,7 +159,7 @@ func markdownView[V ui.StringValue, D ui.BoolValue](source V, done D, opt Markdo
 			end := t.IconButtonStyle(IconButtonInline).Target + copyInset
 			if t.Touch && !opt.Embedded {
 				end = 0
-				ui.Row().Style(mygostyle.Padding(0, t.Space(1), 0, t.Space(3)), mygostyle.Align(mygostyle.Center), mygostyle.NoShrink(true)).Unselectable().Children(func() {
+				ui.Row().Style(mygostyle.Height(t.Metrics.FrameHeaderHeight), mygostyle.PaddingStart(t.Space(3)), mygostyle.PaddingEnd(frameHeaderCopyInset(t)), mygostyle.Align(mygostyle.Center), mygostyle.NoShrink(true)).Unselectable().Children(func() {
 					t.TextRole(ui.Text(block.Language).Style(mygostyle.Grow(1), mygostyle.SingleLine(true), mygostyle.MinWidth(0), mygostyle.Ellipsis("…")), TextCodeLabel).Style(mygostyle.TextColor(t.Colors.TextSecondary))
 					frameCopyButton(opt.CodeCopyLabel, block.Open, copyCode)
 				})
@@ -170,14 +170,14 @@ func markdownView[V ui.StringValue, D ui.BoolValue](source V, done D, opt Markdo
 					// MyGo 的默认正文按正文字号计算顶部内边距。
 					const mygoCodeTopPaddingEm = 0.25
 					body := block.Body()
-					body.Style(mygostyle.Padding(max(0, t.Metrics.CodeTopInset-th.FontSize*mygoCodeTopPaddingEm), 0, 0, 0))
+					body.Style(mygostyle.Padding(max(0, t.Metrics.CodeTopInset-th.FontSize*mygoCodeTopPaddingEm), 0, 0, 0), mygostyle.TabSize(4))
 				} else {
 					top := t.Metrics.CodeTopInset
 					ui.ScrollView().Style(mygostyle.Direction(mygostyle.Horizontal), mygostyle.Overflow(mygostyle.ScrollX), mygostyle.Padding(top, codeInset, codeInset)).Children(func() {
 						ui.Dynamic(func() {
 							code := strings.TrimSuffix(block.Code(), "\n")
 							spans := markdownCodeSpans(code, block.Language, colors)
-							el := t.TextRole(ui.Spans(spans).Style(mygostyle.NoWrap(true), mygostyle.NoShrink(true)), TextCode)
+							el := t.TextRole(ui.Spans(spans).Style(mygostyle.NoWrap(true), mygostyle.NoShrink(true), mygostyle.TabSize(4)), TextCode)
 							if opt.Paragraph != nil {
 								opt.Paragraph(el, spans, true)
 							}
@@ -415,17 +415,20 @@ func markdownParagraph(d *parser.Document, index int, opt MarkdownOpt, onText fu
 		if piece.image != nil {
 			displayedImageAlt := piece.alt
 			var displayedImage ui.Element
-			renderImage := func() {
-				if opt.Image == nil {
-					Image(ImageResource{Alt: piece.alt})
-					return
+			resource := ui.NewMemoFunc(func() ImageResource {
+				img := ImageResource{}
+				if opt.Image != nil {
+					img = opt.Image(piece.image.Dest)
 				}
+				if img.Alt == "" {
+					img.Alt = piece.alt
+				}
+				return img
+			}, nil)
+			renderImage := func() {
 				ui.Dynamic(func() {
-					resource := opt.Image(piece.image.Dest)
-					if resource.Alt == "" {
-						resource.Alt = piece.alt
-					}
-					displayedImage = Image(resource)
+					resource := resource.Get()
+					displayedImage = renderImageResource(resource, true)
 					displayedImageAlt = resource.Alt
 					if opt.ImageMounted != nil && resource.Source != nil && piece.link == "" {
 						opt.ImageMounted(piece.image.Dest, displayedImageAlt, piece.image.Start, displayedImage)
@@ -434,6 +437,8 @@ func markdownParagraph(d *parser.Document, index int, opt MarkdownOpt, onText fu
 			}
 			if piece.link != "" || opt.OnImage != nil {
 				button := ui.ButtonBase().Label(piece.alt)
+				// 已加载图片的按钮贴合缩略图，加载和失败时沿用原来的占位布局。
+				button.Style(mygostyle.When(func() bool { return resource.Get().Source != nil }, mygostyle.AlignSelf(mygostyle.Start), mygostyle.MaxWidth(mygostyle.Percent(100)), mygostyle.Padding(0)))
 				StyleControlFocus(button)
 				if piece.link != "" {
 					button.Role(ui.RoleLink)

@@ -487,9 +487,9 @@ func TestListRowActionSpacing(t *testing.T) {
 				defer tt.Close()
 				d, x := 4, 4
 				if tc.touch {
-					d, x = 7, 19
+					d, x = 6, 18
 				}
-				checkRowActionSpacing(t, tt, theme, row, d, x)
+				checkRowActionSpacing(t, tt, theme, row, d, x, tc.touch)
 			})
 		}
 	}
@@ -503,7 +503,7 @@ func actionSpacingTheme(id string, touch bool) Theme {
 	return theme
 }
 
-func checkRowActionSpacing(t *testing.T, tt *ui.Tester, theme Theme, row ui.Element, vertical, end int) {
+func checkRowActionSpacing(t *testing.T, tt *ui.Tester, theme Theme, row ui.Element, vertical, end int, nested bool) {
 	t.Helper()
 	r := row.Bounds()
 	tt.MoveTo(r.Center())
@@ -533,10 +533,24 @@ func checkRowActionSpacing(t *testing.T, tt *ui.Tester, theme Theme, row ui.Elem
 	bl, bt, br, bb := ink(theme.Colors.Hover)
 	wantSize := 20
 	if theme.Touch {
-		// 圆形边缘有抗锯齿，44pt 热区中的 32pt 圆仅有 30pt 实色。
-		wantSize = 30
+		wantSize = 30 // 圆形的抗锯齿首行不含纯色。
 		if button.W != 44 || button.H != 44 {
 			t.Errorf("changed touch target %v", button)
+		}
+	}
+	if nested {
+		// 列表操作的正方形底框仍为 32pt，只调整内圆角。
+		wantSize = int(theme.IconButtonStyle(IconButtonRow).Surface)
+		radius := int(theme.NestedRadius(theme.Metrics.Radius, float32(vertical)))
+		cut := br - 1
+		for ; cut >= bl; cut-- {
+			c := im.RGBAAt(cut, bt)
+			if c.R == theme.Colors.Hover.R && c.G == theme.Colors.Hover.G && c.B == theme.Colors.Hover.B {
+				break
+			}
+		}
+		if gap := br - 1 - cut; abs(gap-radius) > 1 {
+			t.Errorf("切线缩进 %d，预期圆角 %d", gap, radius)
 		}
 	}
 	if br-bl != wantSize || bb-bt != wantSize || bt-rt != vertical || rb-bb != vertical || rr-br != end {

@@ -3,7 +3,6 @@ package kit
 import (
 	s "github.com/VaalaCat/mygo/style"
 	"github.com/VaalaCat/mygo/ui"
-	"github.com/VaalaCat/mygo/ui/mobile"
 )
 
 // dialogWidth 是 Dialog 面板的宽度。
@@ -105,23 +104,28 @@ func dialogContent(open *ui.Signal[bool], opt DialogOpt, body func(func()), conf
 	}
 	// 2. 固定标题栏和附加区，正文独立滚动。
 	hasContent := body != nil || opt.Description != "" || opt.HeaderExtra != nil
-	edge := t.Space(3)
+	edge, titleRole, align := t.Space(3), TextUI, s.Center
+	headerBG := t.Colors.Panel
+	minHeaderHeight, bottomPadding := t.Metrics.HeaderHeight, t.Space(2)
 	if sheet {
 		edge = t.Metrics.SheetInset + t.Metrics.HighlightInset
+		headerBG = t.Colors.Raised
+		if t.Touch {
+			titleRole, align, headerBG = TextNavTitle, s.Start, s.Transparent
+			minHeaderHeight, bottomPadding = 0, t.Space(5)
+		}
 	}
-	header := ui.Row().Style(s.MinHeight(t.Metrics.HeaderHeight), s.NoShrink(true), s.Padding(t.Space(2), edge), s.Align(s.Center), s.Background(t.Colors.Panel)).Children(func() {
-		t.TextRole(ui.Text(opt.Title), TextUI).Style(s.Shrink(1), s.MinWidth(0))
+	if !hasContent && !sheet {
+		headerBG = t.Colors.Raised
+	}
+	header := ui.Row().Style(s.MinHeight(minHeaderHeight), s.NoShrink(true), s.Padding(t.Space(2), edge, bottomPadding), s.Align(align), s.Background(headerBG)).Children(func() {
+		t.TextRole(ui.Text(opt.Title), titleRole).Style(s.Shrink(1), s.MinWidth(0))
 	})
-	if sheet {
-		header.Style(s.Background(t.Colors.Raised))
-	}
 	if sheet || t.Touch {
 		header.TabStop(false).FocusRing(false).AutoFocus(ui.FocusOptions{PreventScroll: true})
 	}
 	if hasContent {
 		Divider(DividerHorizontal)
-	} else {
-		header.Style(s.Background(t.Colors.Raised))
 	}
 	if opt.HeaderExtra != nil {
 		ui.Column().Style(s.NoShrink(true), s.Padding(t.Space(3), edge, 0)).Children(opt.HeaderExtra)
@@ -186,6 +190,16 @@ func dialogContent(open *ui.Signal[bool], opt DialogOpt, body func(func()), conf
 	})
 }
 
+// DialogListFooterButton 将触控抽屉的页脚操作对齐正文列表行。
+func DialogListFooterButton(icon *ui.SVG, label string) ui.Element {
+	button := ToolButton(icon, label, false)
+	t := GetTheme()
+	if t.Touch && t.isSheetDialog(ui.Current().Size().Peek().Width) {
+		button.Style(s.MarginStart(-t.RowInset()), s.PaddingX(t.RowInset()))
+	}
+	return button
+}
+
 // dialogFrame 设置对话框遮罩和面板的统一外观。
 func dialogFrame(back, panel ui.Element, t *Theme, title string) {
 	// 1. 绘制遮罩与带阴影的对话框面板。
@@ -199,7 +213,7 @@ func dialogFrame(back, panel ui.Element, t *Theme, title string) {
 func SettingLayer(open *ui.Signal[bool], anchor ui.Element, opt SettingPageOpt, compact func() bool, content func()) {
 	t := GetTheme()
 	const settingsLayerHeight, settingsPopoverHeight = 640, 420
-	const settingsSheetFraction, sheetGrabberHeight = .92, 17
+	const settingsSheetFraction = .92
 	opt.transparent, opt.titleInset = true, true
 	actions := opt.Actions
 	if !t.Touch {
@@ -214,7 +228,8 @@ func SettingLayer(open *ui.Signal[bool], anchor ui.Element, opt SettingPageOpt, 
 	page := func() { SettingPage(opt, content) }
 	viewport := ui.Current().Size()
 	if t.Touch {
-		sheet := mobile.SheetOptions{Detents: []float32{settingsSheetFraction}, Label: opt.Title, Background: t.settingsPage, FitContent: compact != nil}
+		opt.sheet = true
+		sheet := bottomSheetOpt{detents: func() []float32 { return []float32{settingsSheetFraction} }, label: opt.Title, background: t.settingsPage, fitContent: compact != nil}
 		if compact != nil {
 			base := page
 			safe := ui.Current().SafeArea()
@@ -223,11 +238,26 @@ func SettingLayer(open *ui.Signal[bool], anchor ui.Element, opt SettingPageOpt, 
 					if compact() {
 						return s.Auto
 					}
-					return s.Offset(max(0, viewport.Get().Height*settingsSheetFraction-safe.Get().Bottom-sheetGrabberHeight))
+					return s.Offset(max(0, viewport.Get().Height*settingsSheetFraction-safe.Get().Bottom-bottomSheetGrabberInset))
 				}), s.MinHeight(0), s.Shrink(1)).Children(base)
 			}
 		}
-		mobile.Sheet(open, sheet, page)
+		if t.Dark {
+			// 工作位置和对话设置在抬高后的面板上再叠一层卡片。
+			sheet.background = t.Colors.Raised
+			t.settingsCard = sheet.background.Mix(t.Colors.Text, .09)
+			t.settingsLine = t.settingsCard.Mix(t.Colors.Text, .135)
+			base := page
+			page = func() {
+				nativeTheme := *ui.Untrack(ui.Current().Theme)
+				ui.Themed(&nativeTheme).Style(s.Background(s.Transparent), s.Grow(1), s.MinHeight(0)).Children(func() {
+					localThemes[&nativeTheme] = &t
+					ui.OnCleanup(func() { delete(localThemes, &nativeTheme) })
+					base()
+				})
+			}
+		}
+		bottomSheetPanel(open, sheet, page)
 		return
 	}
 	if anchor.Valid() {

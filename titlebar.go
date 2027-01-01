@@ -125,9 +125,9 @@ func NavBar(opt NavBarOpt) ui.Element { return navBar(opt, nil) }
 func navBar(opt NavBarOpt, panelActions func()) ui.Element {
 	t := GetTheme()
 	bar := ui.Row().Style(s.Height(t.Metrics.HeaderHeight), s.NoShrink(true), s.Width(s.Fill), s.Align(s.Center), s.Gap(t.Space(1)))
-	bar.Style(s.PaddingEnd(t.Metrics.NavEndInset))
+	bar.Style(s.PaddingStart(t.Metrics.navStartInset), s.PaddingEnd(t.Metrics.NavEndInset))
 	if opt.OnClose != nil {
-		bar.Style(s.Padding(0, t.Metrics.DrawerEndInset, 0, t.Metrics.NavInset), s.Background(t.Colors.Panel))
+		bar.Style(s.PaddingStart(t.Metrics.NavInset), s.PaddingEnd(t.Metrics.DrawerEndInset), s.Background(t.Colors.Panel))
 	}
 	return bar.Children(func() {
 		if opt.Leading != nil {

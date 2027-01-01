@@ -169,6 +169,7 @@ const (
 	iconButtonTerminal                         // 软键盘辅助条。
 	iconButtonTabClose                         // 页签内部关闭。
 	IconButtonProcessRow                       // 过程行操作，沿用列表行的图标和宽度。
+	iconButtonStepper                          // 设置行加减操作。
 
 )
 
@@ -188,9 +189,10 @@ const (
 
 // IconButtonOpt 描述尺寸、强调色、开关状态和悬停提示。
 type IconButtonOpt struct {
-	settingEndInset  float32
 	nestedRadius     *float32
-	circleFaceEndPad float32 // 只给圆形视觉面留白，不改变按钮热区。
+	nestedFace       func() bool // 让拉伸的热区保持原尺寸，底框仍居中且为正方形。
+	circleFaceEndPad float32     // 只给圆形视觉面留白，不改变按钮热区。
+	innerTargetTrim  float32     // 成对按钮的内侧热区裁量：正值裁右，负值裁左。
 	Size             IconButtonSize
 	Tone             IconButtonTone
 	Active           bool
@@ -218,6 +220,26 @@ func IconButtonWith(icon *ui.SVG, label string, opt IconButtonOpt) ui.Element {
 	button := ui.ButtonBase().Label(label)
 	styleIconButton(button, icon, opt)
 	return button
+}
+
+// InlineIconAction 是回答等正文下方的无底色图标操作。
+type InlineIconAction struct {
+	Icon     *ui.SVG
+	IconFunc func() *ui.SVG
+	Label    string
+	OnClick  func()
+}
+
+// InlineIconButtonPair 沿正文左缘放置一对内联按钮，点击区在图标中点相接。
+func InlineIconButtonPair(first, second InlineIconAction) {
+	t := GetTheme()
+	spec := t.IconButtonStyle(IconButtonInline)
+	step := spec.Glyph + t.Metrics.ComposerToolGap
+	trim := max(0, (spec.Target-step)/2)
+	ui.Row().Style(s.MarginStart((spec.Glyph-spec.Target)/2), s.Height(t.Metrics.ControlHeight), s.Align(s.Start)).Children(func() {
+		IconButtonWith(first.Icon, first.Label, IconButtonOpt{Size: IconButtonInline, IconFunc: first.IconFunc, innerTargetTrim: trim}).OnClick(first.OnClick)
+		IconButtonWith(second.Icon, second.Label, IconButtonOpt{Size: IconButtonInline, IconFunc: second.IconFunc, innerTargetTrim: -trim}).OnClick(second.OnClick)
+	})
 }
 
 // CountIconButton 在图标按钮内显示当前数量，超过九项显示 9+。
@@ -262,7 +284,8 @@ func styleIconButton(button ui.Element, icon *ui.SVG, opt IconButtonOpt, number 
 		return
 	}
 	spec := t.IconButtonStyle(opt.Size)
-	if opt.nestedRadius != nil {
+	defaultRadius := spec.Radius
+	if opt.nestedRadius != nil && opt.nestedFace == nil {
 		spec.Radius = *opt.nestedRadius
 	}
 	side, glyph := spec.Target, spec.Glyph
@@ -307,12 +330,13 @@ func styleIconButton(button ui.Element, icon *ui.SVG, opt IconButtonOpt, number 
 		if opt.Size == IconButtonProcessRow {
 			height = min(side, t.processRowHeight)
 		}
-		if !circle && opt.nestedRadius == nil {
+		if opt.nestedRadius == nil {
 			rowIconButtonRadius[button] = &spec.Radius
 			ui.OnCleanup(func() { delete(rowIconButtonRadius, button) })
 		}
 	}
-	button.Style(s.Width(side), s.Height(height), s.Padding(0), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center), s.Radius(spec.Radius)).FocusRing(false)
+	trim := max(opt.innerTargetTrim, -opt.innerTargetTrim)
+	button.Style(s.Width(side-trim), s.Height(height), s.Padding(0), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center), s.Radius(spec.Radius)).FocusRing(false)
 	labelInset := t.Space(2)
 	var activeLabel *ui.Memo[bool]
 	if opt.Size == IconButtonToolbar && opt.ActiveLabel != "" {
@@ -328,6 +352,10 @@ func styleIconButton(button ui.Element, icon *ui.SVG, opt IconButtonOpt, number 
 				AccessHidden(true).PassThrough(true).Hidden(func() bool { return !activeLabel.Get() })
 		})
 	}
+	centerFace := func(r ui.Rect) ui.Rect {
+		side := min(r.W, r.H, spec.Surface)
+		return ui.Rect{X: r.X + (r.W-side)/2, Y: r.Y + (r.H-side)/2, W: side, H: side}
+	}
 	var circleFace ui.Element
 	if circle && opt.circleFaceEndPad > 0 {
 		button.Style(s.PaddingEnd(opt.circleFaceEndPad)).Children(func() {
@@ -340,9 +368,15 @@ func styleIconButton(button ui.Element, icon *ui.SVG, opt IconButtonOpt, number 
 		hovered, selected := !disabled && p.Hovered(), !disabled && (active || IsMenuButtonOpen(button) || p.Pressed())
 		bg, fg := iconButtonColors(t, spec, opt.Tone, disabled, hovered, selected, button.FocusVisible(), p.Pressed())
 		target := r
+		r.X += min(0, opt.innerTargetTrim)
+		r.W += trim
 		radius := spec.Radius
 		labeled := activeLabel != nil && activeLabel.Peek()
-		if circle {
+		centered := opt.nestedFace != nil && opt.nestedFace()
+		if centered {
+			r = centerFace(r)
+			radius = *opt.nestedRadius
+		} else if circle {
 			if opt.circleFaceEndPad > 0 {
 				r = circleFace.LayoutBounds()
 			} else {
@@ -354,14 +388,13 @@ func styleIconButton(button ui.Element, icon *ui.SVG, opt IconButtonOpt, number 
 					r.W = diameter
 				}
 			}
-			radius = r.H / 2
+			if (opt.nestedRadius == nil || opt.nestedFace != nil) && spec.Radius == defaultRadius {
+				radius = r.H / 2
+			}
 		}
 		iconBounds := ui.Rect{X: r.X + (r.W-glyph)/2, Y: r.Y + (r.H-glyph)/2, W: glyph, H: glyph}
 		if labeled {
 			iconBounds.X = r.X + labelInset
-		}
-		if opt.settingEndInset > 0 {
-			iconBounds.X = target.X + target.W - opt.settingEndInset - glyph/2
 		}
 		p.Fill(r, bg, radius)
 		p.Icon(icon, iconBounds, fg)
@@ -381,7 +414,11 @@ func styleIconButton(button ui.Element, icon *ui.SVG, opt IconButtonOpt, number 
 			paintIconNumber(p, text, bounds.Center(), fontSize, t.Colors.Panel)
 		}
 		if circle && !disabled && button.FocusVisible() {
-			paintCircleButtonFocus(p, r, t.Colors.BorderFocused)
+			if radius != r.H/2 {
+				paintFocusRing(p, r, &t, radius)
+			} else {
+				paintCircleButtonFocus(p, r, t.Colors.BorderFocused)
+			}
 		}
 	})
 
@@ -389,6 +426,11 @@ func styleIconButton(button ui.Element, icon *ui.SVG, opt IconButtonOpt, number 
 	if !circle && (t.Style.FocusOutside || !t.isOne && t.Style.ButtonChrome != "") {
 		button.DrawOver(func(p *ui.Painter, r ui.Rect) {
 			if !button.FocusVisible() || p.Disabled() {
+				return
+			}
+			if opt.nestedFace != nil && opt.nestedFace() {
+				r = centerFace(r)
+				paintFocusRing(p, r, &t, *opt.nestedRadius)
 				return
 			}
 			if opt.Tone == IconButtonPrimary && !t.Style.FocusOutside {
@@ -596,14 +638,28 @@ func SettingButton(label string) ui.Element {
 	return Button(label).Style(s.PaddingX(outset), s.MarginEnd(-outset), s.NoShrink(true))
 }
 
-// SettingIconButton 绘制设置行尾操作，图标中心贴齐行尾线。
+// SettingIconButton 绘制设置行尾操作，图标在底框内居中。
 func SettingIconButton(icon *ui.SVG, label string) ui.Element {
 	return settingIconButton(icon, label, nil)
 }
 
 func settingIconButton(icon *ui.SVG, label string, iconFunc func() *ui.SVG) ui.Element {
 	t := GetTheme()
-	outset := t.Metrics.settingsRowInset - t.Metrics.cardControlInset
-	chevron := t.RowIcons().Chevron
-	return IconButtonWith(icon, label, IconButtonOpt{Size: IconButtonRow, IconFunc: iconFunc, Tooltip: label, settingEndInset: outset + chevron/2 - settingIconEndGap(IconChevronDown, chevron)}).Style(s.MarginEnd(-outset))
+	return settingsActionButton(t, icon, label, IconButtonOpt{Size: IconButtonRow, IconFunc: iconFunc, Tooltip: label}).
+		Style(s.MarginEnd(settingActionTargetInset(t, IconButtonRow) - t.Metrics.settingsRowInset))
+}
+
+// settingActionTargetInset 对齐底框到单行设置的上、下、右边，触控热区在底框之外。
+func settingActionTargetInset(t Theme, size IconButtonSize) float32 {
+	return (t.Metrics.settingsRowHeight - t.IconButtonStyle(size).Target) / 2
+}
+
+func settingsActionButton(t Theme, icon *ui.SVG, label string, opt IconButtonOpt) ui.Element {
+	surface := t.IconButtonStyle(opt.Size).Surface
+	inset := (t.Metrics.settingsRowHeight - surface) / 2
+	radius := t.NestedRadius(t.Metrics.RadiusLarge, inset)
+	if inset < t.Metrics.RadiusLarge {
+		opt.nestedRadius = &radius
+	}
+	return IconButtonWith(icon, label, opt)
 }

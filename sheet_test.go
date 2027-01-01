@@ -911,3 +911,200 @@ func TestBottomSheetShrink(t *testing.T) {
 		})
 	}
 }
+
+// TestSideSheetReleaseVelocity 用同一批派发但平台时间不同的样本验证反向抖动和停留。
+func TestSideSheetReleaseVelocity(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		stopMS float64
+		kind   ui.PointerEventKind
+		want   float32
+	}{
+		{"1 px reversal in 1ms", 1081, ui.PointerRelease, -99 / .081},
+		{"held for 200ms", 1281, ui.PointerRelease, 0},
+		{"canceled", 0, ui.PointerCancel, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var d dragSamples
+			now := time.Unix(100, 0)
+			d.reset(now, 1000, ui.Point{X: 500, Y: 100})
+			d.add(now, 1040, ui.Point{X: 450, Y: 150})
+			d.add(now, 1080, ui.Point{X: 400, Y: 200})
+			ev := ui.PointerEvent{Kind: tc.kind, Time: tc.stopMS, Window: ui.Point{X: 401, Y: 199}}
+			velocity := d.pointerVelocity(now, ev)
+			if math.Abs(float64(velocity.X-tc.want)) > .1 || math.Abs(float64(velocity.Y+tc.want)) > .1 {
+				t.Fatalf("松手速度 %v，预期横向 %.1f、纵向 %.1f", velocity, tc.want, -tc.want)
+			}
+		})
+	}
+}
+
+// TestBottomSheetTouchMotion 检查手机换用短曲线，桌面窄窗仍使用原弹簧。
+func TestBottomSheetTouchMotion(t *testing.T) {
+	for _, tc := range []struct {
+		name                     string
+		touch                    bool
+		minProgress, maxProgress float32
+	}{
+		{"touch", true, .90, 1}, {"desktop", false, .60, .85},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			open := ui.NewSignal(false)
+			tt := ui.NewTester(func() {
+				theme, _ := BuildTheme("workbench", "one", false, ThemeOptions{Touch: tc.touch})
+				ApplyTheme(theme)
+				BottomSheet(open, "Panel", func() { ui.Box().Style(s.Height(300), s.NoShrink(true)) })
+			}, 390, 844)
+			defer tt.Close()
+			start := tt.Now()
+			open.Set(true)
+			for tt.Now().Sub(start) < 208*time.Millisecond {
+				tt.Frame()
+			}
+			frame, ok := tt.Find("Panel")
+			tt.Advance(time.Second)
+			rest, _ := tt.Find("Panel")
+			if !ok || rest.Y >= 844 {
+				t.Fatalf("没有测到面板：%+v → %+v", frame, rest)
+			}
+			progress := (844 - frame.Y) / (844 - rest.Y)
+			if progress < tc.minProgress || progress > tc.maxProgress {
+				t.Fatalf("200ms 后进度 %g，不在 %g–%g", progress, tc.minProgress, tc.maxProgress)
+			}
+		})
+	}
+}
+
+// TestActivityDetailsKeepsDetentDuringStreaming 检查内容跨过满档门槛时每帧的顶边。
+func TestActivityDetailsKeepsDetentDuringStreaming(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		full    bool
+		heights []float32
+	}{
+		{"medium short to long to short", false, []float32{421, 445, 421}},
+		{"medium long to short to long", false, []float32{445, 421, 445}},
+		{"full long to short to long", true, []float32{445, 421, 445}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			open := ui.NewSignal(true)
+			h := ui.NewSignal(tc.heights[0])
+			tt := ui.NewTester(func() {
+				theme, _ := BuildTheme("workbench", "one", false, ThemeOptions{Touch: true})
+				ApplyTheme(theme)
+				ActivityDetailsSheet(open, "Details", func() bool { return false }, func() { ui.Box().Style(s.Height(h), s.NoShrink(true)) })
+			}, 390, 800)
+			defer tt.Close()
+			tt.SetInsets(48, 0, 0, 0)
+			tt.Advance(time.Second)
+			edge := func() float32 {
+				r, ok := tt.Find("Details")
+				if !ok {
+					t.Fatal("详情抽屉未挂载")
+				}
+				return r.Y
+			}
+			const medium float32 = 320
+			if math.Abs(float64(edge()-medium)) > .01 {
+				t.Fatalf("中档顶边 %.2f", edge())
+			}
+			start := ui.Point{X: 195, Y: edge() + 9}
+			if tc.full {
+				swipeBottomSheetTest(tt, start, ui.Point{X: 195, Y: 65})
+				if math.Abs(float64(edge()-48)) > .01 {
+					t.Fatalf("满档顶边 %.2f", edge())
+				}
+			} else if tc.heights[0] == 421 {
+				swipeBottomSheetTest(tt, start, ui.Point{X: 195, Y: 65})
+				if math.Abs(float64(edge()-medium)) > .01 {
+					t.Fatalf("短正文不应拉到满档: %.2f", edge())
+				}
+			}
+			anchored := edge()
+			for _, height := range tc.heights[1:] {
+				h.Set(height)
+				lo, hi := anchored, anchored
+				for range 25 {
+					tt.Frame()
+					y := edge()
+					lo = min(lo, y)
+					hi = max(hi, y)
+				}
+				t.Logf("正文 %gpt：顶边 %.2fpt，25 帧区间 %.2f–%.2fpt", height, anchored, lo, hi)
+				if math.Abs(float64(lo-anchored)) > .001 || math.Abs(float64(hi-anchored)) > .001 {
+					t.Errorf("正文变化移动了停靠点")
+				}
+			}
+			if tc.full {
+				h.Set(421)
+				tt.Advance(time.Second)
+				start.Y = edge() + 9
+				swipeBottomSheetTest(tt, start, ui.Point{X: 195, Y: edge() + 180})
+				if math.Abs(float64(edge()-medium)) > .01 {
+					t.Fatalf("正文变短后主动拖回，应回中档：%.2f", edge())
+				}
+			}
+		})
+	}
+}
+
+// TestSheetCloseDuringDrag 检查外部关闭后，旧手指不能再拖回侧栏或底部抽屉。
+func TestSheetCloseDuringDrag(t *testing.T) {
+	for _, tc := range []struct {
+		name               string
+		viewport           func(*ui.Signal[bool], func())
+		start, first, pull ui.Point
+		escape             bool
+	}{
+		{"left/escape", func(open *ui.Signal[bool], content func()) { Sheet(open, SheetLeft, 280, content) }, ui.Point{X: 140, Y: 250}, ui.Point{X: 110, Y: 250}, ui.Point{X: 200, Y: 250}, true},
+		{"right/program", func(open *ui.Signal[bool], content func()) { Sheet(open, SheetRight, 280, content) }, ui.Point{X: 240, Y: 250}, ui.Point{X: 270, Y: 250}, ui.Point{X: 180, Y: 250}, false},
+		{"bottom/escape", func(open *ui.Signal[bool], content func()) {
+			bottomSheetPanel(open, bottomSheetOpt{label: "Bottom", background: GetTheme().Colors.Raised, detents: func() []float32 { return []float32{.6, .9} }}, content)
+		}, ui.Point{X: 190, Y: 330}, ui.Point{X: 190, Y: 365}, ui.Point{X: 190, Y: 245}, true},
+		{"bottom/program", func(open *ui.Signal[bool], content func()) {
+			bottomSheetPanel(open, bottomSheetOpt{label: "Bottom", background: GetTheme().Colors.Raised, detents: func() []float32 { return []float32{.6, .9} }}, content)
+		}, ui.Point{X: 190, Y: 330}, ui.Point{X: 190, Y: 365}, ui.Point{X: 190, Y: 245}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			open := ui.NewSignal(true)
+			var mark ui.Element
+			tt := ui.NewTester(func() {
+				theme, _ := BuildTheme("workbench", "one", false, ThemeOptions{Touch: true})
+				ApplyTheme(theme)
+				tc.viewport(open, func() { mark = ui.Box().Style(s.Width(s.Fill), s.Height(30)) })
+			}, 390, 800)
+			defer tt.Close()
+			tt.Advance(time.Second)
+			edge := func() float32 {
+				x, y := mark.LocalToWindow(0, 0)
+				if tc.start.Y == 330 {
+					return 800 - y
+				}
+				if tc.start.X == 140 {
+					return x + mark.Bounds().W
+				}
+				return 390 - x
+			}
+			tt.FingerDown(tc.start)
+			tt.FingerMove(tc.first)
+			before := edge()
+			if tc.escape {
+				tt.Key(0, ui.KeyEscape)
+			} else {
+				open.Set(false)
+				tt.Frame()
+			}
+			if open.Peek() {
+				t.Fatal("未响应外部关闭")
+			}
+			tt.FingerMove(tc.pull)
+			after := edge()
+			tt.FingerUp(tc.pull)
+			tt.Advance(time.Second)
+			t.Logf("关前 %.2fpt；旧指反向后 %.2fpt；松手后 open=%t", before, after, open.Peek())
+			if after > before+.001 || open.Peek() || mark.Valid() {
+				t.Error("旧指反向移动或松手打断了外部关闭")
+			}
+		})
+	}
+}

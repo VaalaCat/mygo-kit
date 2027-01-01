@@ -37,6 +37,7 @@ type WorkspaceState struct {
 	Bottom       DockState `json:"bottom"`
 
 	sidebarDrawerOpen, rightDrawerOpen *ui.Signal[bool]
+	sidebarProgress, rightProgress     *ui.Animated
 	narrow                             *ui.Memo[bool]
 	layoutChanged                      *ui.Signal[struct{}]
 }
@@ -51,6 +52,7 @@ type WorkspaceOpt struct {
 	Settings                     func() bool // 设置显示期间使用设置页的独立表面。
 	TitleBar                     func()      // 顶栏左侧内容（窗口按钮避让由 Workspace 处理）
 	Sidebar                      func()
+	SidebarPreload               func() bool // 触控窄窗口在列表加载后预挂左侧栏。
 	Center                       func()
 	// TabbedCenter 返回中心区是否由标签组绘制浮卡；未提供时由工作台绘制。
 	TabbedCenter func() bool
@@ -90,6 +92,10 @@ func Workspace(state *WorkspaceState, opt WorkspaceOpt) ui.Element {
 	size := c.Size()
 	state.narrow = ui.NewMemo(func() bool { return size.Get().Width < workspaceNarrowWidth })
 	state.sidebarDrawerOpen, state.rightDrawerOpen = ui.NewSignal(false), ui.NewSignal(false)
+	if t.Touch {
+		state.sidebarProgress = touchSideSheetProgress(state.sidebarDrawerOpen)
+		state.rightProgress = touchSideSheetProgress(state.rightDrawerOpen)
+	}
 	state.layoutChanged = ui.NewSignal(struct{}{})
 	ui.Watch(state.narrow.Get, func(narrow, _ bool) {
 		if !narrow {
@@ -143,6 +149,9 @@ func Workspace(state *WorkspaceState, opt WorkspaceOpt) ui.Element {
 				}
 			}
 		})
+	}
+	if t.Touch && opt.SidebarPreload != nil && opt.Sidebar != nil {
+		root.AccessHidden(state.sidebarDrawerOpen.Get)
 	}
 	root.Children(func() {
 		if opt.TitleBar != nil && !t.Touch {
@@ -231,7 +240,7 @@ func Workspace(state *WorkspaceState, opt WorkspaceOpt) ui.Element {
 				}
 				return state.SidebarWidth
 			}
-			sheetBelow(state.sidebarDrawerOpen, SheetLeft, drawerWidth, func() {
+			sheetBelow(state.sidebarDrawerOpen, SheetLeft, drawerWidth, state.sidebarProgress, func() {
 				sidebar := ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill))
 				if island {
 					sidebar.Style(style.Padding(0, t.Space(3)))
@@ -241,10 +250,10 @@ func Workspace(state *WorkspaceState, opt WorkspaceOpt) ui.Element {
 				}
 
 				sidebar.Children(func() { workspaceSidebar(t, opt) })
-			})
+			}, opt.SidebarPreload)
 		}
 		if len(opt.RightPanels) > 0 {
-			sheetBelow(state.rightDrawerOpen, SheetRight, state.Right.Size, func() {
+			sheetBelow(state.rightDrawerOpen, SheetRight, state.Right.Size, state.rightProgress, func() {
 				ui.DynamicOn(func() string { state.layoutChanged.Get(); return state.Right.ActivePanel }, func(id string) {
 					dockView(func() { state.rightDrawerOpen.Set(false) }, getDockPanel(id, opt.RightPanels), IconPanelRightClose, false, t.Touch)
 				})
@@ -256,6 +265,103 @@ func Workspace(state *WorkspaceState, opt WorkspaceOpt) ui.Element {
 
 // IsNarrow 当前窗口是否以抽屉显示侧栏和右 Dock？
 func (s *WorkspaceState) IsNarrow() bool { return s.narrow != nil && s.narrow.Get() }
+
+// TrackSideSheetSwipe 在可横拖的阅读区接入触控侧栏。
+func (s *WorkspaceState) TrackSideSheetSwipe(reading ui.Element) {
+	// 1. 只在触屏窄工作台启用，使用框架的主轴与滚动分派。
+	t, c := GetTheme(), ui.Current()
+	if !t.Touch || s.narrow == nil {
+		return
+	}
+	const edgeInset float32 = 24
+	size := c.Size()
+	var start, from, sign, width float32
+	var progress *ui.Animated
+	var open *ui.Signal[bool]
+	var samples dragSamples
+	var candidate bool
+	resetPreview := func() {
+		candidate = false
+		if progress != nil {
+			if !open.Peek() {
+				progress.Jump(0)
+			}
+			progress = nil
+		}
+	}
+	// 尺寸改变后旧手指的起点不再对应当前阅读区。
+	ui.Watch(size.Get, func(next, previous ui.Size) {
+		if next.Width != previous.Width || next.Height != previous.Height {
+			resetPreview()
+		}
+	})
+	// 手机宿主会取消主指针；WASM 宿主只忽略附加指针，仍需在这里中止侧栏预览。
+	var fingers int
+	reading.OnTouch(func(ev ui.Touch) {
+		switch ev.Phase {
+		case ui.TouchBegan:
+			fingers++
+			if fingers > 1 {
+				candidate = false
+				if progress != nil {
+					settleSheet(progress, 0, 0)
+					progress = nil
+				}
+			}
+		case ui.TouchCanceled, ui.TouchEnded:
+			fingers = max(0, fingers-1)
+		}
+	})
+	ui.OnCleanup(resetPreview)
+	reading.DragAxis(style.Horizontal).OnPointer(func(event ui.PointerEvent) {
+		x, now := event.Window.X, c.Now()
+		switch event.Kind {
+		case ui.PointerPress:
+			// 2. 预览中不开启模态输入；原手指仍交给同一阅读区。
+			candidate = event.Pointer == ui.PointerTouch && fingers <= 1 && s.IsNarrow() &&
+				!s.sidebarDrawerOpen.Peek() && !s.rightDrawerOpen.Peek() &&
+				x > edgeInset && x < ui.Untrack(size.Get).Width-edgeInset
+			start = x
+			samples.reset(now, event.Time, event.Window)
+		case ui.PointerMove:
+			if !candidate {
+				return
+			}
+			if progress == nil {
+				if x == start {
+					return
+				}
+				leftward := (x < start) != (ui.Untrack(c.Direction) == ui.RightToLeft)
+				// 退场仍露着哪一侧，就接住哪一侧，不按方向另开面板。
+				if s.rightProgress.Peek() > 0 || s.sidebarProgress.Peek() > 0 {
+					leftward = s.rightProgress.Peek() > s.sidebarProgress.Peek()
+				}
+				sign = 1
+				if leftward {
+					sign = -1
+					progress, open, width = s.rightProgress, s.rightDrawerOpen, min(s.Right.Size, ui.Untrack(size.Get).Width*.9)
+				} else {
+					progress, open = s.sidebarProgress, s.sidebarDrawerOpen
+					width = min(workspaceDrawerMaxWidth, ui.Untrack(size.Get).Width*workspaceDrawerWidthRatio)
+				}
+				if ui.Untrack(c.Direction) == ui.RightToLeft {
+					sign = -sign
+				}
+				from = progress.Peek()
+			}
+			samples.add(now, event.Time, event.Window)
+			progress.Jump(max(0, min(1, from+sign*(x-start)/width)))
+		case ui.PointerRelease, ui.PointerCancel:
+			// 3. 复用侧栏松手判定，确认打开后才启用遮罩输入。
+			candidate = false
+			if progress == nil {
+				return
+			}
+			settleSideSheet(open, progress, false, sign*samples.pointerVelocity(now, event).X, width)
+			progress = nil
+		}
+	})
+}
 
 // signalLayoutChanged 通知已挂载的工作台更新布局。
 func (s *WorkspaceState) signalLayoutChanged() {

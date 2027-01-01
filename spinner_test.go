@@ -69,6 +69,127 @@ func TestSpinnerGrid(t *testing.T) {
 	}
 }
 
+// TestSpinnerPixels 核对不同缩放、滚动和平移位置下九点的像素几何。
+func TestSpinnerPixels(t *testing.T) {
+	sizes := [...]float32{12, 14, 16, 24}
+	for _, tc := range []struct {
+		scale           float32
+		diameters, gaps [len(sizes)]int
+	}{
+		{1, [4]int{3, 3, 4, 6}, [4]int{1, 1, 2, 2}},
+		{1.25, [4]int{4, 4, 5, 7}, [4]int{1, 2, 2, 3}},
+		{1.5, [4]int{4, 5, 6, 9}, [4]int{2, 2, 2, 3}},
+		{1.75, [4]int{5, 6, 7, 10}, [4]int{2, 2, 3, 4}},
+		{2, [4]int{6, 7, 8, 11}, [4]int{2, 3, 3, 5}},
+		{2.625, [4]int{7, 9, 10, 15}, [4]int{3, 4, 4, 6}},
+		{3, [4]int{9, 10, 11, 17}, [4]int{3, 4, 5, 7}},
+	} {
+		for i, size := range sizes {
+			t.Run(fmt.Sprintf("%g/%g", tc.scale, size), func(t *testing.T) {
+				theme := OneLight()
+				theme.Motion.Reduced = true
+				offset := ui.NewSignal(float32(0))
+				var spinner, scroller ui.Element
+				tt := ui.NewTester(func() {
+					ApplyTheme(theme)
+					scroller = ui.ScrollView().Scrollbars(false).Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+						ui.Box().Style(s.Height(10), s.NoShrink(true))
+						ui.Column().Style(s.PaddingX(10), s.Y(offset.Get)).Children(func() {
+							spinner = Spinner(size).Style(s.MarginStart(func() float32 { return offset.Get() / 2 }))
+						})
+						ui.Box().Style(s.Height(64), s.NoShrink(true))
+					})
+				}, 64, 64)
+				defer tt.Close()
+				tt.SetScale(tc.scale)
+				for _, at := range []struct{ shift, scroll float32 }{{0, 0}, {.2, 0}, {.5, 0}, {.9, 0}, {0, 1.7}, {.5, 2.3}} {
+					offset.Set(at.shift)
+					scroller.ScrollTo(0, at.scroll)
+					tt.Frame()
+					im := tt.Image()
+					bg := im.RGBAAt(0, 0).R
+					x, y := spinnerPixelRuns(im, bg, false), spinnerPixelRuns(im, bg, true)
+					d, gap := tc.diameters[i], tc.gaps[i]
+					step := d + gap
+					if len(x) == 0 || len(y) == 0 {
+						t.Fatal("no dots")
+					}
+					x0, y0 := x[0].X, y[0].X
+					w, h := x[len(x)-1].Y-x0-2*step, y[len(y)-1].Y-y0-2*step
+					if at.shift == 0 {
+						for _, runs := range [][]image.Point{x, y} {
+							if len(runs) != 3 {
+								t.Fatalf("runs = %v, want three separated dots", runs)
+							}
+							for j, run := range runs {
+								if run.Y-run.X != d || run.X != runs[0].X+j*step {
+									t.Fatalf("runs = %v, want %d px diameter and %d px gap", runs, d, gap)
+								}
+							}
+						}
+						if at.scroll == 0 {
+							center := spinner.Bounds().Center()
+							span := float32(2*step + d)
+							if math.Abs(float64(float32(x0)+span/2-center.X*tc.scale)) > .501 || math.Abs(float64(float32(y0)+span/2-center.Y*tc.scale)) > .501 {
+								t.Fatalf("dots not centered: x=%v y=%v center=%v", x, y, center)
+							}
+						}
+					} else if w < d || w > d+1 || h < d || h > d+1 {
+						t.Fatalf("shift %g / scroll %g: x=%v y=%v, want span %d or %d px", at.shift, at.scroll, x, y, 2*step+d, 2*step+d+1)
+					}
+					// 小数平移允许各点出现相同的抗锯齿外缘，按整像素步距比较同帧的点。
+					for row := range 3 {
+						for col := range 3 {
+							for dy := range h {
+								for dx := range w {
+									ref := im.RGBAAt(x0+dx, y0+dy).R
+									got := im.RGBAAt(x0+col*step+dx, y0+row*step+dy).R
+									if row == 1 && col == 1 {
+										// 中心点有意较淡：折算后核对相同覆盖率，允许合成取整。
+										if math.Abs(float64(bg-got)-float64(bg-ref)*.25/.48) <= 1.5 {
+											continue
+										}
+									} else if got == ref {
+										continue
+									}
+									t.Fatalf("shift %g / scroll %g: dot (%d,%d) pixel (%d,%d) = %d, reference %d", at.shift, at.scroll, col, row, dx, dy, got, ref)
+								}
+							}
+						}
+					}
+				}
+			})
+		}
+	}
+}
+
+// spinnerPixelRuns 返回某个轴上包含圆点墨迹的半开像素区间。
+func spinnerPixelRuns(im *image.RGBA, bg uint8, vertical bool) []image.Point {
+	w, h := im.Bounds().Dx(), im.Bounds().Dy()
+	if vertical {
+		w, h = h, w
+	}
+	var runs []image.Point
+	for i := range w {
+		for j := range h {
+			x, y := i, j
+			if vertical {
+				x, y = j, i
+			}
+			if im.RGBAAt(x, y).R == bg {
+				continue
+			}
+			if n := len(runs); n > 0 && runs[n-1].Y == i {
+				runs[n-1].Y++
+			} else {
+				runs = append(runs, image.Pt(i, i+1))
+			}
+			break
+		}
+	}
+	return runs
+}
+
 // TestPullRefreshSpinnerCenter 检查下拉刷新在完整一周中的圆弧，不把缺口当成偏心。
 func TestPullRefreshSpinnerCenter(t *testing.T) {
 	for _, scale := range []float32{1, 1.25, 2.625} {

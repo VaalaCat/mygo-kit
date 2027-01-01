@@ -1180,3 +1180,524 @@ func TestWorkspaceBarPanes(t *testing.T) {
 		})
 	}
 }
+
+// TestWorkspaceSideSheetSwipe 用真实触控检查方向、位移和阅读区手势竞争。
+func TestWorkspaceSideSheetSwipe(t *testing.T) {
+	ui.TakeTurn(t)
+	for _, tc := range []struct {
+		name                   string
+		to                     ui.Point
+		start                  ui.Point
+		width                  float32
+		touch, overflow, shown bool
+		want                   string
+	}{
+		{"right opens sidebar", ui.Point{X: 330, Y: 260}, ui.Point{X: 100, Y: 260}, 390, true, false, false, "Conversations"},
+		{"left opens details", ui.Point{X: 60, Y: 260}, ui.Point{X: 290, Y: 260}, 390, true, false, false, "Session details"},
+		{"short returns", ui.Point{X: 156, Y: 260}, ui.Point{X: 100, Y: 260}, 390, true, false, false, ""},
+		{"vertical stays in reading", ui.Point{X: 130, Y: 140}, ui.Point{X: 100, Y: 600}, 390, true, false, false, ""},
+		{"horizontal code scrolls first", ui.Point{X: 60, Y: 260}, ui.Point{X: 290, Y: 260}, 390, true, true, false, ""},
+		{"sidebar already open", ui.Point{X: 120, Y: 500}, ui.Point{X: 360, Y: 500}, 390, true, false, true, ""},
+		{"desktop stays closed", ui.Point{X: 330, Y: 260}, ui.Point{X: 100, Y: 260}, 390, false, false, false, ""},
+		{"wide touch stays closed", ui.Point{X: 330, Y: 260}, ui.Point{X: 100, Y: 260}, 1024, true, false, false, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var state WorkspaceState
+			var code *ui.ScrollState
+			tt := ui.NewTester(func() {
+				theme, _ := BuildTheme("workbench", "one", false, ThemeOptions{Touch: tc.touch})
+				ApplyTheme(theme)
+				Workspace(&state, WorkspaceOpt{Sidebar: func() { ui.Text("Conversations") }, RightPanels: []Panel{{ID: "details", Title: "Session details", Content: func() {}}}, Center: func() {
+					reading := ui.Column().Style(mygostyle.Height(mygostyle.Fill), mygostyle.Width(mygostyle.Fill), mygostyle.Grow(1))
+					state.TrackSideSheetSwipe(reading)
+					reading.Children(func() {
+						ui.ScrollView().Style(mygostyle.Grow(1)).Children(func() {
+							if tc.overflow {
+								code = ui.NewScrollState()
+								ui.Box().Style(mygostyle.Height(530), mygostyle.Width(350), mygostyle.Overflow(mygostyle.ScrollX)).TrackScroll(code).Children(func() { ui.Box().Style(mygostyle.Width(1024), mygostyle.NoShrink(true), mygostyle.Height(510)) })
+							}
+							ui.Button("Reading").OnClick(func() { t.Error("swipe triggered a click") })
+							ui.Box().Style(mygostyle.NoShrink(true), mygostyle.Height(1200))
+						})
+					})
+				}})
+			}, tc.width, 844)
+			defer tt.Close()
+			tt.Advance(time.Second)
+			if tc.shown {
+				state.ShowSidebar()
+				tt.Advance(time.Second)
+			}
+			drag := func(from, to ui.Point) {
+				tt.FingerDown(from)
+				for i := 1; i <= 12; i++ {
+					fraction := float32(i) / 12
+					tt.FingerMove(ui.Point{X: from.X + (to.X-from.X)*fraction, Y: from.Y + (to.Y-from.Y)*fraction})
+					tt.Advance(24 * time.Millisecond)
+				}
+				tt.Advance(300 * time.Millisecond)
+				tt.FingerUp(to)
+				tt.Advance(time.Second)
+			}
+			drag(tc.start, tc.to)
+			if tc.want == "Conversations" && !state.sidebarDrawerOpen.Peek() || tc.want == "Session details" && !state.rightDrawerOpen.Peek() || tc.want == "" && (state.rightDrawerOpen.Peek() || state.sidebarDrawerOpen.Peek() && !tc.shown) {
+				t.Fatalf("visible %q", tt.Texts())
+			}
+			if tc.want != "" && !tt.HasText(tc.want) {
+				t.Fatal(tt.Texts())
+			}
+			if tc.overflow {
+				if code.X() <= 0 {
+					t.Fatalf("code did not scroll: %v", code.X())
+				}
+				code.ScrollTo(50, 0)
+				tt.Advance(time.Second)
+				drag(tc.to, tc.start)
+				if code.X() != 0 || state.sidebarDrawerOpen.Peek() {
+					t.Fatalf("same swipe escaped code at %v", code.X())
+				}
+				drag(tc.to, tc.start)
+				if !state.sidebarDrawerOpen.Peek() {
+					t.Fatal("second swipe at code start did not open left sidebar")
+				}
+				state.CloseSidebarDrawer()
+				tt.Advance(time.Second)
+				code.ScrollTo(10000, 0)
+				tt.Advance(time.Second)
+				end := code.X()
+				drag(tc.start, tc.to)
+				if code.X() != end || !state.rightDrawerOpen.Peek() {
+					t.Fatalf("swipe at code end did not open right sidebar, code %v → %v", end, code.X())
+				}
+			}
+
+		})
+	}
+}
+
+// TestWorkspaceSideSheetSwipeUnmount 检查换掉阅读区时未打开的两侧预览都退场。
+func TestWorkspaceSideSheetSwipeUnmount(t *testing.T) {
+	ui.TakeTurn(t)
+	for _, tc := range []struct {
+		name     string
+		from, to float32
+	}{
+		{"sidebar", 100, 320}, {"details", 290, 70},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var state WorkspaceState
+			mounted := ui.NewSignal(true)
+			tt := ui.NewTester(func() {
+				theme, _ := BuildTheme("workbench", "one", false, ThemeOptions{Touch: true})
+				ApplyTheme(theme)
+				Workspace(&state, WorkspaceOpt{Sidebar: func() { ui.Text("Conversations") }, RightPanels: []Panel{{ID: "details", Title: "Session details", Content: func() {}}}, Center: func() {
+					ui.Show(mounted.Get, func() {
+						reading := ui.Column().Style(mygostyle.Grow(1), mygostyle.Width(mygostyle.Fill))
+						state.TrackSideSheetSwipe(reading)
+						reading.Children(func() { ui.Text("Reading") })
+					})
+				}})
+			}, 390, 844)
+			defer tt.Close()
+			tt.FingerDown(ui.Point{X: tc.from, Y: 260})
+			tt.FingerMove(ui.Point{X: tc.to, Y: 260})
+			tt.Advance(40 * time.Millisecond)
+			progress := state.sidebarProgress
+			if tc.name == "details" {
+				progress = state.rightProgress
+			}
+			before := progress.Peek()
+			if before <= 0 || before >= 1 {
+				t.Fatalf("preview did not start: %g", before)
+			}
+			mounted.Set(false)
+			tt.Advance(time.Second)
+			t.Logf("preview progress %.3f → %.3f", before, progress.Peek())
+			if progress.Peek() != 0 || state.sidebarDrawerOpen.Peek() || state.rightDrawerOpen.Peek() {
+				t.Fatal("preview outlived reading area")
+			}
+		})
+	}
+}
+
+// TestWorkspaceSideSheetRecording 回放 720px 录屏的 60fps 手指横坐标，淡出帧不算停留。
+func TestWorkspaceSideSheetRecording(t *testing.T) {
+	ui.TakeTurn(t)
+	for _, tc := range []struct {
+		name              string
+		side              SheetSide
+		x                 []int
+		wasOpen, wantOpen bool
+		hold              time.Duration
+		jitter, cancel    bool
+	}{
+		{"0.67 fast open", SheetRight, []int{610, 610, 607, 603, 575, 563, 521, 488, 453, 420, 371, 355, 354, 355}, false, true, 0, false, false},
+		{"1.40 fast open with two stationary samples", SheetRight, []int{629, 629, 629, 616, 563, 541, 475, 455, 397, 378, 328, 328, 328}, false, true, 0, false, false},
+		{"3.67 fast open", SheetRight, []int{586, 583, 549, 508, 457, 429, 350, 303}, false, true, 0, false, false},
+		{"4.98 fast close", SheetRight, []int{390, 390, 421, 474, 493, 537, 546, 570, 577}, true, false, 0, false, false},
+		{"5.45 fast close", SheetRight, []int{370, 370, 375, 426, 471, 495, 551, 569, 616, 616, 616}, true, false, 0, false, false},
+		{"6.10 fast close", SheetRight, []int{357, 357, 363, 412, 465, 496, 580, 607, 607}, true, false, 0, false, false},
+		{"6.68 fast close", SheetRight, []int{325, 325, 367, 459, 526, 556, 602, 602}, true, false, 0, false, false},
+		{"8.25 fast open never crosses settled edge", SheetLeft, []int{126, 126, 133, 186, 265, 290, 342, 424, 460, 547, 578, 675}, false, true, 0, false, false},
+		{"13.82 fast close", SheetLeft, []int{536, 536, 483, 467, 415, 392, 364, 356, 345}, true, false, 0, false, false},
+		{"14.35 fast close", SheetLeft, []int{566, 566, 566, 562, 535, 487, 468, 416, 385, 353}, true, false, 0, false, false},
+		{"14.90 close beyond half", SheetLeft, []int{502, 502, 472, 455, 400, 380, 321, 277, 229, 181, 132, 132}, true, false, 0, false, false},
+		{"14.90 plus 1px reversal", SheetLeft, []int{502, 502, 472, 455, 400, 380, 321, 277, 229, 181, 132, 132}, true, false, 0, true, false},
+		{"14.90 with explicit pointer cancellation", SheetLeft, []int{502, 502, 472, 455, 400, 380, 321, 277, 229, 181, 132, 132}, true, false, 0, false, true},
+		{"cancel opening at 37 percent", SheetLeft, []int{100, 146, 222, 276, 324}, false, true, 0, false, true},
+		{"cancel opening at 60 percent", SheetLeft, []int{100, 146, 222, 312, 392, 463}, false, true, 0, false, true},
+		{"1.40 held 200ms beyond one third", SheetRight, []int{629, 629, 629, 616, 563, 541, 475, 455, 397, 378, 328}, false, true, 200 * time.Millisecond, false, false},
+		{"8.25 held 200ms beyond half", SheetLeft, []int{126, 126, 133, 186, 265, 290, 342, 424, 460, 547, 578, 675}, false, true, 200 * time.Millisecond, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const width float32 = 390
+			const scale = width / 720
+			var state WorkspaceState
+			var mark ui.Element
+			body := func() {
+				mark = ui.Box().Style(mygostyle.Height(20), mygostyle.Width(mygostyle.Fill))
+				ui.ScrollView().Style(mygostyle.Grow(1)).Children(func() {
+					ui.Box().Style(mygostyle.Height(1400), mygostyle.NoShrink(true))
+				})
+			}
+			tt := ui.NewTester(func() {
+				theme, _ := BuildTheme("workbench", "one", false, ThemeOptions{Touch: true})
+				ApplyTheme(theme)
+				Workspace(&state, WorkspaceOpt{Sidebar: body, RightPanels: []Panel{{ID: "details", Title: "Details", Content: body}}, Center: func() {
+					state.TrackSideSheetSwipe(ui.Column().Style(mygostyle.Grow(1), mygostyle.Width(mygostyle.Fill)))
+				}})
+			}, width, 844)
+			defer tt.Close()
+			open, progress, fullyOpen := state.sidebarDrawerOpen, state.sidebarProgress, width*workspaceDrawerWidthRatio
+			if tc.side == SheetRight {
+				open, progress, fullyOpen = state.rightDrawerOpen, state.rightProgress, min(state.Right.Size, width*.9)
+			}
+			open.Set(tc.wasOpen)
+			tt.Advance(time.Second)
+			// 测试引擎每次 FingerMove 已推进一帧（16ms）。
+			last := ui.Point{X: float32(tc.x[0]) * scale, Y: 570}
+			tt.FingerDown(last)
+			for i, x := range tc.x[1:] {
+				last.X = float32(x) * scale
+				if tc.wasOpen && tc.side == SheetLeft {
+					y := []int{1108, 1114, 1114, 1114, 1114, 1114, 1120, 1120, 1120, 1120, 1126}
+					last.Y = 570 + float32(y[min(i, len(y)-1)]-1108)*scale
+				}
+				tt.FingerMove(last)
+			}
+			if tc.jitter {
+				last.X += scale
+				tt.FingerMove(last)
+			}
+			if tc.hold > 0 {
+				tt.Advance(tc.hold)
+			}
+			before := progress.Peek()
+			if before <= 0 || before >= 1 {
+				t.Fatalf("drag did not move sheet: %.3f", before)
+			}
+			if tc.cancel {
+				tt.FingerCancel()
+			} else {
+				tt.FingerUp(last)
+			}
+			peak := float32(0)
+			for range 48 {
+				tt.Advance(time.Second / 120)
+				if mark.Valid() {
+					x, _ := mark.LocalToWindow(0, 0)
+					if tc.side == SheetLeft {
+						x += mark.Bounds().W
+					} else {
+						x = width - x
+					}
+					peak = max(peak, x)
+				}
+			}
+			tt.Advance(time.Second)
+			t.Logf("progress %.3f → %.0f; displayed extent peak %.2f/%.2fpt (%.1f/%.1f recording px)", before, progress.Peek(), peak, fullyOpen, peak/scale, fullyOpen/scale)
+			if open.Peek() != tc.wantOpen {
+				t.Errorf("open=%t, want %t", open.Peek(), tc.wantOpen)
+			}
+			if peak > fullyOpen+.1 {
+				t.Errorf("display crossed the fully-open edge by %.2fpt", peak-fullyOpen)
+			}
+		})
+	}
+}
+
+// TestWorkspaceSideSheetCatch 从遮罩或面板接住移动中的侧栏。
+func TestWorkspaceSideSheetCatch(t *testing.T) {
+	ui.TakeTurn(t)
+	for _, side := range []SheetSide{SheetLeft, SheetRight} {
+		for _, opening := range []bool{true, false} {
+			for _, at := range []float32{.2, .5, .8} {
+				for _, pull := range []bool{true, false} {
+					t.Run(fmt.Sprintf("side=%d/opening=%t/at=%.1f/pull=%t", side, opening, at, pull), func(t *testing.T) {
+						const w float32 = 390
+						var state WorkspaceState
+						var mark ui.Element
+						content := func() { mark = ui.Box().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Height(20)) }
+						tt := ui.NewTester(func() {
+							theme, _ := BuildTheme("workbench", "one", false, ThemeOptions{Touch: true})
+							ApplyTheme(theme)
+							Workspace(&state, WorkspaceOpt{Sidebar: content, RightPanels: []Panel{{ID: "details", Title: "Details", Content: content}}, Center: func() {
+								state.TrackSideSheetSwipe(ui.Column().Style(mygostyle.Grow(1), mygostyle.Width(mygostyle.Fill)))
+							}})
+						}, w, 720)
+						defer tt.Close()
+						open, width, sign := state.sidebarDrawerOpen, w*workspaceDrawerWidthRatio, float32(1)
+						if side == SheetRight {
+							open, width, sign = state.rightDrawerOpen, min(w*.9, state.Right.Size), -1
+						}
+						edge := func() float32 {
+							if !mark.Valid() {
+								return 0
+							}
+							x, _ := mark.LocalToWindow(0, 0)
+							if side == SheetRight {
+								return w - x
+							}
+							return x + mark.Bounds().W
+						}
+						if !opening {
+							open.Set(true)
+							tt.Advance(time.Second)
+						}
+						open.Set(opening)
+						for i := 0; i < 50; i++ {
+							tt.Frame()
+							f := edge() / width
+							if !opening {
+								f = 1 - f
+							}
+							if f >= at {
+								break
+							}
+						}
+						start := edge()
+						if start <= 0 || start >= width {
+							t.Fatalf("missing moving edge: %.2f", start)
+						}
+						x := start / 2
+						if !pull {
+							x = (w + start) / 2
+						}
+						if side == SheetRight {
+							x = w - x
+						}
+						down := ui.Point{X: x, Y: 280}
+						tt.FingerDown(down)
+						before := edge()
+						dx := float32(16)
+						if !pull {
+							dx = -dx
+						}
+						tt.FingerMove(ui.Point{X: x + sign*dx, Y: down.Y})
+						after := edge()
+						delta := after - before
+						if delta-dx > .15 || dx-delta > .15 {
+							t.Fatalf("catch moved %.2f → %.2f (finger %+g; press edge %.2f)", before, after, dx, start)
+						}
+						tt.FingerCancel()
+						tt.Advance(time.Second)
+						t.Logf("press %.2f, catch %.2f → %.2fpt (finger %+gpt)", start, before, after, dx)
+					})
+				}
+			}
+		}
+	}
+}
+
+// TestWorkspaceSideSheetSwipeResize 检查横滑时改变尺寸不会保留预览或响应旧手指。
+func TestWorkspaceSideSheetSwipeResize(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		w, h        float32
+		returnFirst bool
+	}{
+		{"wide then release", 1000, 844, false}, {"wide then narrow then release", 1000, 844, true}, {"rotate then release", 844, 390, false}, {"same orientation class then release", 415, 820, false},
+	} {
+		for _, side := range []SheetSide{SheetLeft, SheetRight} {
+			t.Run(fmt.Sprintf("%s/%d", tc.name, side), func(t *testing.T) {
+				var state WorkspaceState
+				tt := ui.NewTester(func() {
+					theme, _ := BuildTheme("workbench", "one", false, ThemeOptions{Touch: true})
+					ApplyTheme(theme)
+					Workspace(&state, WorkspaceOpt{Sidebar: func() { ui.Text("Sidebar") }, RightPanels: []Panel{{ID: "details", Title: "Details", Content: func() {}}}, Center: func() {
+						state.TrackSideSheetSwipe(ui.Column().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Grow(1)))
+					}})
+				}, 390, 844)
+				defer tt.Close()
+				start, drag, x := ui.Point{X: 100, Y: 240}, ui.Point{X: 290, Y: 240}, float32(314)
+				progress := state.sidebarProgress
+				if side == SheetRight {
+					start.X, drag.X, x, progress = 290, 100, 76, state.rightProgress
+				}
+				tt.FingerDown(start)
+				tt.FingerMove(drag)
+				before := progress.Peek()
+				if before <= .4 {
+					t.Fatalf("预览未开始：%.3f", before)
+				}
+				tt.Resize(tc.w, tc.h)
+				tt.Frame()
+				resized := progress.Peek()
+				if tc.returnFirst {
+					tt.Resize(390, 844)
+					tt.Frame()
+				}
+				end := ui.Point{X: x, Y: drag.Y}
+				tt.FingerMove(end)
+				tt.FingerUp(end)
+				tt.Advance(time.Second)
+				if !tc.returnFirst {
+					tt.Resize(390, 844)
+					tt.Advance(time.Second)
+				}
+				t.Logf("尺寸变化时 %.3f → %.3f，松手最终 %.3f，打开=%t/%t", before, resized, progress.Peek(), state.sidebarDrawerOpen.Peek(), state.rightDrawerOpen.Peek())
+				if resized != 0 || progress.Peek() != 0 || state.sidebarDrawerOpen.Peek() || state.rightDrawerOpen.Peek() {
+					t.Error("尺寸变化后旧手势提交了侧栏")
+				}
+				tt.FingerDown(start)
+				tt.FingerMove(drag)
+				tt.FingerUp(drag)
+				tt.Advance(time.Second)
+				if progress.Peek() != 1 {
+					t.Fatal("尺寸变化后新手势未打开")
+				}
+			})
+		}
+	}
+}
+
+// TestWorkspaceResidentSidebar 检查触屏侧栏预挂、输入隔离、关闭后保留滚动及宽窄切换。
+func TestWorkspaceResidentSidebar(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		preload, rotate bool
+		closeKey        ui.Key
+	}{
+		{"preloaded, Android Back", true, false, ui.KeyBack},
+		{"cold swipe, Escape", false, false, ui.KeyEscape},
+		{"preloaded, wide then narrow", true, true, ui.KeyEscape},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var state WorkspaceState
+			ready := ui.NewSignal(false)
+			var mounted, clicks, back int
+			var scroll *ui.ScrollState
+			tt := ui.NewTester(func() {
+				theme, _ := BuildTheme("workbench", "one", false, ThemeOptions{Touch: true})
+				ApplyTheme(theme)
+				Workspace(&state, WorkspaceOpt{SidebarPreload: ready.Get, Sidebar: func() {
+					mounted++
+					scroll = ui.NewScrollState()
+					ui.ScrollView().TrackScroll(scroll).Style(mygostyle.Height(mygostyle.Fill)).Children(func() {
+						ui.Button("Sidebar action")
+						ui.Box().Style(mygostyle.Height(1500), mygostyle.NoShrink(true))
+					})
+				}, Center: func() {
+					reading := ui.Column().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Grow(1))
+					state.TrackSideSheetSwipe(reading)
+					reading.Children(func() {
+						ui.Button("Reading action").OnClick(func() { clicks++ })
+						ui.TextInput(ui.NewSignal("")).Label("Reading input")
+					})
+				}})
+				ui.Shortcut(0, ui.KeyBack, func() { back++ })
+				ui.Shortcut(0, ui.KeyEscape, func() { back++ })
+			}, 390, 844)
+			defer tt.Close()
+			tt.SetInsets(40, 0, 24, 0)
+			tt.Advance(time.Second)
+			if mounted != 0 {
+				t.Fatal("sidebar mounted before first page", mounted)
+			}
+			if err := tt.Focus("Reading input"); err != nil {
+				t.Fatal(err)
+			}
+			if tc.preload {
+				ready.Set(true)
+				tt.Advance(time.Second)
+				if mounted != 1 {
+					t.Fatal("sidebar did not preload", mounted)
+				}
+			}
+			if !tt.Focused("Reading input") {
+				t.Fatal("preloading changed the input focus")
+			}
+			if tc.rotate {
+				tt.Resize(1000, 844)
+				tt.Advance(time.Second)
+				tt.Resize(390, 844)
+				tt.Advance(time.Second)
+				if mounted != 2 {
+					t.Fatal("sidebar did not remount for narrow window", mounted)
+				}
+			}
+			assertClosed := func() {
+				t.Helper()
+				if _, ok := tt.AccessByRole(ui.RoleButton, "Sidebar action"); ok {
+					t.Fatal("closed sidebar exposed to screen readers")
+				}
+				if _, ok := tt.AccessByRole(ui.RoleButton, "Reading action"); !ok {
+					t.Fatal("reading hidden while sidebar closed")
+				}
+				clicksBefore, backBefore := clicks, back
+				r, ok := tt.Find("Reading action")
+				if !ok {
+					t.Fatal("reading button missing")
+				}
+				tt.FingerDown(r.Center())
+				tt.FingerUp(r.Center())
+				tt.Key(0, ui.KeyBack)
+				tt.Key(0, ui.KeyEscape)
+				if clicks != clicksBefore+1 || back != backBefore+2 {
+					t.Fatal("closed sidebar intercepted reading", clicks, back)
+				}
+			}
+			assertClosed()
+			start, end := ui.Point{X: 100, Y: 300}, ui.Point{X: 320, Y: 300}
+			open := func() {
+				t.Helper()
+				tt.FingerDown(start)
+				tt.FingerMove(end)
+				tt.FingerUp(end)
+				tt.Advance(time.Second)
+				if !tt.HasExactText("Sidebar action") {
+					t.Fatal("swipe did not open sidebar", tt.Texts())
+				}
+			}
+			if err := tt.Focus("Reading input"); err != nil {
+				t.Fatal(err)
+			}
+			open()
+			if active, _ := tt.TextInputActive(); active {
+				t.Fatal("sidebar left the reading keyboard active")
+			}
+			if _, ok := tt.AccessByRole(ui.RoleButton, "Reading action"); ok {
+				t.Fatal("reading exposed to screen readers behind the open sidebar")
+			}
+			scroll.ScrollTo(0, 120)
+			tt.Frame()
+			wantScroll, wantMounted, backBefore := scroll.Y(), mounted, back
+			if wantScroll < 100 {
+				t.Fatal("sidebar did not scroll", wantScroll)
+			}
+			tt.Key(0, tc.closeKey)
+			tt.Advance(time.Second)
+			if state.sidebarDrawerOpen.Peek() || back != backBefore {
+				t.Fatal("open sidebar did not take the close key")
+			}
+			if active, _ := tt.TextInputActive(); active {
+				t.Fatal("closing the sidebar reactivated the reading keyboard")
+			}
+			assertClosed()
+			open()
+			if scroll.Y() != wantScroll || mounted != wantMounted {
+				t.Fatal("sidebar lost scroll or remounted", scroll.Y(), wantScroll, mounted, wantMounted)
+			}
+		})
+	}
+}

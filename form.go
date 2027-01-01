@@ -142,6 +142,7 @@ type SettingPageOpt struct {
 	BackVisible func() bool
 	transparent bool
 	titleInset  bool
+	sheet       bool
 	Status      func()
 	Actions     func()
 	Scroll      *ui.ScrollState
@@ -161,7 +162,15 @@ func SettingPage(opt SettingPageOpt, content func()) ui.Element {
 			if !t.Touch {
 				stylePanelTopBar(header, ui.Element{}, nil, nil)
 			}
-			header.Style(s.Height(t.SettingsHeaderHeight()), s.NoShrink(true)).Children(func() {
+			headerHeight, titleRole := t.SettingsHeaderHeight(), TextTitle
+			if opt.sheet {
+				titleRole = TextNavTitle
+				// 标题和操作的中心对齐普通抽屉的标题行。
+				titleHeight := t.Typography.NavTitle.LineHeight + 2*t.Space(2)
+				headerHeight = max(titleHeight, t.Metrics.MinTargetSize)
+				header.Style(s.MarginTop((titleHeight - headerHeight) / 2))
+			}
+			header.Style(s.Height(headerHeight), s.NoShrink(true)).Children(func() {
 				bar := ui.Row().Style(s.Width(s.Fill), s.MaxWidth(t.Metrics.settingsPageWidth), s.Grow(1), s.Padding(0, t.Space(4)), s.Gap(t.Space(2)), s.Align(s.Center))
 				if t.Touch {
 					bar.Style(s.AlignSelf(s.Center))
@@ -179,7 +188,7 @@ func SettingPage(opt SettingPageOpt, content func()) ui.Element {
 					if title == nil {
 						title = func() string { return opt.Title }
 					}
-					titleText := t.TextRole(ui.Text(title), TextTitle).Style(s.SingleLine(true), s.Ellipsis("…"), s.MinWidth(0), s.Shrink(1))
+					titleText := t.TextRole(ui.Text(title), titleRole).Style(s.SingleLine(true), s.Ellipsis("…"), s.MinWidth(0), s.Shrink(1))
 					if opt.titleInset {
 						titleText.Style(s.MarginStart(func() float32 {
 							if opt.Back != nil && (opt.BackVisible == nil || opt.BackVisible()) {
@@ -379,6 +388,12 @@ func FormRow(opt FormRowOpt) ui.Element {
 				gap = settingChevronGap(t, icon)
 			}
 			primary := ui.Row().Style(s.MinWidth(0), s.Align(s.Center), s.Gap(gap))
+			trailingOnly := opt.Trailing != nil && icon == nil && opt.Select == nil && opt.Switch == nil && opt.Check == nil
+			labelInset := inset - min(d, settingActionTargetInset(t, IconButtonRow))
+			if trailingOnly {
+				// 标题先缩到零；行尾控件可用到卡片的控件内距。
+				primary.Style(s.MarginStart(-labelInset), s.Gap(0), s.Justify(s.End))
+			}
 			primary.Children(func() {
 				if opt.Title != "" {
 					ink := t.Colors.Text
@@ -388,6 +403,13 @@ func FormRow(opt FormRowOpt) ui.Element {
 						ink = t.Colors.Accent
 					}
 					label := ui.Column().Style(s.MinWidth(0), s.Gap(0), s.Shrink(1), s.Grow(1))
+					if trailingOnly {
+						var content ui.Element
+						label.Children(func() {
+							content = ui.Column().Style(s.MinWidth(0), s.MarginStart(labelInset), s.MarginEnd(gap))
+						})
+						label = content
+					}
 					label.Children(func() {
 						t.TextRole(ui.Text(opt.Title), TextUI).Style(s.TextColor(ink), s.SingleLine(true), s.Ellipsis("…"), s.MinWidth(0))
 						if descUnderTitle {
@@ -397,7 +419,11 @@ func FormRow(opt FormRowOpt) ui.Element {
 					})
 				}
 				if opt.Trailing != nil {
-					ui.Row().Style(s.Align(s.Center), s.NoShrink(true), s.Gap(t.Space(2))).Children(opt.Trailing)
+					trailing := ui.Row().Style(s.Align(s.Center), s.NoShrink(true), s.Gap(t.Space(2)))
+					if trailingOnly {
+						trailing.Style(s.Width(s.Fit), s.Shrink(1), s.MinWidth(0), s.Justify(s.End))
+					}
+					trailing.Children(opt.Trailing)
 				}
 				var control ui.Element
 				switch {
@@ -463,19 +489,19 @@ func StepperOptions(value *ui.Signal[int], labels []string) ui.Element {
 
 func stepper(value *ui.Signal[int], min, max int, label func(int) string) ui.Element {
 	t := GetTheme()
-	row := ui.Row().Style(s.Align(s.Center), s.NoShrink(true))
+	end := settingActionTargetInset(t, iconButtonStepper)
+	row := ui.Row().Style(s.Align(s.Center), s.Shrink(1), s.MinWidth(0), s.Gap(t.Space(1)), s.MarginEnd(end-t.Metrics.settingsRowInset))
 	return row.Children(func() {
 		button := func(icon *ui.SVG, label string, delta int, disabled func() bool) {
-			var control ui.Element
-			if delta > 0 {
-				control = SettingIconButton(icon, label)
-			} else {
-				control = IconButtonWith(icon, label, IconButtonOpt{Size: IconButtonRow})
-			}
-			control.Disabled(disabled).OnClick(func() { value.Set(value.Peek() + delta); row.SetChanged() })
+			settingsActionButton(t, icon, label, IconButtonOpt{Size: iconButtonStepper}).Disabled(disabled).OnClick(func() {
+				value.Set(value.Peek() + delta)
+				row.SetChanged()
+			})
 		}
 		button(IconMinus, "−", -1, func() bool { return value.Get() <= min })
-		t.TextRole(ui.Text(func() string { return label(value.Get()) }), TextUI).Style(s.Font(t.Typography.MonoFont), s.MinWidth(t.Space(8)+t.Space(2)), s.TextAlign(s.Center), s.SingleLine(true))
+		ui.Column().Style(s.MinWidth(0), s.Shrink(1)).Children(func() {
+			t.TextRole(ui.Text(func() string { return label(value.Get()) }), TextUI).Style(s.Font(t.Typography.MonoFont), s.MinWidth(t.Space(8)+t.Space(2)), s.Width(s.Fill), s.TextAlign(s.Center), s.BreakAll(true))
+		})
 		button(IconPlus, "+", 1, func() bool { return value.Get() >= max })
 	})
 }
@@ -575,8 +601,13 @@ func settingTextRow(t Theme, opt FormRowOpt) ui.Element {
 	}
 	message := func() string { return cmp.Or(errorText(), opt.Description) }
 	hasMessage := func() bool { return message() != "" }
-	wideHeight := height + 2*d
-	row.Style(s.Padding(d), s.MinHeight(wideHeight), s.When(narrow, s.MinHeight(m.settingsRowHeight), s.Padding(0, d, 0, inset)))
+	wideHeight, widePadding := height+2*d, d
+	if !paired && (opt.RevealPassword || opt.Trailing != nil) {
+		// 带行尾图标的单行输入与普通设置行共用高度。
+		wideHeight = max(wideHeight, m.settingsRowHeight)
+		widePadding = min(d, settingActionTargetInset(t, IconButtonRow))
+	}
+	row.Style(s.Padding(widePadding, d), s.MinHeight(wideHeight), s.When(narrow, s.MinHeight(m.settingsRowHeight), s.Padding(0, d, 0, inset)))
 	if named || paired {
 		row.Style(s.When(narrow, s.MinHeight(m.settingsDoubleHeight)))
 	}
@@ -649,9 +680,13 @@ func settingTextRow(t Theme, opt FormRowOpt) ui.Element {
 					label := cmp.Or(opt.InputLabel, opt.Title)
 					switch {
 					case opt.Search:
-						first = field(opt.Text, label, input, t.IconButtonStyle(IconButtonRow).Target)
-						SettingIconButton(IconX, text("clearSearch")).KeepFocus().Hidden(func() bool { return opt.Text.Get() == "" }).
-							Style(s.MarginEnd(0), s.Position(s.Absolute), s.InsetEnd(0), s.Top(0), s.Bottom(0), s.Height(s.Auto)).
+						clear := t.IconButtonStyle(IconButtonRow)
+						offset := (height - clear.Target) / 2
+						radius := t.NestedRadius(m.Radius, (height-clear.Surface)/2)
+						wide := func() bool { return !narrow() }
+						first = field(opt.Text, label, input, clear.Target+max(0, offset))
+						IconButtonWith(IconX, text("clearSearch"), IconButtonOpt{Size: IconButtonRow, nestedRadius: &radius, nestedFace: wide}).KeepFocus().Hidden(func() bool { return opt.Text.Get() == "" }).
+							Style(s.Position(s.Absolute), s.InsetEnd(0), s.Top(0), s.Bottom(0), s.Height(s.Auto), s.When(wide, s.InsetEnd(offset))).
 							OnClick(func() { opt.Text.Set(""); row.SetChanged() })
 					default:
 						first = field(opt.Text, label, input, 0)

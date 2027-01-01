@@ -64,6 +64,7 @@ func textInputWith(value *ui.Signal[string], opt InputOpt, iconSize, trailing fl
 type SearchFieldOpt struct {
 	Placeholder string
 	FocusOnOpen bool
+	OnClear     func() // 非空时始终显示清除按钮，清空输入后调用。
 }
 
 // SearchField 绘制带放大镜和清除操作的搜索框，返回输入控件供注册键盘操作。
@@ -77,16 +78,27 @@ func SearchField(query *ui.Signal[string], opts ...SearchFieldOpt) *ui.TextInput
 	}
 	t := GetTheme()
 	height := t.inputHeight()
-	slot := t.IconButtonStyle(IconButtonRow).Target
+	clear := t.IconButtonStyle(IconButtonRow)
+	slot := clear.Target
+	// 热区仍用图标按钮的规格；底色在框内等距，触控保留 44pt 点击区。
+	offset := (height - slot) / 2
+	faceInset := (height - clear.Surface) / 2
+	radius := t.NestedRadius(t.Metrics.Radius, faceInset)
 	var input *ui.TextInputElement
 	ui.Row().Style(s.Height(height), s.Grow(1), s.MinWidth(0), s.Align(s.Center)).Children(func() {
-		input = textInputWith(query, InputOpt{Role: InputRoleUtility, Placeholder: opt.Placeholder, Leading: IconSearch}, t.Metrics.IconRow, slot)
+		input = textInputWith(query, InputOpt{Role: InputRoleUtility, Placeholder: opt.Placeholder, Leading: IconSearch}, t.Metrics.IconRow, slot+offset)
 		input.Label(opt.Placeholder).Style(s.Width(s.Fill), s.MinWidth(0))
 		if opt.FocusOnOpen {
 			input.AutoFocus()
 		}
-		ui.Show(func() bool { return query.Get() != "" }, func() {
-			IconButtonWith(IconX, text("clearSearch"), IconButtonOpt{Size: IconButtonRow}).Style(s.Position(s.Absolute), s.InsetEnd(0), s.Top((height-slot)/2)).KeepFocus().OnClick(func() { query.Set(""); input.SetChanged() })
+		ui.Show(func() bool { return opt.OnClear != nil || query.Get() != "" }, func() {
+			IconButtonWith(IconX, text("clearSearch"), IconButtonOpt{Size: IconButtonRow, nestedRadius: &radius}).Style(s.Position(s.Absolute), s.InsetEnd(offset), s.Top(offset)).KeepFocus().OnClick(func() {
+				query.Set("")
+				input.SetChanged()
+				if opt.OnClear != nil {
+					opt.OnClear()
+				}
+			})
 		})
 	})
 	return input
