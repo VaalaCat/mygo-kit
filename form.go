@@ -293,6 +293,8 @@ type FormRowOpt struct {
 	SecondInput               InputOpt
 	RevealPassword, Search    bool
 	Title, Description, Error string
+	Subtitle                  string // 标题下方单行省略的次要文字。
+	DescriptionMaxLines       int    // 大于零时限制说明的行数。
 	LiveError                 func() string
 	Text, Multiline           *ui.Signal[string]
 	Select                    *ui.Signal[string]
@@ -329,7 +331,7 @@ func FormRow(opt FormRowOpt) ui.Element {
 		return splitSettingSwitch(t, opt)
 	}
 	minHeight := t.Metrics.settingsRowHeight
-	if opt.Title != "" && (opt.Description != "" || opt.Error != "") {
+	if opt.Title != "" && (opt.Subtitle != "" || opt.Description != "" || opt.Error != "") {
 		minHeight = t.Metrics.settingsDoubleHeight
 	}
 	if opt.Text != nil {
@@ -363,7 +365,7 @@ func FormRow(opt FormRowOpt) ui.Element {
 	}
 	inset, d := t.Metrics.settingsRowInset, t.Metrics.cardControlInset
 	vertical := t.Space(1)
-	if descUnderTitle {
+	if descUnderTitle || opt.Subtitle != "" {
 		vertical = 0
 	}
 	if opt.Multiline != nil {
@@ -415,9 +417,19 @@ func FormRow(opt FormRowOpt) ui.Element {
 					}
 					label.Children(func() {
 						t.TextRole(ui.Text(opt.Title), TextUI).Style(s.TextColor(ink), s.SingleLine(true), s.Ellipsis("…"), s.MinWidth(0))
-						if descUnderTitle {
+						if descUnderTitle || opt.Subtitle != "" {
 							label.Style(s.Gap(t.Space(1)), s.PaddingY(t.settingTwoLinePadding()))
-							RowDescription(opt.Description).Style(s.MinWidth(0), s.BreakAll(true))
+						}
+						if opt.Subtitle != "" {
+							RowDescription(opt.Subtitle).Style(s.MinWidth(0), s.SingleLine(true), s.Ellipsis("…"))
+						}
+						if descUnderTitle {
+							description := RowDescription(opt.Description).Style(s.MinWidth(0))
+							if opt.DescriptionMaxLines > 0 {
+								description.Style(s.MaxLines(opt.DescriptionMaxLines))
+							} else {
+								description.Style(s.BreakAll(true))
+							}
 						}
 					})
 				}
@@ -471,7 +483,10 @@ func FormRow(opt FormRowOpt) ui.Element {
 		if opt.Error != "" {
 			FieldMessage(MessageError, opt.Error)
 		} else if opt.Description != "" && !descUnderTitle {
-			FieldMessage(MessageDescription, opt.Description)
+			description := FieldMessage(MessageDescription, opt.Description)
+			if opt.DescriptionMaxLines > 0 {
+				description.Style(s.MaxLines(opt.DescriptionMaxLines))
+			}
 		}
 	})
 }
@@ -570,7 +585,7 @@ func SettingValue(value string) ui.Element {
 func splitSettingSwitch(t Theme, opt FormRowOpt) ui.Element {
 	row := ui.Row().Style(s.Width(s.Fill), s.MinWidth(0), s.Align(s.Stretch))
 	return row.Children(func() {
-		FormRow(FormRowOpt{Title: opt.Title, Description: opt.Description, Action: opt.Open, PlainAction: true}).Style(s.Width(0), s.Grow(1), s.Shrink(1))
+		FormRow(FormRowOpt{Title: opt.Title, Subtitle: opt.Subtitle, Description: opt.Description, DescriptionMaxLines: opt.DescriptionMaxLines, Action: opt.Open, PlainAction: true}).Style(s.Width(0), s.Grow(1), s.Shrink(1))
 		ui.Box().Style(s.Width(settingDividerWidth), s.NoShrink(true), s.Background(t.settingsLine))
 		ui.Row().Style(s.PaddingX(t.Metrics.settingsRowInset), s.Align(s.Center), s.NoShrink(true)).Children(func() {
 			control := switchControl(opt.Switch, "", true).Label(cmp.Or(opt.SwitchLabel, opt.Title)).OnChange(func() { row.SetChanged() })
@@ -633,19 +648,29 @@ func settingTextRow(t Theme, opt FormRowOpt) ui.Element {
 			fields := ui.Row().Style(s.MinWidth(0), s.Grow(1), s.Align(s.Center), s.Gap(t.Space(2)), s.When(narrow, s.Direction(s.Vertical), s.Align(s.Stretch), s.Gap(0)))
 			fields.Children(func() {
 				if named {
-					t.TextRole(ui.Text(opt.Title), TextUI).Style(s.MarginStart(inset-d), s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.Ellipsis("…"), s.When(narrow,
-						s.MarginStart(0), s.MarginBottom(t.Space(1)), s.Grow(0), s.FontSize(ty.CaptionSize), s.FixedLineHeight(ty.CaptionLineHeight)), s.TextColor(func() s.Color {
-						if !narrow() {
-							return t.Colors.Text
-						}
-						if errorText() != "" || opt.Input.Invalid || opt.Input.DynamicInvalid != nil && opt.Input.DynamicInvalid() {
-							return t.Colors.Danger
-						}
-						if focused.Get() {
-							return t.Colors.Accent
-						}
-						return t.Colors.TextSecondary
-					}))
+					title := func() {
+						t.TextRole(ui.Text(opt.Title), TextUI).Style(s.MarginStart(inset-d), s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.Ellipsis("…"), s.When(narrow,
+							s.MarginStart(0), s.MarginBottom(t.Space(1)), s.Grow(0), s.FontSize(ty.CaptionSize), s.FixedLineHeight(ty.CaptionLineHeight)), s.TextColor(func() s.Color {
+							if !narrow() {
+								return t.Colors.Text
+							}
+							if errorText() != "" || opt.Input.Invalid || opt.Input.DynamicInvalid != nil && opt.Input.DynamicInvalid() {
+								return t.Colors.Danger
+							}
+							if focused.Get() {
+								return t.Colors.Accent
+							}
+							return t.Colors.TextSecondary
+						}))
+					}
+					if opt.Subtitle == "" {
+						title()
+					} else {
+						ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(t.Space(1))).Children(func() {
+							title()
+							RowDescription(opt.Subtitle).Style(s.MinWidth(0), s.SingleLine(true), s.Ellipsis("…"), s.MarginStart(inset-d), s.When(narrow, s.MarginStart(0)))
+						})
+					}
 				}
 				pair := ui.Row().Style(s.Align(s.Center), s.MinWidth(0), s.Grow(1), s.Gap(t.Space(2)), s.When(narrow, s.Direction(s.Vertical), s.Align(s.Stretch), s.Grow(0), s.Gap(0)))
 				if named {
@@ -742,7 +767,7 @@ func settingTextRow(t Theme, opt FormRowOpt) ui.Element {
 			if ui.Untrack(errorText) != "" {
 				kind = MessageError
 			}
-			FieldMessage(kind, message).Style(s.MarginTop(t.Space(1)), s.MarginStart(func() float32 {
+			description := FieldMessage(kind, message).Style(s.MarginTop(t.Space(1)), s.MarginStart(func() float32 {
 				if narrow() {
 					return 0
 				}
@@ -752,6 +777,9 @@ func settingTextRow(t Theme, opt FormRowOpt) ui.Element {
 				}
 				return start
 			}), s.MarginEnd(inset-d))
+			if kind == MessageDescription && opt.DescriptionMaxLines > 0 {
+				description.Style(s.MaxLines(opt.DescriptionMaxLines))
+			}
 		})
 	})
 }

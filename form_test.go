@@ -935,3 +935,46 @@ func TestSettingSelectInsets(t *testing.T) {
 		})
 	}
 }
+
+// TestFormRowSubtitleAndDescription 检查普通设置行和独立开关行的文字行数和留白。
+func TestFormRowSubtitleAndDescription(t *testing.T) {
+	ui.TakeTurn(t)
+	const title = "Skill"
+	subtitle := "~/" + strings.Repeat("long-path/", 20)
+	description := strings.Repeat("Read and review changes in this workspace. ", 10)
+	for _, test := range []struct {
+		name     string
+		open     func()
+		maxLines int
+	}{
+		{name: "uncapped", maxLines: 0},
+		{name: "single line", maxLines: 1},
+		{name: "two lines", maxLines: 2},
+		{name: "split two lines", open: func() {}, maxLines: 2},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			theme := OneLight()
+			tt := ui.NewTester(func() {
+				ApplyTheme(theme)
+				SettingSection(SettingSectionOpt{}, func() {
+					FormRow(FormRowOpt{Title: title, Subtitle: subtitle, Description: description, DescriptionMaxLines: test.maxLines, Open: test.open, Switch: ui.NewSignal(true), SwitchLabel: "Enable Skill"})
+				})
+			}, 300, 320)
+			defer tt.Close()
+			titleBox, _ := tt.Find(title)
+			path, _ := tt.Find(subtitle)
+			desc, _ := tt.Find(description)
+			switchBox, _ := tt.Find("Enable Skill")
+			line := theme.Typography.CaptionLineHeight
+			if path.H != line || path.Y < titleBox.Y+theme.Typography.UILineHeight || path.X < theme.Metrics.settingsRowInset || path.X+path.W >= switchBox.X || desc.Y < path.Y+path.H {
+				t.Fatalf("subtitle not one line beneath title, clear of switch: title=%+v path=%+v desc=%+v switch=%+v", titleBox, path, desc, switchBox)
+			}
+			if test.maxLines == 0 && desc.H <= 2*line || test.maxLines > 0 && desc.H != float32(test.maxLines)*line {
+				t.Fatalf("description height %g, one line %g, limit %d", desc.H, line, test.maxLines)
+			}
+			if test.open != nil && desc.Y+desc.H >= titleBox.Y+titleBox.H {
+				t.Fatalf("description %v does not fit in click target %v", desc, titleBox)
+			}
+		})
+	}
+}
