@@ -988,3 +988,159 @@ func TestMarkdownHighlightOverlay(t *testing.T) {
 		}
 	}
 }
+
+// TestMarkdownImageFlow 验证图片组的范围、换行、预览、重试、选区和摘录。
+func TestMarkdownImageFlow(t *testing.T) {
+	const link = "https://example.com"
+	const first, second, before, after = "![First](first)", "![Second](second)", "Before this image group", "After this image group"
+	for _, test := range []struct {
+		name, separator string
+		width           int
+		sameRow         bool
+		stream          bool
+		interact        bool
+	}{
+		{"same line", " ", 420, true, false, false},
+		{"soft break", "\n", 420, true, false, false},
+		{"separate paragraphs", "\n\n", 420, true, false, true},
+		{"separate paragraphs linked", "\n\n", 420, true, false, false},
+		{"link with image and text", "\n\n", 420, false, false, false},
+		{"link with two images", "\n\n", 450, true, false, false},
+		{"wrap", "\n\n", 210, false, false, false},
+		{"stream", "\n\n", 420, true, true, false},
+		{"text between images", " text in the middle ", 420, false, false, false},
+		{"hard break", "  \n", 420, false, false, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			// 1. 建立带前后正文的图片组，第二张可独立加载和重试。
+			prefix := before + "\n\n" + first + test.separator
+			suffix := second + "\n\n" + after
+			switch test.name {
+			case "separate paragraphs linked":
+				suffix = "[" + second + "](" + link + ")\n\n" + after
+			case "link with image and text":
+				suffix = "[" + second + "说明](" + link + ")\n\n" + after
+			case "link with two images":
+				suffix = "[" + second + " ![Third](third)](" + link + ")\n\n" + after
+			}
+			text := prefix + suffix
+			if test.stream {
+				text = prefix
+			}
+			source := ui.NewSignal(text)
+			bitmap := ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 125, 80)))
+			loaded := ui.NewSignal(true)
+			clickedOffset, retries := -1, 0
+			var find func(string) (ui.Rect, bool)
+			var view *markdown.ViewElement
+			images := map[string]ui.Element{}
+			var gap float32
+			tt := ui.NewTester(func() {
+				theme := OneLight()
+				ApplyTheme(theme)
+				gap = theme.Space(2)
+				opt := MarkdownOpt{
+					Image: func(url string) ImageResource {
+						if url == "second" && !loaded.Get() {
+							return ImageResource{Error: "Second image failed", Retry: func() { retries++; loaded.Set(true) }}
+						}
+						return ImageResource{Source: bitmap}
+					},
+					ImageMounted:    func(_ string, alt string, _ int, image ui.Element) { images[alt] = image },
+					OnImage:         func(_ string, _ string, offset int, _ ui.Element) { clickedOffset = offset },
+					OnView:          func(v *markdown.ViewElement) { view = v },
+					OnExcerptBounds: func(f func(string) (ui.Rect, bool)) { find = f },
+				}
+				if test.stream {
+					MarkdownStream(source, false, opt)
+				} else {
+					Markdown(source, opt)
+				}
+			}, float32(test.width), 450)
+			defer tt.Close()
+			if test.stream {
+				for i := range len(suffix) {
+					source.Set(prefix + suffix[:i+1])
+					tt.Advance(30 * time.Millisecond)
+				}
+				tt.Advance(time.Second)
+			}
+
+			// 2. 验证图片坐标与正文分段。
+			var a, b ui.Rect
+			if img, ok := images["First"]; ok {
+				a = img.Bounds()
+			}
+			if img, ok := images["Second"]; ok {
+				b = img.Bounds()
+			} else if info, ok := tt.AccessByRole(ui.RoleImage, "Second"); ok {
+				b = info.Bounds
+			}
+			if a.W != 125 || b.W != 125 {
+				t.Fatalf("thumbnails: first=%+v second=%+v", a, b)
+			}
+			if test.sameRow {
+				if a.Y != b.Y || b.X != a.X+a.W+gap {
+					t.Fatalf("want adjacent thumbnails; first=%+v second=%+v", a, b)
+				}
+			} else if a.X != b.X || b.Y < a.Y+a.H {
+				t.Fatalf("want separate rows; first=%+v second=%+v", a, b)
+			}
+			switch test.name {
+			case "wrap":
+				if got := b.Y - a.Y - a.H; got != gap {
+					t.Fatalf("wrapped row gap = %v, want %v", got, gap)
+				}
+			case "separate paragraphs linked":
+				if err := tt.Click("Second"); err != nil || !slices.Equal(tt.OpenedURLs(), []string{link}) || clickedOffset != -1 {
+					t.Fatalf("linked image click: %v; opened %v, preview offset %d", err, tt.OpenedURLs(), clickedOffset)
+				}
+			case "link with image and text":
+				if !tt.HasText("说明") {
+					t.Fatal(tt.Texts())
+				}
+			case "link with two images":
+				third, ok := tt.AccessByRole(ui.RoleImage, "Third")
+				if !ok || third.Bounds.Y != b.Y || third.Bounds.X != b.X+b.W+gap {
+					t.Fatalf("want third thumbnail beside the second; second=%+v third=%+v", b, third.Bounds)
+				}
+			case "text between images":
+				middle, ok := tt.Find(test.separator)
+				if !ok || middle.Y < a.Y+a.H || middle.Y+middle.H > b.Y {
+					t.Fatalf("text between images: %+v (%v), texts=%q", middle, ok, tt.Texts())
+				}
+			}
+			if !test.interact {
+				return
+			}
+
+			// 3. 点击第二张图打开对应预览；失败后可以独立重试。
+			if err := tt.Click("Second"); err != nil || clickedOffset != len(prefix) {
+				t.Fatalf("second thumbnail click: %v; offset %d, want %d", err, clickedOffset, len(prefix))
+			}
+			loaded.Set(false)
+			tt.Frame()
+			if !tt.HasText("Second image failed") {
+				t.Fatal(tt.Texts())
+			}
+			if err := tt.Click("Retry image"); err != nil || retries != 1 || tt.HasText("Second image failed") {
+				t.Fatalf("retry: %v, retries=%d, texts=%q", err, retries, tt.Texts())
+			}
+
+			// 4. 横跨图片组选中文字，并定位组前和组后的摘录。
+			start, okStart := find(before)
+			end, okEnd := find(after)
+			origin := view.Bounds()
+			if !okStart || !okEnd || start.Y+origin.Y >= a.Y || end.Y+origin.Y < b.Y+b.H {
+				t.Fatalf("excerpt positions: %+v (%v), %+v (%v)", start, okStart, end, okEnd)
+			}
+			pos, _ := tt.Find(before)
+			tt.ClickAt(ui.Point{X: pos.X + 2, Y: pos.Y + pos.H/2})
+			tt.Command("selectAll")
+			tt.Command("copy")
+			if copied := tt.Clipboard(); !strings.Contains(copied, before) || !strings.Contains(copied, after) {
+				t.Fatalf("copy across images: %q", copied)
+			}
+		})
+	}
+}

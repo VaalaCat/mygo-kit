@@ -177,3 +177,82 @@ func TestTouchActionColumns(t *testing.T) {
 		tt.Close()
 	}
 }
+
+// TestNavBarSubtitleBadge 检查副标题、徽标和标题按钮的布局与热区。
+func TestNavBarSubtitleBadge(t *testing.T) {
+	for _, tc := range []struct {
+		name, project, badge string
+		width                float32
+		icon                 *ui.SVG
+		clickable            bool
+	}{
+		{"plain", "Project", "", 390, nil, false},
+		{"badge only", "", "Local", 390, IconMonitor, true},
+		{"badge without icon", "Project", "Local", 390, nil, true},
+		{"narrow", "A project name that is much too long for the phone header", "vaamini / gpu-box", 280, IconServer, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			theme, _ := BuildTheme("workbench", "one", false, ThemeOptions{Touch: true})
+			clicks := 0
+			var action func()
+			if tc.clickable {
+				action = func() { clicks++ }
+			}
+			view := ui.NewTester(func() {
+				ApplyTheme(theme)
+				NavBar(NavBarOpt{Title: "Conversation", Subtitle: tc.project, SubtitleBadge: tc.badge, SubtitleIcon: tc.icon, OnTitleClick: action,
+					Leading: &IconAction{Label: "Menu", Icon: IconMenu}, Trailing: []IconAction{{Label: "More", Icon: IconEllipsis}}})
+			}, tc.width, 100)
+			defer view.Close()
+			more, _ := view.Find("More")
+			project, hasProject := view.Find(tc.project)
+			badge, hasBadge := view.Find(tc.badge)
+			if tc.project != "" && !hasProject || tc.badge != "" && !hasBadge {
+				t.Fatal(view.Texts())
+			}
+			if tc.badge != "" {
+				if badge.X+badge.W > more.X || badge.W <= 0 {
+					t.Fatalf("badge=%v more=%v", badge, more)
+				}
+				if tc.project != "" && (project.X+project.W > badge.X || project.Center().Y != badge.Center().Y) {
+					t.Fatalf("project=%v badge=%v", project, badge)
+				}
+			}
+			if tc.project != "" && tc.badge != "" {
+				separator, ok := view.Find("·")
+				gap := theme.Space(1)
+				wantBadgeOffset := gap
+				if tc.icon != nil {
+					wantBadgeOffset += IconSizeSmall + gap
+				}
+				if !ok || separator.X-project.X-project.W != gap || badge.X-separator.X-separator.W != wantBadgeOffset {
+					t.Fatalf("project=%v separator=%v badge=%v, want gaps %v and %v", project, separator, badge, gap, wantBadgeOffset)
+				}
+			}
+			if tc.name == "narrow" {
+				// 1. 宽屏测量同一项目和徽标未压缩时的自然宽度。
+				view.Resize(900, 100)
+				wideProject, _ := view.Find(tc.project)
+				wideBadge, _ := view.Find(tc.badge)
+				if project.W >= wideProject.W || badge.W != wideBadge.W {
+					t.Fatalf("narrow project=%v badge=%v; wide project=%v badge=%v", project, badge, wideProject, wideBadge)
+				}
+				view.Resize(tc.width, 100)
+			}
+			button, found := view.AccessByRole(ui.RoleButton, "Conversation")
+			if found != tc.clickable {
+				t.Fatalf("title button found=%t", found)
+			}
+			if tc.clickable {
+				if button.Bounds.H != theme.Metrics.HeaderHeight || button.Bounds.Center().Y != more.Center().Y {
+					t.Fatalf("title heat zone=%v more=%v", button.Bounds, more)
+				}
+				view.FingerDown(badge.Center())
+				view.FingerUp(badge.Center())
+				if clicks != 1 {
+					t.Fatalf("badge taps=%d", clicks)
+				}
+			}
+		})
+	}
+}

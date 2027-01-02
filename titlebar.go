@@ -112,6 +112,8 @@ type NavBarOpt struct {
 	Center             func() // 替代标题，占满两侧操作之间的宽度。
 	Leading            *IconAction
 	Title, Subtitle    string
+	SubtitleIcon       *ui.SVG // 副标题徽标文字前的图标。
+	SubtitleBadge      string  // 副标题右侧的简短标识，如服务器名称。
 	OnTitleClick       func()
 	Trailing           []IconAction
 	Primary, Secondary *NavAction
@@ -136,9 +138,27 @@ func navBar(opt NavBarOpt, panelActions func()) ui.Element {
 		title := func() {
 			ui.Column().Style(s.Shrink(1), s.MinWidth(0), s.Gap(0)).Children(func() {
 				t.TextRole(ui.Text(opt.Title).Style(s.SingleLine(true), s.Ellipsis("…")), TextNavTitle).Style(s.TextColor(t.Colors.Text))
-				if opt.Subtitle != "" {
-					RowDescription(opt.Subtitle).Style(s.SingleLine(true), s.Ellipsis("…"))
+				if opt.SubtitleBadge == "" {
+					if opt.Subtitle != "" {
+						RowDescription(opt.Subtitle).Style(s.SingleLine(true), s.Ellipsis("…"))
+					}
+					return
 				}
+				ui.Row().Style(s.MinWidth(0), s.Align(s.Center)).Children(func() {
+					// 1. 项目组先收缩，徽标组最多占满副标题行。
+					if opt.Subtitle != "" {
+						ui.Row().Style(s.MinWidth(0), s.Overflow(s.ClipX), s.Gap(t.Space(1)), s.Align(s.Center)).Children(func() {
+							RowDescription(opt.Subtitle).Style(s.MinWidth(0), s.SingleLine(true), s.Ellipsis("…"))
+							RowDescription("·").Style(s.NoShrink(true), s.MarginEnd(t.Space(1)))
+						})
+					}
+					ui.Row().Style(s.MinWidth(0), s.MaxWidth(s.Percent(100)), s.NoShrink(true), s.Gap(t.Space(1)), s.Align(s.Center)).Children(func() {
+						if opt.SubtitleIcon != nil {
+							ui.Icon(opt.SubtitleIcon).Style(s.Width(IconSizeSmall), s.Height(IconSizeSmall), s.NoShrink(true), s.TextColor(t.Colors.TextSecondary))
+						}
+						RowDescription(opt.SubtitleBadge).Style(s.MinWidth(0), s.Shrink(1), s.SingleLine(true), s.Ellipsis("…"))
+					})
+				})
 			})
 			if opt.OnTitleClick != nil {
 				ui.Icon(IconChevronDown).Style(s.Width(t.Metrics.IconInline), s.Height(t.Metrics.IconInline), s.TextColor(t.Colors.TextSecondary), s.NoShrink(true))

@@ -86,7 +86,7 @@ func markdownView[V ui.StringValue, D ui.BoolValue](source V, done D, opt Markdo
 	}
 	// 2. 交给原生视图跟踪流式正文和链接。
 	opt.footnotes = map[int]ui.Element{}
-	tableTexts := map[ui.Element][]ui.Element{}
+	customBlockTexts := map[ui.Element][]ui.Element{}
 	options := &markdown.Options{ShareSelection: true, LinkMenu: opt.LinkMenu, Preview: opt.Preview, OnTask: opt.OnTask}
 	options.OnLink = func(dest string) bool {
 		if opt.LocalLink != nil {
@@ -196,7 +196,8 @@ func markdownView[V ui.StringValue, D ui.BoolValue](source V, done D, opt Markdo
 			RevealListRowActions(frame, copyButton)
 		})
 	}
-	// 3. 仅表格和独立图片接管布局，正文、列表和链接留在原生增量视图内。
+	// 3. 自绘表格和带图段落；连续纯图片段落共用一个块。
+	options.BlockGroup = markdownImageGroupLast
 	options.Block = func(d *parser.Document, index int) bool {
 		block := d.Block(index)
 		if block.Parent >= 0 && d.Block(block.Parent).Kind == parser.FootnoteDefinition {
@@ -204,14 +205,17 @@ func markdownView[V ui.StringValue, D ui.BoolValue](source V, done D, opt Markdo
 		}
 		if block.Kind == parser.Table {
 			table, elements := markdownTable(d, index, opt)
-			tableTexts[table] = elements
-			ui.OnCleanup(func() { delete(tableTexts, table) })
+			customBlockTexts[table] = elements
+			ui.OnCleanup(func() { delete(customBlockTexts, table) })
 			return true
 		}
 		if block.Kind == parser.Paragraph {
 			for _, in := range d.Inlines(index) {
 				if in.Kind == parser.Image {
-					markdownParagraph(d, index, opt, nil)
+					markdownParagraph(d, index, markdownImageGroupLast(d, index), opt, func(el ui.Element) {
+						customBlockTexts[el] = []ui.Element{el}
+						ui.OnCleanup(func() { delete(customBlockTexts, el) })
+					})
 					return true
 				}
 			}
@@ -230,16 +234,16 @@ func markdownView[V ui.StringValue, D ui.BoolValue](source V, done D, opt Markdo
 			opt.OnView(view)
 		}
 		findExcerpt := func(excerpt string) (bounds, clip ui.Rect, found bool) {
-			// 1. 合并原生正文和各表格按显示顺序找到的摘录。
+			// 1. 合并原生正文和自绘段落、表格按显示顺序找到的摘录。
 			bounds, found = view.ExcerptBounds(excerpt)
 			origin := view.Bounds()
 			clip = origin
-			for table, elements := range tableTexts {
+			for block, elements := range customBlockTexts {
 				if r, ok := ui.TextSequenceBounds(elements, excerpt); ok {
 					r.X -= origin.X
 					r.Y -= origin.Y
 					if !found || r.Y < bounds.Y || r.Y == bounds.Y && r.X < bounds.X {
-						bounds, clip, found = r, table.Bounds().Intersect(origin), true
+						bounds, clip, found = r, block.Bounds().Intersect(origin), true
 					}
 				}
 			}
@@ -306,20 +310,77 @@ func markdownCodeSpans(source, language string, theme *editor.Theme) []ui.Span {
 	return spans
 }
 
+// markdownImageGroupLast 返回连续纯图片段落的最后一个同级块。
+func markdownImageGroupLast(d *parser.Document, index int) int {
+	// 1. 从当前段落起检查相邻块，遇到非纯图片段落就结束。
+	last := index
+	if d.Block(index).Kind != parser.Paragraph {
+		return last
+	}
+	inlines := d.Inlines(index)
+	if !isMarkdownImageParagraph(inlines, 0, len(inlines)) {
+		return last
+	}
+	limit := d.Block(d.Block(index).Parent).Next
+	for next := d.Block(index).Next; next < limit; next = d.Block(next).Next {
+		if d.Block(next).Kind != parser.Paragraph {
+			break
+		}
+		inlines := d.Inlines(next)
+		if !isMarkdownImageParagraph(inlines, 0, len(inlines)) {
+			break
+		}
+		last = next
+	}
+	return last
+}
+
+// isMarkdownImageParagraph 是否只有图片、链接包裹的图片和可折叠空白？
+func isMarkdownImageParagraph(inlines []parser.Inline, start, end int) bool {
+	// 1. 跳过图片的替代文本，链接则检查其显示内容。
+	hasImage := false
+	for i := start; i < end; {
+		in := inlines[i]
+		switch in.Kind {
+		case parser.Image:
+			hasImage = true
+			i = in.Next
+		case parser.Link:
+			if !isMarkdownImageParagraph(inlines, i+1, in.Next) {
+				return false
+			}
+			hasImage = true
+			i = in.Next
+		default:
+			if !isMarkdownImageSeparator(in) {
+				return false
+			}
+			i++
+		}
+	}
+	return hasImage
+}
+
+// isMarkdownImageSeparator 是否是在相邻图片间可折叠的空白？
+func isMarkdownImageSeparator(in parser.Inline) bool {
+	// 1. 只折叠普通空白和软换行，保留显式硬换行。
+	return in.Kind == parser.SoftBreak || in.Kind == parser.Text && strings.TrimSpace(in.Text) == ""
+}
+
 type markdownPiece struct {
-	action func()
-	spans  []ui.Span
-	link   string
-	image  *parser.Inline
-	alt    string
-	note   int
+	action         func()
+	spans          []ui.Span
+	link           string
+	image          *parser.Inline
+	alt            string
+	note           int
+	imageSeparator bool
 }
 
 // markdownParagraph 从同一 Document 的 Inline 树读取样式、链接和图片父级。
-func markdownParagraph(d *parser.Document, index int, opt MarkdownOpt, onText func(ui.Element)) {
+func markdownParagraph(d *parser.Document, index, last int, opt MarkdownOpt, onText func(ui.Element)) {
 	// 1. 扁平化显示片段时保留父级样式与链接目标。
 	t := GetTheme()
-	inlines := d.Inlines(index)
 	pieces := []markdownPiece{}
 	resolve := func(dest string) (string, func()) {
 		if opt.LocalLink == nil || dest == "" {
@@ -331,8 +392,8 @@ func markdownParagraph(d *parser.Document, index int, opt MarkdownOpt, onText fu
 		}
 		return dest, action
 	}
-	var visit func(int, int, ui.Span, string)
-	visit = func(start, end int, style ui.Span, link string) {
+	var visit func([]parser.Inline, int, int, ui.Span, string)
+	visit = func(inlines []parser.Inline, start, end int, style ui.Span, link string) {
 		for i := start; i < end; {
 			in := inlines[i]
 			next := in.Next
@@ -343,17 +404,17 @@ func markdownParagraph(d *parser.Document, index int, opt MarkdownOpt, onText fu
 			case parser.Strong:
 				child := style
 				child.Style = mygostyle.Of(child.Style, mygostyle.FontWeight(600))
-				visit(i+1, next, child, link)
+				visit(inlines, i+1, next, child, link)
 			case parser.Emphasis:
 				child := style
 				child.Style = mygostyle.Of(child.Style, mygostyle.Italic(true))
-				visit(i+1, next, child, link)
+				visit(inlines, i+1, next, child, link)
 			case parser.Strikethrough:
 				child := style
 				child.Style = mygostyle.Of(child.Style, mygostyle.Strikethrough(true))
-				visit(i+1, next, child, link)
+				visit(inlines, i+1, next, child, link)
 			case parser.Link:
-				visit(i+1, next, style, in.Dest)
+				visit(inlines, i+1, next, style, in.Dest)
 			case parser.Image:
 				dest, action := resolve(link)
 				pieces = append(pieces, markdownPiece{link: dest, action: action, image: &in, alt: parser.PlainText(inlines[i+1 : next])})
@@ -390,10 +451,12 @@ func markdownParagraph(d *parser.Document, index int, opt MarkdownOpt, onText fu
 				if dest != "" {
 					span.Style = mygostyle.Of(span.Style, mygostyle.TextColor(t.Colors.Accent))
 				}
+				separator := isMarkdownImageSeparator(in)
 				if note == 0 && len(pieces) > 0 && pieces[len(pieces)-1].note == 0 && pieces[len(pieces)-1].image == nil && pieces[len(pieces)-1].link == dest {
 					pieces[len(pieces)-1].spans = append(pieces[len(pieces)-1].spans, span)
+					pieces[len(pieces)-1].imageSeparator = pieces[len(pieces)-1].imageSeparator && separator
 				} else {
-					pieces = append(pieces, markdownPiece{spans: []ui.Span{span}, link: dest, note: note, action: action})
+					pieces = append(pieces, markdownPiece{spans: []ui.Span{span}, link: dest, note: note, action: action, imageSeparator: separator})
 				}
 			}
 			i = next
@@ -408,56 +471,33 @@ func markdownParagraph(d *parser.Document, index int, opt MarkdownOpt, onText fu
 		}
 		style.Style = mygostyle.Of(style.Style, mygostyle.FontSize(spec.Size), mygostyle.FontWeight(spec.Weight))
 	}
-	visit(0, len(inlines), style, "")
-	// 2. 同一段的文字保留行内布局；图片另占行且保留外层链接操作。
+	for j := index; j <= last; j = d.Block(j).Next {
+		inlines := d.Inlines(j)
+		visit(inlines, 0, len(inlines), style, "")
+	}
+	// 2. 只折叠两张图之间的空白，把其余文字按原顺序交给富文本。
 	for i := 0; i < len(pieces); {
-		piece := pieces[i]
-		if piece.image != nil {
-			displayedImageAlt := piece.alt
-			var displayedImage ui.Element
-			resource := ui.NewMemoFunc(func() ImageResource {
-				img := ImageResource{}
-				if opt.Image != nil {
-					img = opt.Image(piece.image.Dest)
+		if pieces[i].image != nil {
+			end := i + 1
+			for j := end; j < len(pieces); j++ {
+				if pieces[j].image != nil {
+					end = j + 1
+				} else if !pieces[j].imageSeparator {
+					break
 				}
-				if img.Alt == "" {
-					img.Alt = piece.alt
-				}
-				return img
-			}, nil)
-			renderImage := func() {
-				ui.Dynamic(func() {
-					resource := resource.Get()
-					displayedImage = renderImageResource(resource, true)
-					displayedImageAlt = resource.Alt
-					if opt.ImageMounted != nil && resource.Source != nil && piece.link == "" {
-						opt.ImageMounted(piece.image.Dest, displayedImageAlt, piece.image.Start, displayedImage)
-					}
-				})
 			}
-			if piece.link != "" || opt.OnImage != nil {
-				button := ui.ButtonBase().Label(piece.alt)
-				// 已加载图片的按钮贴合缩略图，加载和失败时沿用原来的占位布局。
-				button.Style(mygostyle.When(func() bool { return resource.Get().Source != nil }, mygostyle.AlignSelf(mygostyle.Start), mygostyle.MaxWidth(mygostyle.Percent(100)), mygostyle.Padding(0)))
-				StyleControlFocus(button)
-				if piece.link != "" {
-					button.Role(ui.RoleLink)
-					markdownLinkDetails(button, piece.link, opt)
-				}
-				button.Children(renderImage)
-				button.OnClick(func() {
-					if piece.action != nil {
-						piece.action()
-					} else if piece.link != "" {
-						openMarkdownLink(piece.link, opt)
-					} else {
-						opt.OnImage(piece.image.Dest, displayedImageAlt, piece.image.Start, displayedImage)
-					}
-				})
+			if end == i+1 {
+				markdownImage(pieces[i], opt)
 			} else {
-				renderImage()
+				ui.Row().Style(mygostyle.Wrap(true), mygostyle.Align(mygostyle.Start), mygostyle.Gap(t.Space(2))).Children(func() {
+					for _, piece := range pieces[i:end] {
+						if piece.image != nil {
+							markdownImage(piece, opt)
+						}
+					}
+				})
 			}
-			i++
+			i = end
 			continue
 		}
 		end := i
@@ -511,6 +551,56 @@ func markdownParagraph(d *parser.Document, index int, opt MarkdownOpt, onText fu
 		}
 
 		i = end
+	}
+}
+
+// markdownImage 显示单张缩略图，并绑定外层链接或图片预览。
+func markdownImage(piece markdownPiece, opt MarkdownOpt) {
+	// 1. 独立读取图片资源和更新当前缩略图。
+	displayedImageAlt := piece.alt
+	var displayedImage ui.Element
+	resource := ui.NewMemoFunc(func() ImageResource {
+		img := ImageResource{}
+		if opt.Image != nil {
+			img = opt.Image(piece.image.Dest)
+		}
+		if img.Alt == "" {
+			img.Alt = piece.alt
+		}
+		return img
+	}, nil)
+	renderImage := func() {
+		ui.Dynamic(func() {
+			resource := resource.Get()
+			displayedImage = renderImageResource(resource, true)
+			displayedImageAlt = resource.Alt
+			if opt.ImageMounted != nil && resource.Source != nil && piece.link == "" {
+				opt.ImageMounted(piece.image.Dest, displayedImageAlt, piece.image.Start, displayedImage)
+			}
+		})
+	}
+	// 2. 有外层链接时先打开链接，否则打开图片预览。
+	if piece.link != "" || opt.OnImage != nil {
+		button := ui.ButtonBase().Label(piece.alt)
+		// 已加载图片的按钮贴合缩略图，加载和失败时沿用原来的占位布局。
+		button.Style(mygostyle.When(func() bool { return resource.Get().Source != nil }, mygostyle.AlignSelf(mygostyle.Start), mygostyle.MaxWidth(mygostyle.Percent(100)), mygostyle.Padding(0)))
+		StyleControlFocus(button)
+		if piece.link != "" {
+			button.Role(ui.RoleLink)
+			markdownLinkDetails(button, piece.link, opt)
+		}
+		button.Children(renderImage)
+		button.OnClick(func() {
+			if piece.action != nil {
+				piece.action()
+			} else if piece.link != "" {
+				openMarkdownLink(piece.link, opt)
+			} else {
+				opt.OnImage(piece.image.Dest, displayedImageAlt, piece.image.Start, displayedImage)
+			}
+		})
+	} else {
+		renderImage()
 	}
 }
 
@@ -604,7 +694,7 @@ func markdownTable(d *parser.Document, index int, opt MarkdownOpt) (ui.Element, 
 						}
 						box := ui.Column().Style(mygostyle.Width(widths[col]), mygostyle.Padding(t.Space(1), t.Space(2))).Role(role)
 						box.Children(func() {
-							markdownParagraph(d, cell, opt, func(el ui.Element) { elements = append(elements, el) })
+							markdownParagraph(d, cell, cell, opt, func(el ui.Element) { elements = append(elements, el) })
 						})
 						col++
 					}

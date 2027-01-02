@@ -152,6 +152,9 @@ type SettingPageOpt struct {
 func SettingPage(opt SettingPageOpt, content func()) ui.Element {
 	t := GetTheme()
 	page := ui.Column().Style(s.Grow(1), s.MinWidth(0), s.MinHeight(0), s.Gap(0))
+	if opt.sheet {
+		page.Focusable().TabStop(false).FocusRing(false).AutoFocus(ui.FocusOptions{PreventScroll: true})
+	}
 	if !opt.transparent {
 		page.Style(s.Background(t.settingsPage))
 	}
